@@ -7,6 +7,8 @@ extern "C" {
 #include <libavformat/avformat.h>
 #include <libavcodec/avcodec.h>
 #include <libavutil/imgutils.h>
+#include <libavutil/opt.h>
+#include <libswresample/swresample.h>
 #include <libswscale/swscale.h>
 }
 
@@ -17,6 +19,8 @@ extern "C" {
 #include <mutex>
 #include <string>
 #include <thread>
+
+#include "AudioOutput.h"
 
 namespace core {
 
@@ -46,12 +50,18 @@ public:
     int width() const { return width_; }
     int height() const { return height_; }
     double fps() const { return fps_; }
+    // M2 诊断：音频供料统计
+    uint64_t audio_bytes_written() const { return audio_.bytes_written(); }
+    uint64_t audio_underruns() const { return audio_.underruns(); }
+    int audio_sample_rate() const { return audio_rate_; }
+    int audio_channels() const { return audio_channels_; }
 
     void set_frame_callback(FrameCallback cb) { frame_cb_ = std::move(cb); }
     void set_eof_callback(EofCallback cb) { eof_cb_ = std::move(cb); }
 
 private:
     void decode_loop();
+    void handle_audio_packet(AVPacket* pkt, bool flush);
     void close();
 
     AVFormatContext* fmt_ = nullptr;
@@ -64,6 +74,17 @@ private:
     AVFrame* frame_ = nullptr;      // 解码输出帧（YUV）
     AVFrame* rgb_frame_ = nullptr;  // sws 目标帧（指向 rgb_buf_）
     uint8_t* rgb_buf_ = nullptr;    // RGB24 连续缓冲，回调直接用
+
+    // --- 音频（M2）---
+    AVCodecContext* acodec_ = nullptr;
+    SwrContext* swr_ = nullptr;
+    AVFrame* aframe_ = nullptr;
+    int audio_stream_ = -1;
+    int audio_rate_ = 0;        // 输出采样率（=源采样率）
+    int audio_channels_ = 0;    // 输出声道数
+    uint8_t* conv_buf_ = nullptr;      // swr 输出缓冲（S16 交错）
+    int conv_buf_bytes_ = 0;
+    AudioOutput audio_;
 
     FrameCallback frame_cb_;
     EofCallback eof_cb_;

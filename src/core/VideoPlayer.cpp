@@ -38,6 +38,42 @@ bool VideoPlayer::open(const std::string& path, std::string* err)
     if (video_stream_ < 0)
         return fail("文件里没有视频流");
 
+    // 音频流（M2）：没有也能播（无声）
+    audio_stream_ = av_find_best_stream(fmt_, AVMEDIA_TYPE_AUDIO, -1, -1, nullptr, 0);
+    if (audio_stream_ >= 0) {
+        const AVStream* ast = fmt_->streams[audio_stream_];
+        const AVCodec* acodec = avcodec_find_decoder(ast->codecpar->codec_id);
+        if (acodec) {
+            acodec_ = avcodec_alloc_context3(acodec);
+            if (acodec_
+                && avcodec_parameters_to_context(acodec_, ast->codecpar) >= 0
+                && avcodec_open2(acodec_, acodec, nullptr) >= 0) {
+                // M2 简化：输出格式 = 源采样率/源声道布局，采样格式统一转 S16 交错
+                audio_rate_ = acodec_->sample_rate;
+                audio_channels_ = acodec_->ch_layout.nb_channels;
+                swr_ = swr_alloc();
+                av_opt_set_chlayout(swr_, "in_chlayout", &acodec_->ch_layout, 0);
+                av_opt_set_chlayout(swr_, "out_chlayout", &acodec_->ch_layout, 0);
+                av_opt_set_int(swr_, "in_sample_rate", audio_rate_, 0);
+                av_opt_set_int(swr_, "out_sample_rate", audio_rate_, 0);
+                av_opt_set_sample_fmt(swr_, "in_sample_fmt", acodec_->sample_fmt, 0);
+                av_opt_set_sample_fmt(swr_, "out_sample_fmt", AV_SAMPLE_FMT_S16, 0);
+                if (swr_init(swr_) < 0) {
+                    swr_free(&swr_);
+                    acodec_ = nullptr; // 重采样失败就退回无声
+                } else {
+                    aframe_ = av_frame_alloc();
+                    conv_buf_ = (uint8_t*)av_malloc(1 << 16); // 64KB 够单帧重采样输出
+                    conv_buf_bytes_ = (int)(1 << 16);
+                    if (!audio_.open(audio_rate_, audio_channels_, err))
+                        return fail("SDL 音频设备打开失败: " + (err ? *err : ""));
+                }
+            } else {
+                if (acodec_) { avcodec_free_context(&acodec_); acodec_ = nullptr; }
+            }
+        }
+    }
+
     const AVStream* st = fmt_->streams[video_stream_];
     const AVCodec* codec = avcodec_find_decoder(st->codecpar->codec_id);
     if (!codec)
@@ -103,6 +139,31 @@ void VideoPlayer::stop()
     close();
 }
 
+void VideoPlayer::handle_audio_packet(AVPacket* pkt, bool flush)
+{
+    if (flush) {
+        avcodec_flush_buffers(acodec_);
+        return;
+    }
+    if (avcodec_send_packet(acodec_, pkt) < 0)
+        return;
+    while (avcodec_receive_frame(acodec_, aframe_) == 0) {
+        // 该帧重采样后有多少样本、多少字节（S16 交错：samples * channels * 2）
+        int out_samples = swr_get_out_samples(swr_, aframe_->nb_samples);
+        if (out_samples <= 0) continue;
+        if (out_samples * audio_channels_ * 2 > conv_buf_bytes_) {
+            fprintf(stderr, "[audio] conv_buf 太小，丢一帧\n");
+            continue;
+        }
+        uint8_t* out_ptr[1] = {conv_buf_};
+        const uint8_t* in_ptr[1] = {aframe_->data[0]}; // planar 时 swr 自己逐平面读
+        int got = swr_convert(swr_, out_ptr, out_samples,
+                              in_ptr, aframe_->nb_samples);
+        if (got > 0)
+            audio_.write(conv_buf_, got * audio_channels_ * 2);
+    }
+}
+
 void VideoPlayer::decode_loop()
 {
     AVPacket* pkt = av_packet_alloc();
@@ -122,12 +183,11 @@ void VideoPlayer::decode_loop()
             eof = true;
             break;
         }
-        if (pkt->stream_index != video_stream_) { // M1 不处理音频/字幕包
-            av_packet_unref(pkt);
-            continue;
+        if (pkt->stream_index == video_stream_) {
+            avcodec_send_packet(codec_, pkt);
+        } else if (pkt->stream_index == audio_stream_ && acodec_) {
+            handle_audio_packet(pkt, false);
         }
-
-        avcodec_send_packet(codec_, pkt);
         av_packet_unref(pkt);
 
         while (true) {
@@ -166,8 +226,13 @@ void VideoPlayer::close()
     if (rgb_frame_) { av_frame_free(&rgb_frame_); }
     if (rgb_buf_) { av_free(rgb_buf_); rgb_buf_ = nullptr; }
     if (codec_) { avcodec_free_context(&codec_); }
+    if (acodec_) { avcodec_free_context(&acodec_); }
+    if (aframe_) { av_frame_free(&aframe_); }
+    if (swr_) { swr_free(&swr_); }
+    if (conv_buf_) { av_free(conv_buf_); conv_buf_ = nullptr; }
+    audio_.close();
     if (fmt_) { avformat_close_input(&fmt_); }
-    video_stream_ = -1;
+    video_stream_ = audio_stream_ = -1;
     width_ = height_ = 0;
     duration_sec_ = 0.0;
     position_sec_.store(0.0);

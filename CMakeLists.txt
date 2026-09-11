@@ -29,6 +29,21 @@ set_target_properties(ffmpeg::ffmpeg PROPERTIES
     INTERFACE_LINK_LIBRARIES "${AVFORMAT_LIB};${AVCODEC_LIB};${AVUTIL_LIB};${SWSCALE_LIB};${SWSAMPLE_LIB}"
 )
 
+# SDL2 开发包（M2 音频输出；include/ lib/x64/ SDL2.dll）
+set(SDL2_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/third_party/sdl2" CACHE PATH "SDL2 dev 包路径")
+find_library(SDL2_LIB SDL2 PATHS "${SDL2_ROOT}/lib/x64" NO_DEFAULT_PATH)
+if(SDL2_LIB)
+    set(HAVE_SDL2 ON)
+    add_library(SDL2::SDL2 INTERFACE IMPORTED)
+    set_target_properties(SDL2::SDL2 PROPERTIES
+        INTERFACE_INCLUDE_DIRECTORIES "${SDL2_ROOT}/include"
+        INTERFACE_LINK_LIBRARIES "${SDL2_LIB}"
+    )
+else()
+    set(HAVE_SDL2 OFF)
+    message(STATUS "SDL2 未找到（解压 VC 包到 third_party/sdl2 后重新配置）")
+endif()
+
 # ---------- probe：流信息查看工具（M0 交付物） ----------
 add_executable(probe src/tools/probe.cpp)
 target_compile_options(probe PRIVATE /utf-8)  # 源码是 UTF-8，MSVC 默认按本地码页解析会乱码
@@ -47,6 +62,7 @@ if(Qt6_FOUND)
     qt_add_executable(player-app
         app/main.cpp
         src/bridge/PlayerController.cpp   # Q_OBJECT，AUTOMOC 自动处理
+        src/core/AudioOutput.cpp
         src/core/VideoPlayer.cpp
     )
     target_include_directories(player-app PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
@@ -57,6 +73,10 @@ if(Qt6_FOUND)
         VERSION 1.0
         QML_FILES app/qml/Main.qml
     )
+    if(HAVE_SDL2)
+        target_compile_definitions(player-app PRIVATE HAVE_SDL2=1)
+        target_link_libraries(player-app PRIVATE SDL2::SDL2)
+    endif()
     target_link_libraries(player-app PRIVATE Qt6::Quick ffmpeg::ffmpeg)
 else()
     message(STATUS "Qt6 未安装，跳过 player-app（先跑 probe）")
