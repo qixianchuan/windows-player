@@ -1,0 +1,11 @@
+# 构建产物
+build/
+out/
+.vs/
+*.user
+
+# 第三方二进制（FFmpeg/SDL2/Qt 等开发包不入库）
+third_party/
+
+# 临时日志
+*.log

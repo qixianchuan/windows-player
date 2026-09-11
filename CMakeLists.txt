@@ -1,0 +1,58 @@
+cmake_minimum_required(VERSION 3.24)
+project(windows-player VERSION 0.1.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+# FFmpeg 预编译包解压目录（include/ lib/ bin/）
+set(FFMPEG_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/third_party/ffmpeg" CACHE PATH "FFmpeg dev 包路径")
+
+find_package(PkgConfig QUIET)
+find_library(AVFORMAT_LIB avformat PATHS "${FFMPEG_ROOT}/lib" NO_DEFAULT_PATH)
+find_library(AVCODEC_LIB  avcodec  PATHS "${FFMPEG_ROOT}/lib" NO_DEFAULT_PATH)
+find_library(AVUTIL_LIB   avutil   PATHS "${FFMPEG_ROOT}/lib" NO_DEFAULT_PATH)
+find_library(SWSCALE_LIB  swscale  PATHS "${FFMPEG_ROOT}/lib" NO_DEFAULT_PATH)
+find_library(SWSAMPLE_LIB swresample PATHS "${FFMPEG_ROOT}/lib" NO_DEFAULT_PATH)
+
+if(NOT AVFORMAT_LIB OR NOT AVCODEC_LIB OR NOT AVUTIL_LIB)
+    set(HAVE_FFMPEG OFF)
+    message(STATUS "FFmpeg 开发库未找到，跳过内核 targets（解压 shared 包到 third_party/ffmpeg 后重新配置）")
+else()
+    set(HAVE_FFMPEG ON)
+endif()
+
+if(HAVE_FFMPEG)
+add_library(ffmpeg::ffmpeg INTERFACE IMPORTED)
+set_target_properties(ffmpeg::ffmpeg PROPERTIES
+    INTERFACE_INCLUDE_DIRECTORIES "${FFMPEG_ROOT}/include"
+    INTERFACE_LINK_LIBRARIES "${AVFORMAT_LIB};${AVCODEC_LIB};${AVUTIL_LIB};${SWSCALE_LIB};${SWSAMPLE_LIB}"
+)
+
+# ---------- probe：流信息查看工具（M0 交付物） ----------
+add_executable(probe src/tools/probe.cpp)
+target_compile_options(probe PRIVATE /utf-8)  # 源码是 UTF-8，MSVC 默认按本地码页解析会乱码
+target_link_libraries(probe PRIVATE ffmpeg::ffmpeg)
+endif()
+
+# ---------- player-app：QML 空窗口（Qt 就绪后自动纳入构建） ----------
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/qt/6.8.3/msvc2022_64")
+    list(APPEND CMAKE_PREFIX_PATH "${CMAKE_CURRENT_SOURCE_DIR}/third_party/qt/6.8.3/msvc2022_64")
+endif()
+find_package(Qt6 QUIET COMPONENTS Quick)
+if(Qt6_FOUND)
+    qt_standard_project_setup()
+    # loadFromModule 按 /qt/qml 前缀查找模块资源，必须启用 QTP0001 新策略
+    qt_policy(SET QTP0001 NEW)
+    qt_add_executable(player-app app/main.cpp)
+    # QML 文件与 CMakeLists 不同目录时必须重映射资源别名，否则 qmldir 注册的类型路径对不上
+    set_source_files_properties(app/qml/Main.qml PROPERTIES QT_RESOURCE_ALIAS "Main.qml")
+    qt_add_qml_module(player-app
+        URI player
+        VERSION 1.0
+        QML_FILES app/qml/Main.qml
+    )
+    target_link_libraries(player-app PRIVATE Qt6::Quick)
+else()
+    message(STATUS "Qt6 未安装，跳过 player-app（先跑 probe）")
+endif()
