@@ -44,7 +44,12 @@ if(Qt6_FOUND)
     qt_standard_project_setup()
     # loadFromModule 按 /qt/qml 前缀查找模块资源，必须启用 QTP0001 新策略
     qt_policy(SET QTP0001 NEW)
-    qt_add_executable(player-app app/main.cpp)
+    qt_add_executable(player-app
+        app/main.cpp
+        src/bridge/PlayerController.cpp   # Q_OBJECT，AUTOMOC 自动处理
+        src/core/VideoPlayer.cpp
+    )
+    target_include_directories(player-app PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
     # QML 文件与 CMakeLists 不同目录时必须重映射资源别名，否则 qmldir 注册的类型路径对不上
     set_source_files_properties(app/qml/Main.qml PROPERTIES QT_RESOURCE_ALIAS "Main.qml")
     qt_add_qml_module(player-app
@@ -52,7 +57,7 @@ if(Qt6_FOUND)
         VERSION 1.0
         QML_FILES app/qml/Main.qml
     )
-    target_link_libraries(player-app PRIVATE Qt6::Quick)
+    target_link_libraries(player-app PRIVATE Qt6::Quick ffmpeg::ffmpeg)
 else()
     message(STATUS "Qt6 未安装，跳过 player-app（先跑 probe）")
 endif()

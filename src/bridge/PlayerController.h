@@ -1,0 +1,51 @@
+// PlayerController.h — 内核与 QML 之间的薄桥接
+// 只做状态转发：QML 调 open/pause/resume，内核的帧/EOF 通过信号回到 QML
+#pragma once
+
+#include <QQuickImageProvider>
+#include <QString>
+#include <QObject>
+
+#include "core/VideoPlayer.h"
+#include "VideoImageProvider.h"
+
+class PlayerController : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(bool playing READ isPlaying NOTIFY stateChanged)
+    Q_PROPERTY(bool paused READ isPaused NOTIFY stateChanged)
+    Q_PROPERTY(double duration READ duration NOTIFY stateChanged)
+    Q_PROPERTY(double position READ position NOTIFY positionChanged)
+    Q_PROPERTY(QString error READ error NOTIFY errorOccurred)
+    Q_PROPERTY(int videoWidth READ videoWidth NOTIFY stateChanged)
+    Q_PROPERTY(int videoHeight READ videoHeight NOTIFY stateChanged)
+
+public:
+    explicit PlayerController(QObject* parent = nullptr);
+
+    VideoImageProvider* imageProvider() { return &image_provider_; }
+
+    Q_INVOKABLE bool open(const QString& path);
+    Q_INVOKABLE void play();
+    Q_INVOKABLE void pause();
+    Q_INVOKABLE void togglePause();
+
+    bool isPlaying() const { return player_.is_open(); }
+    bool isPaused() const { return player_.is_paused(); }
+    double duration() const { return player_.duration(); }
+    double position() const { return player_.position(); }
+    QString error() const { return error_; }
+    int videoWidth() const { return player_.width(); }
+    int videoHeight() const { return player_.height(); }
+
+signals:
+    void stateChanged();
+    void positionChanged();
+    void errorOccurred(const QString& message);
+    void frameReady();          // 新帧已写入 provider，QML 轮换 requestId 重取
+    void playbackFinished();
+
+private:
+    core::VideoPlayer player_;
+    VideoImageProvider image_provider_;
+    QString error_;
+};

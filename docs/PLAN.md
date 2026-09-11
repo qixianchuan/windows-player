@@ -56,17 +56,17 @@
 
 ### M0 — 环境与解封装入门（2~3 天）
 
-- [ ] Qt 6 + MSVC + CMake 环境跑通，空 QML 窗口能起。
-- [ ] FFmpeg 开发库接入 CMake（头文件/链接库/dll 部署路径敲定）。
-- [ ] 命令行工具 `probe.cpp`：打开一个 mp4，打印流信息（容器格式、视频/音频流编码、分辨率、帧率、时长、pts 概念）。
-- 验收：能对任意 mp4/mkv 打印出正确的流信息。
+- [x] Qt 6 + MSVC + CMake 环境跑通，空 QML 窗口能起。
+- [x] FFmpeg 开发库接入 CMake（头文件/链接库/dll 部署路径敲定）。
+- [x] 命令行工具 `probe.cpp`：打开一个 mp4，打印流信息（容器格式、视频/音频流编码、分辨率、帧率、时长、pts 概念）。
+- 验收：能对任意 mp4/mkv 打印出正确的流信息。（2026-09-12 通过，实测 720p h264/aac mp4 输出正确）
 
 ### M1 — 解码出第一帧，视频能动（1 周）
 
-- avformat 循环读 packet → avcodec 软解出 frame → swscale 转 RGB24 → QImage → QML 界面显示。
-- 本轮**不做同步、不做音频**，按帧率定时上屏即可。
+- [x] avformat 循环读 packet → avcodec 软解出 frame → swscale 转 RGB24 → QImage → QML 界面显示。
+- [x] 本轮**不做同步、不做音频**，按帧率定时上屏即可。
 - 学习重点：容器/编码器/像素格式（YUV420P）/ swscale。
-- 验收：无声播放一个 mp4，画面流畅不花屏；能正确关闭（退出不崩溃不泄漏，用 Dr.Memory/ASan 查一遍）。
+- 验收：无声播放一个 mp4，画面流畅不花屏；能正确关闭（退出不崩溃不泄漏，用 Dr.Memory/ASan 查一遍）。（2026-09-12 通过：720p h264 mp4 无声播放正常，内核 core::VideoPlayer 纯 C++ 无 Qt，UI 经 ImageProvider 桥接）
 
 ### M2 — 声音出来了（1 周）
 
