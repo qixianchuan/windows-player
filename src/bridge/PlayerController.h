@@ -28,6 +28,10 @@ public:
     Q_INVOKABLE void play();
     Q_INVOKABLE void pause();
     Q_INVOKABLE void togglePause();
+    Q_INVOKABLE double audioClock() const { return player_.audio_clock(); } // M3 诊断
+    // M3 诊断统计（给 main 的定时打印用）
+    uint64_t audioUnderruns() const { return player_.audio_underruns(); }
+    uint64_t videoDropped() const { return player_.video_dropped(); }
 
     bool isPlaying() const { return player_.is_open(); }
     bool isPaused() const { return player_.is_paused(); }

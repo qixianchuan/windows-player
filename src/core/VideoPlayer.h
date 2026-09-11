@@ -1,6 +1,6 @@
-// VideoPlayer.h — 播放内核（M1）：解封装 + 视频软解 + sws 转 RGB + 解码线程
+// VideoPlayer.h — 播放内核（M3）：读包线程 + 视频/音频双解码线程 + 有界队列
+// 音频主时钟同步：视频帧按 pts 对照 audio clock，超前等待、落后丢帧
 // 纯 C++/FFmpeg，不含任何 Qt 头；UI 层通过回调拿 RGB 帧
-// M1 边界：无声、无同步（按帧率定时上屏），线程模型在 M3 重构
 #pragma once
 
 extern "C" {
@@ -21,14 +21,14 @@ extern "C" {
 #include <thread>
 
 #include "AudioOutput.h"
+#include "PacketQueue.h"
 
 namespace core {
 
 class VideoPlayer {
 public:
-    // rgb: RGB24 连续缓冲（stride = width*3），pts 单位秒。回调在解码线程触发
+    // rgb: RGB24 连续缓冲（stride = width*3），pts 单位秒。回调在视频解码线程触发
     using FrameCallback = std::function<void(const uint8_t* rgb, int width, int height, double pts)>;
-    // 播放到文件末尾
     using EofCallback = std::function<void()>;
 
     VideoPlayer() = default;
@@ -37,11 +37,10 @@ public:
     VideoPlayer(const VideoPlayer&) = delete;
     VideoPlayer& operator=(const VideoPlayer&) = delete;
 
-    // 打开文件并初始化视频解码器。失败时返回 false，err 带可读原因
     bool open(const std::string& path, std::string* err = nullptr);
     bool start();
     void setPaused(bool paused);
-    void stop();  // 停止播放并释放解码资源（对象可复用，可重新 open）
+    void stop();
 
     bool is_open() const { return is_open_; }
     bool is_paused() const { return paused_; }
@@ -50,9 +49,10 @@ public:
     int width() const { return width_; }
     int height() const { return height_; }
     double fps() const { return fps_; }
-    // M2 诊断：音频供料统计
-    uint64_t audio_bytes_written() const { return audio_.bytes_written(); }
+    // M3 诊断：音频主时钟与供料统计
+    double audio_clock() const { return audio_.clock(); }
     uint64_t audio_underruns() const { return audio_.underruns(); }
+    uint64_t video_dropped() const { return video_dropped_.load(); }
     int audio_sample_rate() const { return audio_rate_; }
     int audio_channels() const { return audio_channels_; }
 
@@ -60,41 +60,47 @@ public:
     void set_eof_callback(EofCallback cb) { eof_cb_ = std::move(cb); }
 
 private:
-    void decode_loop();
-    void handle_audio_packet(AVPacket* pkt, bool flush);
+    void demux_loop();      // 读包线程：av_read_frame → 分发到两个 packet 队列
+    void video_loop();      // 视频解码线程：解码 → sws → 按音频时钟同步上屏
+    void audio_loop();      // 音频解码线程：解码 → swr → AudioOutput
+    void handle_audio_frame(AVFrame* aframe); // swr + write（audio_loop 内调用）
     void close();
 
     AVFormatContext* fmt_ = nullptr;
-    AVCodecContext* codec_ = nullptr;
+    AVCodecContext* vcodec_ = nullptr;
+    AVCodecContext* acodec_ = nullptr;
     SwsContext* sws_ = nullptr;
+    SwrContext* swr_ = nullptr;
     int video_stream_ = -1;
+    int audio_stream_ = -1;
     int width_ = 0, height_ = 0;
     double fps_ = 25.0;
     double duration_sec_ = 0.0;
-    AVFrame* frame_ = nullptr;      // 解码输出帧（YUV）
-    AVFrame* rgb_frame_ = nullptr;  // sws 目标帧（指向 rgb_buf_）
-    uint8_t* rgb_buf_ = nullptr;    // RGB24 连续缓冲，回调直接用
 
-    // --- 音频（M2）---
-    AVCodecContext* acodec_ = nullptr;
-    SwrContext* swr_ = nullptr;
+    AVFrame* vframe_ = nullptr;
+    AVFrame* rgb_frame_ = nullptr;
     AVFrame* aframe_ = nullptr;
-    int audio_stream_ = -1;
-    int audio_rate_ = 0;        // 输出采样率（=源采样率）
-    int audio_channels_ = 0;    // 输出声道数
-    uint8_t* conv_buf_ = nullptr;      // swr 输出缓冲（S16 交错）
+    uint8_t* rgb_buf_ = nullptr;
+    uint8_t* conv_buf_ = nullptr;
     int conv_buf_bytes_ = 0;
+
+    int audio_rate_ = 0;
+    int audio_channels_ = 0;
     AudioOutput audio_;
 
-    FrameCallback frame_cb_;
-    EofCallback eof_cb_;
-
-    std::thread thread_;
+    // M3 线程模型：1 读包 + 2 解码，packet 队列有界形成背压
+    PacketQueue vq_{256};
+    PacketQueue aq_{256};
+    std::thread demux_th_, video_th_, audio_th_;
     std::atomic<bool> running_{false};
     std::atomic<bool> paused_{false};
     std::atomic<double> position_sec_{0.0};
+    std::atomic<uint64_t> video_dropped_{0};
     std::mutex pause_mu_;
     std::condition_variable pause_cv_;
+
+    FrameCallback frame_cb_;
+    EofCallback eof_cb_;
     bool is_open_ = false;
 };
 

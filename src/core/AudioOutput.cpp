@@ -2,6 +2,10 @@
 
 #include <SDL.h>
 
+#include <chrono>
+#include <cstdio>
+#include <cstring>
+
 namespace core {
 
 bool AudioOutput::open(int freq, int channels, std::string* err)
@@ -16,7 +20,7 @@ bool AudioOutput::open(int freq, int channels, std::string* err)
     want.freq = freq;
     want.format = AUDIO_S16SYS;
     want.channels = channels;
-    want.samples = 2048; // 回调每次约 23ms 的数据量
+    want.samples = kSdlLatencySamples; // 回调每次约 23ms 的数据量
     want.callback = &AudioOutput::sdl_callback;
     want.userdata = this;
 
@@ -28,8 +32,10 @@ bool AudioOutput::open(int freq, int channels, std::string* err)
         return false;
     }
 
+    bps_ = have.freq * have.channels * 2; // S16 交错
     buf_.assign(kBufSize, 0);
     read_pos_ = write_pos_ = used_ = 0;
+    last_end_pts_ = 0.0;
     open_flag_ = true;
     SDL_PauseAudioDevice(dev_, 0); // 立即开始拉数据
     fprintf(stderr, "[audio] 设备已打开: %dHz %dch S16 (got %dHz %dch)\n",
@@ -59,22 +65,15 @@ void AudioOutput::setPaused(bool paused)
         SDL_PauseAudioDevice(dev_, paused ? 1 : 0);
 }
 
-void AudioOutput::write(const uint8_t* data, int bytes)
+void AudioOutput::write(const uint8_t* data, int bytes, double pts_start)
 {
     std::unique_lock<std::mutex> lk(mu_);
     if (!open_flag_ || bytes <= 0) return;
 
     const size_t cap = (size_t)buf_.size();
-    const size_t free_space = cap - used_;
-    if (free_space < (size_t)bytes) {
-        // 约 100ms 内等不出空间就丢弃这批（比卡住解码线程好；M3 队列化后天然背压）
-        if (data_cv_.wait_for(lk, std::chrono::milliseconds(100),
-                              [&] { return !open_flag_ || cap - used_ >= (size_t)bytes; })
-            && open_flag_ && cap - used_ < (size_t)bytes)
-            return;
-        if (!open_flag_) return;
-    }
-    if (cap - used_ < (size_t)bytes) return; // 等后仍不够，放弃
+    // 缓冲满则等待空间；关闭时被唤醒直接返回（不永久卡死解码线程）
+    space_cv_.wait(lk, [&] { return !open_flag_ || cap - used_ >= (size_t)bytes; });
+    if (!open_flag_) return;
 
     const size_t w = write_pos_ % cap;
     const size_t first = std::min((size_t)bytes, cap - w);
@@ -83,8 +82,19 @@ void AudioOutput::write(const uint8_t* data, int bytes)
     write_pos_ += (size_t)bytes;
     used_ += (size_t)bytes;
     bytes_written_.fetch_add((uint64_t)bytes);
+
+    if (pts_start >= 0.0)
+        last_end_pts_ = pts_start + (double)bytes / (double)bps_;
     lk.unlock();
     data_cv_.notify_one();
+}
+
+double AudioOutput::clock() const
+{
+    std::lock_guard<std::mutex> lk(mu_);
+    if (!open_flag_ || bps_ <= 0) return -1.0;
+    // 时钟 = 最近写入块的末尾 pts − 仍在缓冲里没播的秒数
+    return last_end_pts_ - (double)used_ / (double)bps_;
 }
 
 void AudioOutput::sdl_callback(void* userdata, uint8_t* stream, int len)

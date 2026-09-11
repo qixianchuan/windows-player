@@ -1,5 +1,6 @@
-// AudioOutput.h — SDL2 音频输出（M2）
+// AudioOutput.h — SDL2 音频输出（M2 建立，M3 增加音频主时钟）
 // 解码线程 write() 进环形缓冲，SDL 回调线程拉取喂卡；S16SYS 交错格式
+// M3：write 附带 pts 起点后可估算当前播放时刻 clock()（= 末尾pts - 未播时长）
 #pragma once
 
 #include <atomic>
@@ -19,13 +20,17 @@ public:
     AudioOutput(const AudioOutput&) = delete;
     AudioOutput& operator=(const AudioOutput&) = delete;
 
-    // 打开设备。M2 简化：输出格式固定 S16 交错，声道数/采样率由源决定
+    // 打开设备。输出格式固定 S16 交错，采样率/声道数由源决定
     bool open(int freq, int channels, std::string* err = nullptr);
     void close();
     void setPaused(bool paused);
 
-    // 解码线程调用：缓冲满时限时等待（约 100ms），仍放不下则丢弃，绝不让解码线程永久卡死
-    void write(const uint8_t* data, int bytes);
+    // 阻塞式写入（缓冲满则等待空间，停止时被唤醒后返回）。
+    // pts_start：这批样本第一颗的 pts（秒）；<0 表示未知，时钟按追加时长推进
+    void write(const uint8_t* data, int bytes, double pts_start = -1.0);
+
+    // 音频主时钟：估算当前实际播放到的时刻（秒）；设备未开返回 -1
+    double clock() const;
 
     uint64_t bytes_written() const { return bytes_written_.load(); }
     uint64_t underruns() const { return underruns_.load(); }
@@ -35,15 +40,18 @@ private:
     static void sdl_callback(void* userdata, uint8_t* stream, int len);
 
     static constexpr int kBufSize = 1 << 20; // 1MB ≈ 5.9s（44100Hz 双声道 S16）
+    static constexpr int kSdlLatencySamples = 2048; // 与 open() 的 samples 一致
 
     std::vector<uint8_t> buf_;
     size_t read_pos_ = 0, write_pos_ = 0, used_ = 0; // 单调递增取模环形
-    std::mutex mu_;
+    mutable std::mutex mu_; // clock() 为 const，锁需 mutable
     std::condition_variable space_cv_, data_cv_;
     std::atomic<uint64_t> bytes_written_{0};
     std::atomic<uint64_t> underruns_{0};
     uint32_t dev_ = 0;
     bool open_flag_ = false;
+    int bps_ = 0;               // 每秒字节数 freq*ch*2
+    double last_end_pts_ = 0.0; // 最近一次写入块末尾的 pts（秒）
 };
 
 } // namespace core

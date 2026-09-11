@@ -1,0 +1,76 @@
+// PacketQueue.h — 读包线程与解码线程之间的有界队列（生产者消费者，M3）
+// 元素为独立引用计数的 AVPacket*，队列拥有所有权；nullptr 作为 EOF 哨兵
+#pragma once
+
+#include <condition_variable>
+#include <cstddef>
+#include <mutex>
+#include <queue>
+
+extern "C" {
+#include <libavcodec/avcodec.h>
+}
+
+namespace core {
+
+class PacketQueue {
+public:
+    explicit PacketQueue(size_t limit = 256) : limit_(limit) {}
+
+    // 阻塞式入队；队列已关闭时丢弃并释放
+    void push(AVPacket* pkt)
+    {
+        std::unique_lock<std::mutex> lk(mu_);
+        full_cv_.wait(lk, [&] { return q_.size() < limit_ || closed_; });
+        if (closed_) {
+            if (pkt) av_packet_free(&pkt);
+            return;
+        }
+        q_.push(pkt);
+        lk.unlock();
+        empty_cv_.notify_one();
+    }
+
+    // 阻塞式出队；nullptr = EOF 哨兵或已关闭
+    AVPacket* pop()
+    {
+        std::unique_lock<std::mutex> lk(mu_);
+        empty_cv_.wait(lk, [&] { return !q_.empty() || closed_; });
+        if (q_.empty()) return nullptr;
+        AVPacket* pkt = q_.front();
+        q_.pop();
+        lk.unlock();
+        full_cv_.notify_one();
+        return pkt;
+    }
+
+    // 关闭队列（唤醒所有等待者；复用前需 reset）
+    void close()
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        closed_ = true;
+        empty_cv_.notify_all();
+        full_cv_.notify_all();
+    }
+
+    // 清空并复位为可用状态（重新 open 前调用）
+    void reset()
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        while (!q_.empty()) {
+            AVPacket* pkt = q_.front();
+            q_.pop();
+            av_packet_free(&pkt);
+        }
+        closed_ = false;
+    }
+
+private:
+    std::queue<AVPacket*> q_;
+    size_t limit_;
+    bool closed_ = false;
+    std::mutex mu_;
+    std::condition_variable full_cv_, empty_cv_;
+};
+
+} // namespace core
