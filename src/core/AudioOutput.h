@@ -32,6 +32,17 @@ public:
     // 音频主时钟：估算当前实际播放到的时刻（秒）；设备未开返回 -1
     double clock() const;
 
+    // seek 用：清空环形缓冲并把时钟基准重置到目标 pts（秒，<0 则只清缓冲）
+    void clear(double pts_at = -1.0);
+
+    // 软件音量 0.0~1.0（在 SDL 回调里对 S16 样本缩放，无需系统混音器）
+    void setVolume(float v)
+    {
+        // 限幅防负值/超界；atomic 保证跨线程可见
+        volume_.store(v < 0.f ? 0.f : (v > 1.f ? 1.f : v));
+    }
+    float volume() const { return volume_.load(); }
+
     uint64_t bytes_written() const { return bytes_written_.load(); }
     uint64_t underruns() const { return underruns_.load(); }
     bool is_open() const { return dev_ != 0; }
@@ -48,6 +59,7 @@ private:
     std::condition_variable space_cv_, data_cv_;
     std::atomic<uint64_t> bytes_written_{0};
     std::atomic<uint64_t> underruns_{0};
+    std::atomic<float> volume_{1.0f};
     uint32_t dev_ = 0;
     bool open_flag_ = false;
     int bps_ = 0;               // 每秒字节数 freq*ch*2

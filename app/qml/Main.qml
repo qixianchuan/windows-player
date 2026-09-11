@@ -31,9 +31,12 @@ ApplicationWindow {
             Image {
                 id: videoFrame
                 anchors.centerIn: parent
-                width: sourceSize.width > 0 ? Math.min(videoArea.width, sourceSize.width * videoArea.height / sourceSize.height) : 0
-                height: width > 0 ? width * sourceSize.height / sourceSize.width : 0
-                fillMode: Image.PreserveAspectFit
+                // 注意：不能用 sourceSize（那是输入属性，默认 0x0），
+                // 图片实际尺寸在 implicitWidth/implicitHeight 里
+                width: implicitWidth > 0
+                       ? Math.min(videoArea.width, videoArea.height * implicitWidth / implicitHeight)
+                       : 0
+                height: implicitWidth > 0 ? width * implicitHeight / implicitWidth : 0
                 cache: false
                 source: controller.playing && frameTick > 0
                         ? "image://videoframes/frame?" + frameTick
@@ -64,36 +67,100 @@ ApplicationWindow {
             padding: 8
             background: Rectangle { color: "#1e1e1e" }
 
-            Row {
-                anchors.verticalCenter: parent.verticalCenter
-                spacing: 10
+            Column {
+                width: parent.width
+                spacing: 4
 
-                Button {
-                    text: qsTr("打开文件")
-                    onClicked: fileDialog.open()
-                }
-                Button {
-                    text: controller.playing && !controller.paused ? qsTr("暂停") : qsTr("播放")
-                    enabled: controller.playing
-                    onClicked: controller.togglePause()
-                }
-                Label {
-                    anchors.verticalCenter: parent.verticalCenter
-                    color: "#ccc"
-                    text: {
-                        function fmt(s) {
-                            if (s <= 0) return "00:00"
-                            var m = Math.floor(s / 60), sec = Math.floor(s % 60)
-                            return (m < 10 ? "0" : "") + m + ":" + (sec < 10 ? "0" : "") + sec
+                // 进度条（M4）：拖动 seek；拖动中暂停跟随，松手跳转
+                Slider {
+                    id: seekBar
+                    width: parent.width
+                    enabled: controller.playing && controller.duration > 0
+                    // 拖动时用户接管值，positionChanged 不再覆盖
+                    property bool dragging: pressed
+                    value: dragging ? value : (controller.duration > 0 ? controller.position / controller.duration : 0)
+                    onMoved: if (!dragging) controller.seek(value * controller.duration)
+                    onPressedChanged: {
+                        if (!pressed && controller.duration > 0)
+                            controller.seek(value * controller.duration)
+                    }
+
+                    background: Rectangle {
+                        x: seekBar.leftPadding
+                        y: seekBar.topPadding + seekBar.availableHeight / 2 - height / 2
+                        width: seekBar.availableWidth
+                        height: 4
+                        radius: 2
+                        color: "#3d3d3d"
+                        Rectangle {
+                            width: seekBar.visualPosition * parent.width
+                            height: parent.height
+                            radius: 2
+                            color: "#4a9eda"
                         }
-                        text: fmt(controller.position) + " / " + fmt(controller.duration)
                     }
                 }
-                Label {
-                    anchors.verticalCenter: parent.verticalCenter
-                    color: "#888"
-                    visible: controller.playing
-                    text: controller.videoWidth + "×" + controller.videoHeight
+
+                Row {
+                    spacing: 10
+
+                    Button {
+                        text: qsTr("打开文件")
+                        onClicked: fileDialog.open()
+                    }
+                    Button {
+                        text: controller.playing && !controller.paused ? qsTr("暂停") : qsTr("播放")
+                        enabled: controller.playing
+                        onClicked: controller.togglePause()
+                    }
+                    Label {
+                        anchors.verticalCenter: parent.verticalCenter
+                        color: "#ccc"
+                        text: {
+                            function fmt(s) {
+                                if (s <= 0) return "00:00"
+                                var m = Math.floor(s / 60), sec = Math.floor(s % 60)
+                                return (m < 10 ? "0" : "") + m + ":" + (sec < 10 ? "0" : "") + sec
+                            }
+                            text: fmt(controller.position) + " / " + fmt(controller.duration)
+                        }
+                    }
+                    Label {
+                        anchors.verticalCenter: parent.verticalCenter
+                        color: "#888"
+                        visible: controller.playing
+                        text: controller.videoWidth + "×" + controller.videoHeight
+                    }
+
+                    // 音量条（M4）：滚轮/拖动调软件音量
+                    Row {
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: 4
+                        Label {
+                            anchors.verticalCenter: parent.verticalCenter
+                            color: "#888"
+                            text: qsTr("音量")
+                        }
+                        Slider {
+                            id: volumeBar
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 120
+                            from: 0; to: 1; stepSize: 0.01
+                            value: 1.0
+                            onMoved: controller.setVolume(value)
+                            WheelHandler {
+                                onWheel: {
+                                    volumeBar.value += (wheel.angleDelta.y > 0 ? 0.05 : -0.05)
+                                    controller.setVolume(volumeBar.value)
+                                }
+                            }
+                        }
+                        Label {
+                            anchors.verticalCenter: parent.verticalCenter
+                            color: "#888"
+                            text: Math.round(volumeBar.value * 100) + "%"
+                        }
+                    }
                 }
             }
         }

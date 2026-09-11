@@ -28,6 +28,10 @@ public:
     Q_INVOKABLE void play();
     Q_INVOKABLE void pause();
     Q_INVOKABLE void togglePause();
+    Q_INVOKABLE void seek(double sec) { player_.seek(sec); emit positionChanged(); }
+    // 音量 0.0~1.0（内核 AudioOutput 软件音量）
+    Q_INVOKABLE void setVolume(float v) { player_.set_audio_volume(v); }
+    Q_INVOKABLE float volume() const { return player_.audio_volume(); }
     Q_INVOKABLE double audioClock() const { return player_.audio_clock(); } // M3 诊断
     // M3 诊断统计（给 main 的定时打印用）
     uint64_t audioUnderruns() const { return player_.audio_underruns(); }

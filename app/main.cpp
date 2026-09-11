@@ -35,5 +35,30 @@ int main(int argc, char* argv[])
     });
     sync_timer.start(5000);
 
+    // 自动化验证钩子：WP_SEEK_AT=<秒> 时在播放 WP_SEEK_AT 秒后跳到 WP_SEEK_TO 秒；
+    // WP_VOLUME=<0~1> 设置软件音量（WP_AUTOTEST 用，正常使用不受影响）
+    const QString seekAt = qEnvironmentVariable("WP_SEEK_AT");
+    const QString seekTo = qEnvironmentVariable("WP_SEEK_TO");
+    const QString volStr = qEnvironmentVariable("WP_VOLUME");
+    if (!volStr.isEmpty()) {
+        bool ok = false;
+        const float v = volStr.toFloat(&ok);
+        if (ok) {
+            controller.setVolume(v);
+            fprintf(stderr, "[autotest] volume -> %.2f\n", v);
+        }
+    }
+    if (!seekAt.isEmpty() && !seekTo.isEmpty()) {
+        bool okA = false, okT = false;
+        const int at = seekAt.toInt(&okA);
+        const double to = seekTo.toDouble(&okT);
+        if (okA && okT && at > 0) {
+            QTimer::singleShot(at * 1000, [&controller, to] {
+                fprintf(stderr, "[autotest] seek -> %.1fs\n", to);
+                controller.seek(to);
+            });
+        }
+    }
+
     return app.exec();
 }

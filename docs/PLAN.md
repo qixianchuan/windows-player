@@ -83,10 +83,16 @@
 
 ### M4 — 播放控制（1 周）
 
-- seek：`avformat_seek_file` + 解码器冲刷（flush）+ 队列清空；进度条拖拽。
-- 暂停/恢复、音量、倍速。
-- 倍速先做简单版（视频按比例丢帧、音频静音或直接变速），**变速不变调**（FFmpeg atempo / sonic）单独后置，别挡主线。
-- 验收：拖拽进度条任意跳转 <1s 出画面，不崩不黑屏。
+- [x] seek：`avformat_seek_file` + 解码器冲刷（flush）+ 队列清空；进度条拖拽。
+- [x] 暂停/恢复、音量。
+- [ ] 倍速先做简单版（视频按比例丢帧、音频静音或直接变速），**变速不变调**（FFmpeg atempo / sonic）单独后置，别挡主线。
+- 验收：拖拽进度条任意跳转 <1s 出画面，不崩不黑屏。（2026-09-12 部分通过：seek/音量/截图自检自动化验证通过——seek 后 drift=0、underruns=0；倍速未做）
+
+**seek 实现要点（踩坑记录）**：
+- `avformat_seek_file` 与 `av_read_frame` 共用 AVFormatContext，**只允许 demux 线程调用**。UI 线程只投递请求（atomic double），demux 循环在读包间隙消费，否则数据竞争导致跳转落点错乱。
+- `max_ts` 参数必须传目标时刻（传 0 会把允许范围锁死在 ts<=0，seek 必然失败）。
+- seek 三件套缺一不可：清两个 packet 队列 + `avcodec_flush_buffers` + 音频环形缓冲 clear（时钟基准重置到目标秒）。
+- seek 后 dropped 计数短暂增加是正常追帧现象（落后关键帧的帧被丢弃）。
 
 ### M5 — 完整播放器壳（1~2 周）
 

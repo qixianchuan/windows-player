@@ -41,6 +41,8 @@ public:
     bool start();
     void setPaused(bool paused);
     void stop();
+    // 跳转到目标秒（M4）：seek 文件 + flush 解码器 + 清空队列/缓冲
+    bool seek(double sec);
 
     bool is_open() const { return is_open_; }
     bool is_paused() const { return paused_; }
@@ -51,6 +53,9 @@ public:
     double fps() const { return fps_; }
     // M3 诊断：音频主时钟与供料统计
     double audio_clock() const { return audio_.clock(); }
+    // M4：软件音量
+    void set_audio_volume(float v) { audio_.setVolume(v); }
+    float audio_volume() const { return audio_.volume(); }
     uint64_t audio_underruns() const { return audio_.underruns(); }
     uint64_t video_dropped() const { return video_dropped_.load(); }
     int audio_sample_rate() const { return audio_rate_; }
@@ -61,6 +66,7 @@ public:
 
 private:
     void demux_loop();      // 读包线程：av_read_frame → 分发到两个 packet 队列
+    void do_seek(double sec); // 在 demux 线程内执行 seek（FormatContext 只允许该线程碰）
     void video_loop();      // 视频解码线程：解码 → sws → 按音频时钟同步上屏
     void audio_loop();      // 音频解码线程：解码 → swr → AudioOutput
     void handle_audio_frame(AVFrame* aframe); // swr + write（audio_loop 内调用）
@@ -96,6 +102,7 @@ private:
     std::atomic<bool> paused_{false};
     std::atomic<double> position_sec_{0.0};
     std::atomic<uint64_t> video_dropped_{0};
+    std::atomic<double> seek_req_{-1.0}; // >=0 表示 seek 请求（目标秒），demux 线程消费
     std::mutex pause_mu_;
     std::condition_variable pause_cv_;
 

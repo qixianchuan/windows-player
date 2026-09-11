@@ -97,6 +97,15 @@ double AudioOutput::clock() const
     return last_end_pts_ - (double)used_ / (double)bps_;
 }
 
+void AudioOutput::clear(double pts_at)
+{
+    std::lock_guard<std::mutex> lk(mu_);
+    read_pos_ = write_pos_ = used_ = 0;
+    if (pts_at >= 0.0)
+        last_end_pts_ = pts_at;
+    space_cv_.notify_all(); // 唤醒可能卡在 write 背压上的解码线程
+}
+
 void AudioOutput::sdl_callback(void* userdata, uint8_t* stream, int len)
 {
     auto* self = static_cast<AudioOutput*>(userdata);
@@ -117,6 +126,14 @@ void AudioOutput::sdl_callback(void* userdata, uint8_t* stream, int len)
         memcpy(stream + first, self->buf_.data(), n - first);
         self->read_pos_ += n;
         self->used_ -= n;
+        // 软件音量：对 S16 样本线性缩放（音量在回调线程读取，atomic 无锁）
+        const float vol = self->volume_.load();
+        if (vol < 0.999f) {
+            auto* samples = reinterpret_cast<int16_t*>(stream);
+            const int count = (int)(n / sizeof(int16_t));
+            for (int i = 0; i < count; ++i)
+                samples[i] = (int16_t)(samples[i] * vol);
+        }
     }
     memset(stream + n, 0, (size_t)len - n);
     self->space_cv_.notify_one();

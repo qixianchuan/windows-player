@@ -1,0 +1,68 @@
+# 架构说明（随迭代更新，最后修订：2026-09-12，M4 阶段）
+
+## 分层
+
+```
+┌─────────────────────────────────────────────┐
+│ UI 层  app/qml/Main.qml                     │
+│   视频区 Image + 进度条 Slider + 音量条 + 按钮 │
+├────────── 上下文属性 / image provider ────────┤
+│ 桥接层 src/bridge/                           │
+│   PlayerController  Q_PROPERTY/Q_INVOKABLE   │
+│   VideoImageProvider image://videoframes     │
+├──────────────────────────────────────────────┤
+│ 内核层 src/core/（纯 C++，无 Qt 头）           │
+│   VideoPlayer  线程模型与同步策略              │
+│   AudioOutput  SDL2 设备 + 环形缓冲 + 主时钟   │
+│   PacketQueue  有界 packet 队列（背压）        │
+├──────────────────────────────────────────────┤
+│ FFmpeg (avformat/avcodec/swscale/swr) + SDL2 │
+└──────────────────────────────────────────────┘
+```
+
+内核不 include 任何 Qt 头——命令行程序就能驱动它（probe 即先例），UI 只是其中一个宿主。
+
+## 线程模型（M3 定型）
+
+```
+demux 线程 ──av_read_frame──┬─ vq_(256) ─→ video 线程 ─→ avcodec → sws → 回调上屏
+      │                     └─ aq_(256) ─→ audio 线程 ─→ avcodec → swr ─→ AudioOutput 环形缓冲
+      └─ seek_req_（atomic）→ 在本线程内执行 do_seek
+                                  SDL 回调线程 ──拉样本──→ 声卡
+```
+
+- **有界队列即背压**：音频解码线程阻塞在环形缓冲满（`AudioOutput::write` 等空间）→ 不再消费 aq_ → aq_ 满 → demux 线程阻塞 → 读包速度被播放速度自然钳制。
+- **音频是主时钟**：`AudioOutput::clock() = 末尾写入 pts − 缓冲未播秒数`。视频线程每帧对照：超前 diff>0 就 sleep(diff)；落后 diff<−0.10s 直接丢帧不上屏（`video_dropped_` 计数）。
+- 无音轨文件：视频退化为按 avg_frame_rate 定时（M1 行为）。
+
+## 关键决策与踩坑记录
+
+| 主题 | 结论 |
+|---|---|
+| QML 模块注册 | QML 文件与 CMakeLists 不同目录时必须 `QT_RESOURCE_ALIAS` 重映射；`loadFromModule` 需 `qt_policy(SET QTP0001 NEW)`（资源放 `/qt/qml` 前缀） |
+| Image 尺寸 | QML 里取图片真实尺寸用 `implicitWidth/Height`；`sourceSize` 是输入属性（默认 0×0），拿它做自适应会黑屏 |
+| FFmpeg 头文件 | 所有 libav*/libsw* 头必须包在 `extern "C"` 里（MSVC 按 C++ 修饰名会链接失败）；`av_image_fill_arrays` 需显式 include `libavutil/imgutils.h`，opt 系列需 `libavutil/opt.h` |
+| seek 线程安全 | `avformat_seek_file` 与 `av_read_frame` 共用 AVFormatContext，只允许 demux 线程调用；UI 只投 atomic 请求 |
+| seek 参数 | `max_ts` 传目标时刻（传 0 = 只允许 ts≤0，必然失败） |
+| seek 三件套 | 清两个 packet 队列 + `avcodec_flush_buffers` + 音频缓冲 clear（时钟基准重置）缺一不可，否则花屏/位置错乱 |
+| 音量 | SDL 回调线程内对 S16 线性缩放（atomic float），不动系统混音器 |
+| 部署 | exe 旁需 windeployqt（Qt+QML 模块）+ 拷贝 FFmpeg/SDL2 DLL；probe 运行需 PATH 加 `third_party/ffmpeg/bin` |
+
+## 构建与运行
+
+```powershell
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+cmake --build build --config Release --target player-app
+# 运行（DLL 已部署在 exe 旁）
+build\Release\player-app.exe <视频文件>
+```
+
+自动化验证钩子（正常使用不触发）：
+- `WP_SEEK_AT=<秒>` + `WP_SEEK_TO=<秒>`：播放 N 秒后自动 seek
+- `WP_VOLUME=<0~1>`：启动即设定软件音量
+- stderr 诊断：`[sync]` 每 5s 打印 video/audio 时钟与 drift；`[seek]`、`[audio]`、`[video]` 各阶段日志
+
+## 后续扩展点
+
+- **UI 美化**（M5）：当前控制栏为 Qt Quick Controls 默认样式，偏丑；计划自定义样式/圆角/悬浮隐藏，归属 M5 完整播放器壳轮次。
+- 倍速（M4 收尾）、字幕（M6）、硬解（M7）见 docs/PLAN.md。

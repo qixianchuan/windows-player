@@ -156,6 +156,11 @@ void VideoPlayer::demux_loop()
 {
     AVPacket* pkt = av_packet_alloc();
     while (running_) {
+        // seek 请求（UI 线程投递）：在读包间隙于本线程执行，避开 FormatContext 竞争
+        const double req = seek_req_.exchange(-1.0);
+        if (req >= 0.0)
+            do_seek(req);
+
         if (av_read_frame(fmt_, pkt) < 0)
             break; // EOF 或错误：放 EOF 哨兵后收工
         if (pkt->stream_index == video_stream_) {
@@ -293,6 +298,46 @@ void VideoPlayer::video_loop()
     }
 
 done:;
+}
+
+// ---- seek：UI/任意线程只投递请求，真正执行在 demux 线程 ----
+// avformat_seek_file / av_read_frame 共用同一个 FormatContext，
+// 绝不允许跨线程并发调用（这正是旧实现在跳转后位置不对的根因）
+bool VideoPlayer::seek(double sec)
+{
+    if (!is_open_)
+        return false;
+    if (sec < 0) sec = 0;
+    if (duration_sec_ > 0 && sec > duration_sec_)
+        sec = duration_sec_;
+    seek_req_.store(sec);
+    return true;
+}
+
+// demux 线程内执行：此刻没有别的线程在读包
+void VideoPlayer::do_seek(double sec)
+{
+    // 1) 停止音频出料，清掉所有在途数据（队列里的旧 packet + 音频缓冲旧样本）
+    audio_.setPaused(true);
+    vq_.flush();
+    aq_.flush();
+    audio_.clear(sec);
+    // 2) 容器定位：目标时刻之前最近的关键帧（seek 前必须先清队列，
+    //    否则旧 packet 会先于新位置的数据到达解码线程）
+    //    max_ts 必须给 target（0 会把允许范围锁死在 ts<=0，seek 必然失败）
+    const int64_t target = (int64_t)(sec * AV_TIME_BASE);
+    if (avformat_seek_file(fmt_, -1, INT64_MIN, target, target, 0) < 0) {
+        fprintf(stderr, "[seek] avformat_seek_file 失败 -> %.1fs\n", sec);
+        audio_.setPaused(paused_.load());
+        return;
+    }
+    // 3) 解码器冲刷：丢掉内部参考帧/尾帧，否则 seek 后花屏
+    avcodec_flush_buffers(vcodec_);
+    if (acodec_)
+        avcodec_flush_buffers(acodec_);
+    position_sec_.store(sec);
+    audio_.setPaused(paused_.load());
+    fprintf(stderr, "[seek] -> %.1fs 完成\n", sec);
 }
 
 void VideoPlayer::close()

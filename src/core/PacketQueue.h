@@ -53,6 +53,18 @@ public:
         full_cv_.notify_all();
     }
 
+    // 清空队列内容但保持可用（seek 时冲刷用）；唤醒等满位的 push
+    void flush()
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        while (!q_.empty()) {
+            AVPacket* pkt = q_.front();
+            q_.pop();
+            av_packet_free(&pkt);
+        }
+        full_cv_.notify_all();
+    }
+
     // 清空并复位为可用状态（重新 open 前调用）
     void reset()
     {

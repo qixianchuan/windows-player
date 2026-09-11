@@ -5,6 +5,7 @@
 
 #include <QImage>
 #include <QQuickImageProvider>
+#include <cstdio>
 #include <mutex>
 
 class VideoImageProvider : public QQuickImageProvider {
@@ -29,9 +30,14 @@ public:
         QImage img(rgb, w, h, w * 3, QImage::Format_RGB888);
         std::lock_guard<std::mutex> lk(mu_);
         image_ = img.copy();
+        if (!logged_first_) { // 诊断：确认帧确实到达了 provider
+            fprintf(stderr, "[video] 首帧到达 provider: %dx%d\n", w, h);
+            logged_first_ = true;
+        }
     }
 
 private:
     std::mutex mu_;
     QImage image_;
+    bool logged_first_ = false;
 };
