@@ -85,6 +85,12 @@ public:
     bool set_playback_speed(float speed);
     uint64_t audio_underruns() const { return audio_.underruns(); }
     uint64_t video_dropped() const { return video_dropped_.load(); }
+    // R20：性能面板数据源
+    double decode_ms() const { return decode_ms_.load(); }   // 单帧解码+转换滚动均值
+    double real_fps() const { return fps_real_.load(); }     // 实测渲染帧率
+    size_t vq_size() const { return vq_.size(); }
+    size_t aq_size() const { return aq_.size(); }
+    double audio_buffered() const { return audio_.buffered(); }
     int audio_sample_rate() const { return audio_rate_; }
     int audio_channels() const { return audio_channels_; }
 
@@ -160,6 +166,8 @@ private:
     std::atomic<double> video_speed_{1.0}; // R6：无音轨文件的倍速因子（有音轨时主时钟自动跟随）
     std::atomic<double> position_sec_{0.0};
     std::atomic<uint64_t> video_dropped_{0};
+    std::atomic<double> decode_ms_{0}; // 滚动均值（指数平滑）
+    std::atomic<double> fps_real_{0};
     std::atomic<double> seek_req_{-1.0}; // >=0 表示 seek 请求（目标秒），demux 线程消费
     // R11：flush 请求——FFmpeg 契约要求同一 AVCodecContext 的所有操作（含
     // avcodec_flush_buffers）单线程串行，故 demux 线程只置请求，由拥有

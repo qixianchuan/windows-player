@@ -501,6 +501,7 @@ void VideoPlayer::video_loop()
                     std::chrono::duration<double>(frame_dur / video_speed_.load()));
             }
 
+            const auto t0 = std::chrono::steady_clock::now();
             if (yuv_cb_ && vframe_->format == AV_PIX_FMT_YUV420P) {
                 // R5：YUV420P 直出三平面（渲染端 GPU 上色），省掉 swscale CPU 拷贝
                 const uint8_t* planes[3] = { vframe_->data[0], vframe_->data[1], vframe_->data[2] };
@@ -532,6 +533,21 @@ void VideoPlayer::video_loop()
                           0, vframe_->height, rgb_frame_->data, rgb_frame_->linesize);
                 if (frame_cb_)
                     frame_cb_(rgb_buf_, width_, height_, pts);
+            }
+            { // R20：解码+转换耗时（指数平滑）与实测帧率
+                const double ms = std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - t0).count();
+                const double prev = decode_ms_.load();
+                decode_ms_.store(prev == 0 ? ms : prev * 0.9 + ms * 0.1);
+                static thread_local auto last = std::chrono::steady_clock::now();
+                const auto now = std::chrono::steady_clock::now();
+                const double dt = std::chrono::duration<double>(now - last).count();
+                if (dt > 0.001) {
+                    const double inst = 1.0 / dt;
+                    fps_real_.store(fps_real_.load() == 0 ? inst
+                                     : fps_real_.load() * 0.9 + inst * 0.1);
+                }
+                last = now;
             }
         }
     }

@@ -44,6 +44,12 @@ public:
         return pkt;
     }
 
+    size_t size() const
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        return q_.size();
+    }
+
     // 关闭队列（唤醒所有等待者；复用前需 reset）
     void close()
     {
@@ -81,7 +87,7 @@ private:
     std::queue<AVPacket*> q_;
     size_t limit_;
     bool closed_ = false;
-    std::mutex mu_;
+    mutable std::mutex mu_;
     std::condition_variable full_cv_, empty_cv_;
 };
 

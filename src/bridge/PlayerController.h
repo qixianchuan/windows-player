@@ -10,6 +10,7 @@
 #include <QString>
 #include <QStringList>
 #include <QVariantMap>
+#include <QSize>
 #include <QObject>
 #include <atomic>
 #include <mutex>
@@ -56,6 +57,39 @@ public:
     // 倍速（M4）：0.25~4.0，atempo 变速不变调；R2 起由本类记忆
     Q_INVOKABLE void setSpeed(float s);
     Q_INVOKABLE double audioClock() const { return player_.audio_clock(); } // M3 诊断
+    // R20：性能面板数据（QML 每 500ms 拉一次）
+    Q_INVOKABLE QVariantMap perf() const
+    {
+        return QVariantMap{
+            { "fps", player_.real_fps() },
+            { "decodeMs", player_.decode_ms() },
+            { "dropped", (double)player_.video_dropped() },
+            { "vq", (double)player_.vq_size() },
+            { "aq", (double)player_.aq_size() },
+            { "underruns", (double)player_.audio_underruns() },
+            { "audioBuf", player_.audio_buffered() },
+            { "hw", hwDecode_ },
+        };
+    }
+    // R20：性能面板多行文本（等宽字体直接展示）
+    Q_INVOKABLE QString perfText() const
+    {
+        return QString("FPS       %1\n"
+                       "解码    %2 ms/帧\n"
+                       "丢帧      %3\n"
+                       "视频队列  %4   音频队列 %5\n"
+                       "音频缓冲  %6 s\n"
+                       "underrun  %7\n"
+                       "解码      %8")
+            .arg(player_.real_fps(), 0, 'f', 1)
+            .arg(player_.decode_ms(), 0, 'f', 1)
+            .arg(player_.video_dropped())
+            .arg(player_.vq_size())
+            .arg(player_.aq_size())
+            .arg(player_.audio_buffered(), 0, 'f', 2)
+            .arg(player_.audio_underruns())
+            .arg(hwDecode_ ? "硬解 D3D11VA" : "软解");
+    }
     // M3 诊断统计（给 main 的定时打印用）
     uint64_t audioUnderruns() const { return player_.audio_underruns(); }
     uint64_t videoDropped() const { return player_.video_dropped(); }

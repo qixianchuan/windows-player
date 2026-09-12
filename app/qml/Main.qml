@@ -237,7 +237,40 @@ ApplicationWindow {
             font.pixelSize: 16
         }
 
-        // 弹幕层（R19）：顶部 4 轨道横滚
+        // R20：性能叠加层（F3 切换，左上角）
+        Rectangle {
+            id: perfOverlay
+            anchors.top: parent.top
+            anchors.left: parent.left
+            anchors.margins: 8
+            width: perfText.implicitWidth + 16
+            height: perfText.implicitHeight + 12
+            radius: 4
+            visible: false
+            color: "#B0000000"
+
+            Text {
+                id: perfText
+                anchors.centerIn: parent
+                color: "#7ee787"
+                font.family: "Consolas"
+                font.pixelSize: 11
+                text: ""
+            }
+            Timer {
+                interval: 500
+                repeat: true
+                running: perfOverlay.visible
+                onTriggered: perfText.text = perfText.text // 触发重拉
+            }
+            // 真正取数：靠 text 绑定每 500ms 重新求值（Timer 触发依赖失效）
+            Connections {
+                target: perfOverlay
+                function onVisibleChanged() { perfTimer2.restart() }
+            }
+            Timer { id: perfTimer2; interval: 500; repeat: true; running: perfOverlay.visible
+                    onTriggered: perfText.text = controller.perfText() }
+        }
         Item {
             id: danmakuLayer
             anchors.top: parent.top
@@ -612,6 +645,7 @@ ApplicationWindow {
     Shortcut { sequence: "]";            onActivated: root.stepSpeed(0.25) }
     Shortcut { sequence: "Ctrl+O";       onActivated: fileDialog.open() }
     Shortcut { sequence: "Ctrl+,";       onActivated: settingsDialog.open() } // R18
+    Shortcut { sequence: "F3";           onActivated: perfOverlay.visible = !perfOverlay.visible } // R20
     Shortcut { sequence: "Ctrl+U";       onActivated: urlDialog.open() } // R10B：网络流
     Shortcut { sequence: "PgUp";         onActivated: controller.playAt(controller.currentIndex - 1) }
     Shortcut { sequence: "PgDown";       onActivated: controller.playAt(controller.currentIndex + 1) }
