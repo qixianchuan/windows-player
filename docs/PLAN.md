@@ -173,6 +173,67 @@
       验收：本地 http 服务播放 t3_fast.mp4 ✓（素材须 faststart，moov 前置）。
 - [ ] A 媒体库 / C 主题美化 / D 字幕增强：留待后续按兴趣挑选。
 
+### R11~R16 规划（2026-09-12 第二批，学习→规划→实现循环）
+
+每轮以一个学习主题开场（读源码/文档 → 明确方案 → 实现 → 验收 → commit）。
+
+| 轮 | 主题 | 学习目标 | 规模 |
+|---|---|---|---|
+| R11 | ASan 定位 async_lock 断言（P1） | MSVC ASan 原理、堆损坏调试方法论、FFmpeg 帧线程内部 | M |
+| R12 | 音频管线打磨：atempo 冲刷与切速语义 | FFmpeg filter graph 生命周期、音频 EOF 语义 | S |
+| R13 | Inno Setup 安装包 + 文件关联 | Windows 安装器体系、注册表文件关联 | M |
+| R14 | libass 特效字幕 | ASS 规范、libass 渲染管线、RGBA 位图叠加 | L |
+| R15 | 媒体库 | 视频库数据设计、ffmpeg 抽帧缩略图、网格视图 | L |
+| R16 | 主题美化 + dist 瘦身 + soak 收官 | QML 自定义样式体系、Qt 依赖裁剪、稳定性收官 | M |
+
+### R11 — ASan 定位 async_lock 断言（P1 稳定性）
+
+- 学习：MSVC ASan 的 shadow memory 原理与 MSVC 的实现差异（/fsanitize=address 的开销与限制）；FFmpeg 帧线程池（pthread_frame.c）的 fctx/async_lock 结构。
+- [ ] VS BuildTools 补装 ASan 组件（Microsoft.VisualStudio.Component.VC.ASAN 系列，installer 命令行 modify）。
+- [ ] build-asan（Release+ASan）复现 WP_SEEK_STRESS 场景，拿到第一个越界报告。
+- [ ] 按报告修复 → 回归：stress 100 次零断言 + 原 smoke 全绿。
+- 验收：stress 下连续 3 轮（各 100 seek）零 assert；修复点入 ARCHITECTURE.md。
+
+### R12 — 音频管线打磨（S）
+
+- 学习：FFmpeg filter graph 的 flush 语义（av_buffersrc_add_frame nullptr）、atempo 内部缓冲特性。
+- [ ] audio_loop EOF 分支对 atempo push(nullptr)+drain，结尾音频不再被吞。
+- [ ] 切倍速：先 drain 旧图再 destroy，切速瞬间不再丢尾部样本。
+- [ ] 回归：wp-core-tests + 2x 播放尾巴听感（日志验证 drain 帧数>0）。
+- 验收：切速/播完时 atempo drain 日志出现且 >0 帧；无回归。
+
+### R13 — Inno Setup 安装包 + 文件关联（M）
+
+- 学习：Inno Setup 脚本体系（[Setup]/[Files]/[Registry]）、Windows 文件关联注册表结构（OpenWithProgids vs 直接关联）。
+- [ ] 获取 Inno Setup（官网直连/gh-proxy 均试，端口端口安装到 third_party 外的工具目录）。
+- [ ] installer.iss：安装 dist 内容 + .mkv/.mp4 OpenWithProgids 关联 + 卸载清理。
+- [ ] 产出 windows-player-0.9.0-setup.exe；本机安装/卸载/重装验证。
+- 验收：安装后双击 .mkv 直接用本播放器打开；卸载后关联干净移除。
+
+### R14 — libass 特效字幕（L）
+
+- 学习：ASS 规范（Style/override tags）、libass 渲染管线（ass_render_frame → 位图合成）、字体目录处理（fontselect）。
+- [ ] libass 预编译包获取（gh-proxy 找 windows build；失败则 vcpkg 定点构建）。
+- [ ] 内核：ass 轨道走 libass 渲染出 RGBA 位图 + 位置，回调给桥接层。
+- [ ] UI：字幕层从纯文本升级为位图叠加（保留 srt 纯文本路径为兜底）。
+- 验收：带 ass 特效的样例片字幕样式（字体/描边/定位）正确渲染；性能无明显回退。
+
+### R15 — 媒体库（L）
+
+- 学习：媒体库数据模型（扫描/增量更新）、ffmpeg 抽帧做缩略图（-ss + 单帧解码）、QML GridView。
+- [ ] 库存储：JSON 库文件（路径/标题/时长/缩略图路径/上次位置），扫描目录增量更新。
+- [ ] 缩略图：复用内核解码抽帧（open→seek 中点→取一帧→缩放存 png），独立小工具 target 复用 probe 经验。
+- [ ] UI：媒体库侧栏（GridView 缩略图 + 标题 + 进度角标），点击续播。
+- 验收：扫一个 20 文件的目录，缩略图生成、点击任一项直接续播。
+
+### R16 — 主题美化 + dist 瘦身 + soak 收官（M）
+
+- 学习：QML 自定义控件体系（Control 模板/ItemDelegate）、windeployqt 裁剪选项、Qt 依赖分析。
+- [ ] 控制栏/列表自定义样式统一（圆角/间距/悬浮态），去掉默认样式感。
+- [ ] dist 裁剪：裁掉未用 Qt 插件与 QML 模块，目标 <120MB。
+- [ ] soak 收官：WP_PLAYLIST 10 集循环 1 小时，内存/句柄采样曲线平稳；stress 回归。
+- 验收：界面无默认控件感；dist 达标；soak 报告入 docs/。
+
 ### 支线 L — 源码精读（贯穿全程，每周 1~2 小时）
 
 - ffplay.c（约 4000 行）→ mpv 播放核心（`mpv.c`/`playloop.c`）→ R5/R7 前针对性读渲染与 hwdecode 相关部分。
