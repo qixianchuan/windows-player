@@ -105,6 +105,35 @@ int main(int argc, char* argv[])
         }
     }
 
+    // WP_SEEK_STRESS=<次数>：每 200ms 随机 seek 一次（R8 稳定性压力测试）
+    const QString stressStr = qEnvironmentVariable("WP_SEEK_STRESS");
+    if (!stressStr.isEmpty() && !engine.rootObjects().isEmpty()) {
+        bool okS = false;
+        const int stressN = stressStr.toInt(&okS);
+        if (okS && stressN > 0) {
+            auto* win = qobject_cast<QQuickWindow*>(engine.rootObjects().first());
+            auto* timer = new QTimer(win);
+            auto* done = new int(0); // 引用语义计数（值捕获会让每次回调各拿一份拷贝）
+            QObject::connect(timer, &QTimer::timeout, win, [&controller, timer, stressN, done]() {
+                if (*done >= stressN || !controller.isPlaying()) {
+                    fprintf(stderr, "[stress] 完成 %d 次随机 seek\n", *done);
+                    timer->stop();
+                    timer->deleteLater();
+                    delete done;
+                    return;
+                }
+                const double dur = controller.duration();
+                if (dur > 0) {
+                    const double target = dur * QRandomGenerator::global()->bounded(1000) / 1000.0;
+                    controller.seek(target);
+                }
+                ++*done;
+            });
+            timer->start(200);
+            fprintf(stderr, "[stress] 随机 seek 压力测试开始：%d 次\n", stressN);
+        }
+    }
+
     // WP_QUIT_AFTER=<秒>：N 秒后走窗口 close 流程优雅退出（持久化/soak 验证用，
     // 必须经 close() 触发 QML onClosing——直接 quit() 会绕过保存逻辑）
     const QString quitStr = qEnvironmentVariable("WP_QUIT_AFTER");

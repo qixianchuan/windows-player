@@ -175,6 +175,7 @@ bool VideoPlayer::open(const std::string& path, std::string* err,
     vq_.reset();
     aq_.reset();
     eof_fired_.store(false); // 换片复用同一实例：EOF 通知必须对新文件重新武装
+    demux_done_.store(false); // R8：管线状态标记随之复位（否则 seek 会误判 EOF 重启线程）
     is_open_ = true;
 
     // ---- 内挂字幕流（可选，R4）：demux 线程直接解码，不占 packet 队列 ----
@@ -242,6 +243,7 @@ void VideoPlayer::stop()
     pause_cv_.notify_all();
     vq_.close();
     aq_.close();
+    std::lock_guard<std::mutex> lk(restart_mu_); // 与后台重启线程竞争线程对象
     if (demux_th_.joinable()) demux_th_.join();
     if (video_th_.joinable()) video_th_.join();
     if (audio_th_.joinable()) audio_th_.join();
@@ -289,6 +291,7 @@ void VideoPlayer::demux_loop()
     av_packet_free(&pkt);
     vq_.push(nullptr); // EOF 哨兵
     aq_.push(nullptr);
+    demux_done_.store(true); // R8：管线已结束（seek 时需要重启）
 }
 
 // ---- 音频解码线程：解码 → swr → AudioOutput（音频即主时钟）----
@@ -542,6 +545,9 @@ bool VideoPlayer::seek(double sec)
     if (sec < 0) sec = 0;
     if (duration_sec_ > 0 && sec > duration_sec_)
         sec = duration_sec_;
+    // R8 注：EOF 后三线程已退出、demux_done_ 置位，此后 seek 请求无人消费。
+    // 管线重启由上层（PlayerController::seek）用"重开文件"方案处理——
+    // 复用经过验证的 open 管线，避免线程对象重启的 join/竞态深水区
     seek_req_.store(sec);
     return true;
 }

@@ -98,3 +98,14 @@ gui 线程: renderMode=1 切显示（非 420P 走 swscale→RGB→Image 兜底�
 - **qmltyperegistrations 生成的代码缺 #include**（手动拼接环境下 metatypes inputFile 为空）：用 `/FI qmlreg_force_include.h` 强制注入声明绕过；VideoRhiItem 不用 QML_ELEMENT，main.cpp 手动 qmlRegisterType。
 - **renderer 的 active 门控**忘了置 true → 永远只清屏黑屏；有帧到达即置 active。
 - shader 资源路径 = PREFIX + FILES 完整相对路径（:/shaders/app/shaders/yuv.vert.qsb）。
+
+## R8 稳定性（2026-09-12 进行中）
+
+- **坏文件语料**：corrupt/（截断 mp4 / 垃圾头 / 纯音频）全部不崩、优雅报错退出 ✓
+- **WP_SEEK_STRESS=<次数>** 钩子：每 200ms 随机 seek 压测（lambda 计数勿按值捕获）
+- **发现并修复**：EOF 后 seek 请求无人消费（demux 线程已退出）→ PlayerController::seek 检测
+  `player_.finished()` 时走"重开文件再跳"，复用已验证的 open 管线。
+  ⚠️ 内核线程重启方案试过两版（同步 join 卡死主线程；后台 detach 线程 join 后新管线
+  不消费请求+FFmpeg async_lock assert），均弃用——线程对象重启是深水区，勿再尝试。
+- **未决**：stress 下偶发 `Assertion fctx->async_lock failed`（帧线程池锁损坏，1x/2x 都
+  复现）。ASan 待装 VS 组件（Microsoft.VisualStudio.Component.VC.ASAN）后定位；Dr.Memory 备选。

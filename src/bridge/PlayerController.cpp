@@ -133,6 +133,25 @@ bool PlayerController::open(const QString& path)
     return true;
 }
 
+void PlayerController::seek(double sec)
+{
+    // R8：EOF 后内核解码线程已退出（finished()），直接 seek 无人消费——
+    // 用"重开文件再跳"复用经过验证的 open 管线（线程重启的 join/竞态不碰）
+    if (player_.finished() && !currentPath_.isEmpty()) {
+        const double dur = player_.duration();
+        std::string err;
+        if (player_.open(currentPath_.toStdString(), &err, audioPref_, subPref_)) {
+            player_.start();
+            player_.seek(std::clamp(sec, 0.0, dur > 0 ? dur - 0.1 : sec));
+            emit tracksChanged();
+            emit stateChanged();
+            return;
+        }
+    }
+    player_.seek(sec);
+    emit positionChanged();
+}
+
 void PlayerController::play() { player_.setPaused(false); emit stateChanged(); }
 void PlayerController::pause() { player_.setPaused(true); emit stateChanged(); }
 void PlayerController::togglePause()

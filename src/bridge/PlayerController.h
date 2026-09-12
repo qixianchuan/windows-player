@@ -48,7 +48,7 @@ public:
     Q_INVOKABLE void play();
     Q_INVOKABLE void pause();
     Q_INVOKABLE void togglePause();
-    Q_INVOKABLE void seek(double sec) { player_.seek(sec); emit positionChanged(); }
+    Q_INVOKABLE void seek(double sec);
     // 音量 0.0~1.0（内核 AudioOutput 软件音量）；R2 起由本类记忆
     Q_INVOKABLE void setVolume(float v);
     Q_INVOKABLE float volume() const { return volume_; }

@@ -63,6 +63,8 @@ public:
 
     bool is_open() const { return is_open_; }
     bool is_paused() const { return paused_; }
+    // R8：播放是否已自然结束（解码线程已退出；此后 seek 需重开文件）
+    bool finished() const { return demux_done_.load(); }
     double duration() const { return duration_sec_; }
     double position() const { return position_sec_.load(); }
     int width() const { return width_; }
@@ -143,8 +145,10 @@ private:
     PacketQueue vq_{256};
     PacketQueue aq_{256};
     std::thread demux_th_, video_th_, audio_th_;
+    std::mutex restart_mu_; // R8：线程对象的重启/join 互斥（后台重启线程与 stop 竞争）
     std::atomic<bool> running_{false};
     std::atomic<bool> paused_{false};
+    std::atomic<bool> demux_done_{false}; // R8：demux 线程 EOF 退出后置位；上层 seek 时据此重开文件
     std::atomic<bool> step_req_{false};  // R6：暂停态单步请求（消费一帧后重新挂起）
     std::atomic<double> video_speed_{1.0}; // R6：无音轨文件的倍速因子（有音轨时主时钟自动跟随）
     std::atomic<double> position_sec_{0.0};
