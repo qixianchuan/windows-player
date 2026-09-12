@@ -315,6 +315,9 @@ void VideoPlayer::audio_loop()
         }
         if (!running_) break;
 
+        if (aflush_req_.exchange(false))
+            avcodec_flush_buffers(acodec_); // R11：本线程内 flush
+
         AVPacket* pkt = aq_.pop();
         if (!pkt) { eof = true; break; } // EOF 哨兵
         if (avcodec_send_packet(acodec_, pkt) < 0) {
@@ -452,6 +455,8 @@ void VideoPlayer::video_loop()
         }
         if (!running_) break;
         const bool stepping = step_req_.exchange(false); // 单步时跳过时钟等待
+        if (vflush_req_.exchange(false))
+            avcodec_flush_buffers(vcodec_); // R11：本线程内 flush（契约串行）
 
         AVPacket* pkt = vq_.pop();
         if (!pkt) break; // EOF
@@ -608,10 +613,11 @@ void VideoPlayer::do_seek(double sec)
         audio_.setPaused(paused_.load());
         return;
     }
-    // 3) 解码器冲刷：丢掉内部参考帧/尾帧，否则 seek 后花屏
-    avcodec_flush_buffers(vcodec_);
+    // 3) 解码器冲刷：请求标志由各自解码线程执行——
+    //    flush 跨线程直接调会与该线程的 send/receive 并发（R11 断言根因）
+    vflush_req_.store(true);
     if (acodec_)
-        avcodec_flush_buffers(acodec_);
+        aflush_req_.store(true);
     if (subcodec_)
         avcodec_flush_buffers(subcodec_);
     position_sec_.store(sec);

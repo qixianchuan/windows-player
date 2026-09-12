@@ -157,6 +157,11 @@ private:
     std::atomic<double> position_sec_{0.0};
     std::atomic<uint64_t> video_dropped_{0};
     std::atomic<double> seek_req_{-1.0}; // >=0 表示 seek 请求（目标秒），demux 线程消费
+    // R11：flush 请求——FFmpeg 契约要求同一 AVCodecContext 的所有操作（含
+    // avcodec_flush_buffers）单线程串行，故 demux 线程只置请求，由拥有
+    // 该 codec 的解码线程自己执行（实测跨线程 flush 会损坏帧线程池锁）
+    std::atomic<bool> vflush_req_{false};
+    std::atomic<bool> aflush_req_{false};
     // EOF 只通知一次（audio_loop 尾部的缓冲播空等待期间可能被重复检查）；
     // 复用同一实例换片时必须在 open() 里重新武装，否则第二集之后再也不会触发连播
     std::atomic<bool> eof_fired_{false};

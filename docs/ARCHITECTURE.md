@@ -109,3 +109,21 @@ gui 线程: renderMode=1 切显示（非 420P 走 swscale→RGB→Image 兜底�
   不消费请求+FFmpeg async_lock assert），均弃用——线程对象重启是深水区，勿再尝试。
 - **未决**：stress 下偶发 `Assertion fctx->async_lock failed`（帧线程池锁损坏，1x/2x 都
   复现）。ASan 待装 VS 组件（Microsoft.VisualStudio.Component.VC.ASAN）后定位；Dr.Memory 备选。
+
+## R11 — async_lock 断言根因与修复（2026-09-12）
+
+**根因**：`avcodec_flush_buffers(vcodec_)` 在 demux 线程（do_seek）执行，而
+`avcodec_send_packet/receive_frame` 在 video 线程——违反 FFmpeg 契约：
+**同一 AVCodecContext 的所有操作（含 flush）必须单线程串行**。高频 seek 时
+flush 与帧线程池 worker 并发，`fctx->async_lock`（pthread_frame.c）锁状态被破坏。
+低频 seek 竞态窗口小，功能表象正常，stress 才必现——典型的"远离现场"式损坏。
+
+**修复**：demux 线程只置 `vflush_req_/aflush_req_` 标志，由拥有该 codec 的
+解码线程在循环顶部自行 flush（与其 send/receive 天然串行）。
+
+**回归**：WP_SEEK_STRESS=100 × 3 轮（实际 43/44/44 次 seek）零断言。
+
+**ASan 组件安装插曲**：setup.exe modify --quiet 装不上 x64 部分（exit 5007，
+state.json 无记录疑似安装器状态污染），官方 bootstrapper 同样无效；
+x64 ASan 运行时最终缺 `clang_rt.asan_dynamic_runtime_thunk-x86_64.lib`。
+ASan 路线挂起，本次靠"线程契约 + 代码审查"定位（反而更快）。
