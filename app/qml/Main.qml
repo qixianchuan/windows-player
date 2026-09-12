@@ -237,6 +237,55 @@ ApplicationWindow {
             font.pixelSize: 16
         }
 
+        // 弹幕层（R19）：顶部 4 轨道横滚
+        Item {
+            id: danmakuLayer
+            anchors.top: parent.top
+            anchors.left: parent.left
+            anchors.right: parent.right
+            height: 160
+            visible: controller.danmakuEnabled
+            property int trackIdx: 0
+            property var tracks: [false, false, false, false]
+
+            function spawn(text, color) {
+                const slot = tracks.indexOf(false)
+                if (slot < 0) return // 同屏限流
+                tracks[slot] = true
+                danmakuComp.createObject(danmakuLayer, {
+                    dmText: text, dmColor: color, dmTrack: slot
+                })
+            }
+            Component {
+                id: danmakuComp
+                Text {
+                    property string dmText
+                    property color dmColor
+                    property int dmTrack
+                    x: danmakuLayer.width
+                    y: 8 + dmTrack * 36
+                    text: dmText
+                    color: "#" + dmColor.toString(16).padStart(6, "0")
+                    style: Text.Outline; styleColor: "#000"
+                    font.pixelSize: 20
+                    font.bold: true
+                    NumberAnimation on x {
+                        from: danmakuLayer.width
+                        to: -width
+                        duration: 9000
+                    }
+                    Timer { interval: 9200; running: true; onTriggered: {
+                        danmakuLayer.tracks[dmTrack] = false
+                        destroy()
+                    } }
+                }
+            }
+            Connections {
+                target: controller
+                function onDanmakuLine(text, color) { danmakuLayer.spawn(text, color) }
+            }
+        }
+
         // 字幕层（R3）：半透明底 + 描边，位于视频区下部、控制栏上方
         Rectangle {
             id: subtitleBox
@@ -469,6 +518,11 @@ ApplicationWindow {
                             spacing: 2
                             visible: controller.subtitleText !== "" || controller.subtitleDelay !== 0
                             Button {
+                                text: controller.danmakuEnabled ? qsTr("弹幕✓") : qsTr("弹幕✗")
+                                font.pixelSize: 11
+                                onClicked: controller.setDanmakuEnabled(!controller.danmakuEnabled)
+                            }
+                            Button {
                                 text: controller.subtitleEnabled ? qsTr("字幕✓") : qsTr("字幕✗")
                                 font.pixelSize: 11
                                 onClicked: controller.setSubtitleEnabled(!controller.subtitleEnabled)
@@ -686,6 +740,37 @@ ApplicationWindow {
                     onMoved: controller.setSubtitleOffsetY(value)
                 }
             }
+
+            Label { text: qsTr("弹弹play（弹幕匹配）"); color: "#7ec3f0"; font.bold: true }
+            TextField {
+                id: dmAppIdField
+                Layout.fillWidth: true
+                placeholderText: qsTr("AppId（弹弹play 设置-开放平台申请）")
+                text: controller.danmakuAppId()
+            }
+            TextField {
+                id: dmSecretField
+                Layout.fillWidth: true
+                echoMode: TextInput.Password
+                placeholderText: qsTr("AppSecret")
+                text: controller.danmakuSecret()
+            }
+            Button {
+                text: qsTr("保存弹弹play 凭证")
+                onClicked: {
+                    controller.setDanmakuConfig(dmAppIdField.text, dmSecretField.text)
+                    savedTip.visible = true
+                    tipTimer.restart()
+                }
+            }
+            Label {
+                id: savedTip
+                visible: false
+                text: qsTr("已保存，打开视频时自动匹配弹幕")
+                color: "#7ec3f0"
+                font.pixelSize: 11
+            }
+            Timer { id: tipTimer; interval: 2500; onTriggered: savedTip.visible = false }
 
             Label {
                 text: qsTr("续播位置、音量、倍速会自动记忆")

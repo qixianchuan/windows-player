@@ -55,7 +55,7 @@ endif()
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/qt/6.8.3/msvc2022_64")
     list(APPEND CMAKE_PREFIX_PATH "${CMAKE_CURRENT_SOURCE_DIR}/third_party/qt/6.8.3/msvc2022_64")
 endif()
-find_package(Qt6 QUIET COMPONENTS Quick ShaderTools)
+find_package(Qt6 QUIET COMPONENTS Quick ShaderTools Network)
 if(Qt6_FOUND)
     qt_standard_project_setup()
     # loadFromModule 按 /qt/qml 前缀查找模块资源，必须启用 QTP0001 新策略
@@ -63,6 +63,7 @@ if(Qt6_FOUND)
     qt_add_executable(player-app
         app/main.cpp
         app/app.rc                        # R9：图标与版本信息资源
+        src/bridge/DanmakuClient.cpp      # R19：弹弹play API（Q_OBJECT）
         src/bridge/MediaLibrary.cpp       # R15：媒体库（Q_OBJECT）
         src/bridge/PlayerController.cpp   # Q_OBJECT，AUTOMOC 自动处理
         src/bridge/VideoRhiItem.cpp       # R5：GPU YUV 渲染（QML_ELEMENT 自动注册）
@@ -111,7 +112,7 @@ if(Qt6_FOUND)
         target_compile_definitions(player-app PRIVATE HAVE_SDL2=1)
         target_link_libraries(player-app PRIVATE SDL2::SDL2)
     endif()
-    target_link_libraries(player-app PRIVATE Qt6::Quick Qt6::QuickPrivate ffmpeg::ffmpeg)
+    target_link_libraries(player-app PRIVATE Qt6::Quick Qt6::QuickPrivate Qt6::Network ffmpeg::ffmpeg)
 
     # R5：YUV→RGB shader 预编译（Vulkan 风格 GLSL → 各后端 .qsb，资源前缀 /shaders）
     if(TARGET Qt6::ShaderTools)

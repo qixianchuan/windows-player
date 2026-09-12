@@ -17,6 +17,7 @@
 #include "core/VideoPlayer.h"
 #include "core/SrtParser.h"
 #include "VideoImageProvider.h"
+#include "DanmakuClient.h"
 #include "VideoRhiItem.h"
 
 class PlayerController : public QObject {
@@ -101,6 +102,13 @@ public:
     void setHwDecode(bool on);
     bool loopPlaylist() const { return loopPlaylist_; }
     void setLoopPlaylist(bool on);
+    // R19：弹幕开关（时间轴由内部 100ms 定时器对照 position 推进）
+    Q_PROPERTY(bool danmakuEnabled READ danmakuEnabled WRITE setDanmakuEnabled NOTIFY settingsChanged)
+    bool danmakuEnabled() const { return danmakuEnabled_; }
+    void setDanmakuEnabled(bool on);
+    Q_INVOKABLE void setDanmakuConfig(const QString& id, const QString& secret);
+    Q_INVOKABLE QString danmakuAppId() const { return danmaku_.appId(); }
+    Q_INVOKABLE QString danmakuSecret() const { return danmaku_.appSecret(); }
     QString subtitleText() const { return subtitleText_; }
     bool subtitleEnabled() const { return subEnabled_; }
     double subtitleDelay() const { return subDelay_; }
@@ -163,6 +171,8 @@ signals:
     void subtitleChanged();
     void tracksChanged();
     void settingsChanged();
+    void danmakuLine(const QString& text, int color); // R19：到期弹幕（主线程发）
+    void danmakuStatus(const QString& text);
     void renderModeChanged();
 
 private slots:
@@ -207,6 +217,10 @@ private:
     int subOffsetY_ = 0;
     bool hwDecode_ = true;
     bool loopPlaylist_ = false;
+    DanmakuClient danmaku_;            // R19
+    bool danmakuEnabled_ = true;
+    QTimer* dmTimer_ = nullptr;        // 弹幕时间轴推进
+    int dmIdx_ = 0;
     std::vector<InternalSub> internalSubs_; // R4 内挂字幕（同一把锁保护）
     int audioPref_ = -1;  // R4 用户选定的流偏好（重开时保持）
     int subPref_ = -1;

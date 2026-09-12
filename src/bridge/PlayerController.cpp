@@ -10,6 +10,7 @@
 #include <QStringDecoder>
 #include <QTimer>
 #include <algorithm>
+#include <algorithm>
 
 namespace {
 
@@ -82,6 +83,36 @@ PlayerController::PlayerController(QObject* parent)
             emit positionChanged(); // 触发一次重取（长字幕静置时画面帧也在刷，冗余无害）
         }, Qt::QueuedConnection);
     });
+    // R19：弹幕状态转发（DanmakuClient 的信号在主线程）
+    connect(&danmaku_, &DanmakuClient::matchResult, this,
+            [this](const QString& anime, const QString& ep, bool ok) {
+        emit danmakuStatus(ok ? QString("匹配: %1 %2").arg(anime, ep)
+                              : QString("弹幕匹配失败（检查 AppId/Secret）"));
+    });
+    connect(&danmaku_, &DanmakuClient::danmakuReady, this, [this](int n) {
+        dmIdx_ = 0;
+        emit danmakuStatus(QString("弹幕已加载 %1 条").arg(n));
+    });
+    // 弹幕时间轴推进：对照播放位置逐条发出（暂停时 position 不动 → 自动停）
+    dmTimer_ = new QTimer(this);
+    connect(dmTimer_, &QTimer::timeout, this, [this] {
+        if (!danmakuEnabled_ || !player_.is_open())
+            return;
+        const auto& list = danmaku_.danmaku();
+        const double pos = player_.position();
+        if (dmIdx_ < list.size() && list[dmIdx_].t > pos) {
+            // seek 回退：重扫
+            while (dmIdx_ > 0 && list[dmIdx_ - 1].t > pos)
+                --dmIdx_;
+        }
+        while (dmIdx_ < list.size() && list[dmIdx_].t <= pos) {
+            if (pos - list[dmIdx_].t < 10.0) // 跳过 seek 越过的老弹幕
+                emit danmakuLine(list[dmIdx_].text, list[dmIdx_].color);
+            ++dmIdx_;
+        }
+    });
+    dmTimer_->start(100);
+
     loadState(); // R2：启动恢复设置
 }
 
@@ -111,6 +142,15 @@ void PlayerController::loadState()
     if (s.contains("loopPlaylist"))
         loopPlaylist_ = s.value("loopPlaylist").toBool();
     player_.set_hw_decode(hwDecode_);
+    // R19：弹幕配置（AppId/Secret 不落库文件，仅内存态+settings）
+    if (s.contains("danmakuEnabled"))
+        danmakuEnabled_ = s.value("danmakuEnabled").toBool();
+    if (s.contains("dmAppId")) {
+        danmaku_.setAppId(s.value("dmAppId").toString());
+        danmaku_.setAppSecret(s.value("dmSecret").toString());
+    }
+    if (s.contains("dmBaseUrl"))
+        danmaku_.setBaseUrl(s.value("dmBaseUrl").toString());
 }
 
 bool PlayerController::open(const QString& path)
@@ -130,6 +170,8 @@ bool PlayerController::open(const QString& path)
         std::lock_guard<std::mutex> lk(subMu_);
         internalSubs_.clear(); // 新文件的内挂字幕缓存从零开始
     }
+    danmaku_.matchAndFetch(path); // R19：自动匹配弹幕
+    dmIdx_ = 0;
     // R3：同名 .srt 自动加载（不存在则静默清空当前字幕）
     const QFileInfo fi(path);
     loadSubtitle(fi.dir().filePath(fi.completeBaseName() + ".srt"));
@@ -461,6 +503,10 @@ void PlayerController::saveAllState()
     s.insert("subOffsetY", subOffsetY_);
     s.insert("hwDecode", hwDecode_);
     s.insert("loopPlaylist", loopPlaylist_);
+    s.insert("danmakuEnabled", danmakuEnabled_);
+    s.insert("dmAppId", danmaku_.appId());
+    s.insert("dmSecret", danmaku_.appSecret());
+    s.insert("dmBaseUrl", danmaku_.baseUrl());
     writeJson("settings.json", QJsonObject::fromVariantMap(s));
     fprintf(stderr, "[r2] saveAllState: recent=%d volume=%.2f speed=%.2f\n",
             recent_.size(), volume_, speed_);
@@ -480,6 +526,20 @@ void PlayerController::setLoopPlaylist(bool on)
 {
     loopPlaylist_ = on;
     emit settingsChanged();
+    saveAllState();
+}
+
+void PlayerController::setDanmakuEnabled(bool on)
+{
+    danmakuEnabled_ = on;
+    emit settingsChanged();
+    saveAllState();
+}
+
+void PlayerController::setDanmakuConfig(const QString& id, const QString& secret)
+{
+    danmaku_.setAppId(id);
+    danmaku_.setAppSecret(secret);
     saveAllState();
 }
 
