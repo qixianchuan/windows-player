@@ -200,6 +200,16 @@ void VideoPlayer::setPaused(bool paused)
     }
 }
 
+// R6：暂停态前进一步——唤醒 video_loop 消费一帧后重新挂起
+bool VideoPlayer::stepForward()
+{
+    if (!is_open_ || !paused_.load())
+        return false;
+    step_req_.store(true);
+    pause_cv_.notify_all();
+    return true;
+}
+
 void VideoPlayer::stop()
 {
     running_ = false;
@@ -357,9 +367,13 @@ void VideoPlayer::video_loop()
     while (running_) {
         {
             std::unique_lock<std::mutex> lk(pause_mu_);
-            pause_cv_.wait(lk, [&] { return !paused_.load() || !running_.load(); });
+            // R6：单步请求也会唤醒（消费一帧后重新挂起）
+            pause_cv_.wait(lk, [&] {
+                return !paused_.load() || !running_.load() || step_req_.load();
+            });
         }
         if (!running_) break;
+        const bool stepping = step_req_.exchange(false); // 单步时跳过时钟等待
 
         AVPacket* pkt = vq_.pop();
         if (!pkt) break; // EOF
@@ -382,8 +396,8 @@ void VideoPlayer::video_loop()
                 : av_q2d(st->time_base) * vframe_->pts;
             position_sec_.store(pts);
 
-            // 音频主时钟同步：视频帧 pts 对齐 audio clock
-            if (audio_stream_ >= 0) {
+            // 音频主时钟同步：视频帧 pts 对齐 audio clock（单步时直接上屏不等时钟）
+            if (audio_stream_ >= 0 && !stepping) {
                 double ac = audio_.clock();
                 if (ac >= 0) {
                     const double diff = pts - ac; // >0 视频超前（该等），<0 落后（该追/丢）
@@ -398,9 +412,10 @@ void VideoPlayer::video_loop()
                     // 音频时钟暂不可用（启动瞬间）：退化为按帧率定时
                     std::this_thread::sleep_for(std::chrono::duration<double>(frame_dur));
                 }
-            } else {
-                // 无音轨文件：M1 行为，按帧率
-                std::this_thread::sleep_for(std::chrono::duration<double>(frame_dur));
+            } else if (!stepping) {
+                // 无音轨文件：M1 行为按帧率，倍速因子参与（R6）
+                std::this_thread::sleep_for(
+                    std::chrono::duration<double>(frame_dur / video_speed_.load()));
             }
 
             sws_scale(sws_, vframe_->data, vframe_->linesize,
@@ -443,6 +458,7 @@ bool VideoPlayer::set_playback_speed(float speed)
     if (speed <= 0.f)
         return false;
     speed = speed < 0.25f ? 0.25f : (speed > 4.f ? 4.f : speed);
+    video_speed_.store(speed); // R6：无音轨文件的视频线程定时也跟随
     if (!is_open_ || audio_stream_ < 0) {
         // open 前请求（如 WP_SPEED 启动钩子）：先记住，open 成功后再应用
         pending_speed_ = speed;

@@ -475,6 +475,25 @@ ApplicationWindow {
         }
     }
 
+    // ---- R6：逐帧与截图 ----
+    function stepForwardFrame() {
+        if (!controller.playing) return
+        if (!controller.paused)
+            controller.pause() // 未暂停先暂停再单步（PotPlayer 同款手感）
+        else
+            controller.stepFrame()
+    }
+    function snapshot() {
+        videoFrame.grabToImage(function(result) {
+            const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19)
+            const path = controller.snapshotsDir() + "\\wp_" + stamp + ".png"
+            if (result.saveToFile(path))
+                resumeTip.show(qsTr("已截图：%1").arg(path))
+            else
+                resumeTip.show(qsTr("截图失败"))
+        })
+    }
+
     // ---- R1：快捷键全家桶 ----
     Shortcut { sequence: "Space";        onActivated: controller.togglePause() }
     Shortcut { sequence: "Left";         onActivated: root.seekBy(-5) }
@@ -491,6 +510,9 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+O";       onActivated: fileDialog.open() }
     Shortcut { sequence: "PgUp";         onActivated: controller.playAt(controller.currentIndex - 1) }
     Shortcut { sequence: "PgDown";       onActivated: controller.playAt(controller.currentIndex + 1) }
+    Shortcut { sequence: ".";            onActivated: root.stepForwardFrame() }
+    Shortcut { sequence: ",";            onActivated: controller.stepBack() }
+    Shortcut { sequence: "S";            onActivated: root.snapshot() }
 
     // R2：最近播放菜单（列表由 C++ 维护）
     Menu {

@@ -212,6 +212,15 @@ void PlayerController::setWindowSize(int w, int h)
     winH_ = h;
 }
 
+QString PlayerController::snapshotsDir() const
+{
+    QDir d(QStandardPaths::writableLocation(QStandardPaths::PicturesLocation)
+           + "/windows-player");
+    if (!d.exists())
+        d.mkpath(".");
+    return d.absolutePath();
+}
+
 // ---- 字幕（R3）----
 
 bool PlayerController::loadSubtitle(const QString& path)

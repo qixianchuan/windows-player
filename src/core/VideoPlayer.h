@@ -70,6 +70,9 @@ public:
     // M4：软件音量
     void set_audio_volume(float v) { audio_.setVolume(v); }
     float audio_volume() const { return audio_.volume(); }
+    // R6：暂停态逐帧（前进一步；后退用 seek 回上一帧实现）
+    bool stepForward();
+    // R6：截图帧回调注册（暂停态也能出帧）——复用 FrameCallback，无需新接口
     // M4：倍速（atempo 变速不变调；视频经音频主时钟自动跟随）
     bool set_playback_speed(float speed);
     uint64_t audio_underruns() const { return audio_.underruns(); }
@@ -130,6 +133,8 @@ private:
     std::thread demux_th_, video_th_, audio_th_;
     std::atomic<bool> running_{false};
     std::atomic<bool> paused_{false};
+    std::atomic<bool> step_req_{false};  // R6：暂停态单步请求（消费一帧后重新挂起）
+    std::atomic<double> video_speed_{1.0}; // R6：无音轨文件的倍速因子（有音轨时主时钟自动跟随）
     std::atomic<double> position_sec_{0.0};
     std::atomic<uint64_t> video_dropped_{0};
     std::atomic<double> seek_req_{-1.0}; // >=0 表示 seek 请求（目标秒），demux 线程消费

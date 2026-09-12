@@ -68,6 +68,17 @@ public:
     // R2：窗口尺寸由 QML 变化时同步进来（落盘推迟到 saveAllState）
     Q_INVOKABLE void setWindowSize(int w, int h);
 
+    // ---- R6：逐帧与截图 ----
+    // 暂停态前进一帧（非暂停返回 false）
+    Q_INVOKABLE bool stepFrame() { return player_.stepForward(); }
+    // 后退一帧：seek 回上一帧位置（关键帧粒度近似，与 ffplay 同款）
+    Q_INVOKABLE void stepBack()
+    {
+        player_.seek(std::max(0.0, player_.position() - 1.0 / std::max(1.0, player_.fps())));
+    }
+    // 截图保存目录（图片库/windows-player，QML grabToImage 后 saveToFile 用）
+    Q_INVOKABLE QString snapshotsDir() const;
+
     // ---- 字幕（R3）----
     Q_PROPERTY(QString subtitleText READ subtitleText NOTIFY subtitleTextChanged)
     Q_PROPERTY(bool subtitleEnabled READ subtitleEnabled WRITE setSubtitleEnabled NOTIFY subtitleChanged)
