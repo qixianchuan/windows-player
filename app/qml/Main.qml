@@ -600,12 +600,9 @@ ApplicationWindow {
             id: urlField
             anchors.fill: parent
             placeholderText: qsTr("http://... 或 https://...m3u8")
-            onAccepted: {
-                if (text.trim() !== "") {
-                    controller.open(text.trim())
-                    urlDialog.close()
-                }
-            }
+            // 回车只负责关对话框——open 统一由 Dialog.onAccepted 做，
+            // 两处都 open 会对同一 URL 触发两次 stop/start
+            onAccepted: urlDialog.accept()
         }
         onAccepted: if (urlField.text.trim() !== "") controller.open(urlField.text.trim())
     }
