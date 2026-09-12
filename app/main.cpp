@@ -74,6 +74,11 @@ int main(int argc, char* argv[])
             f = f.trimmed();
         if (!files.isEmpty()) {
             fprintf(stderr, "[autotest] playlist %lld 项\n", (long long)files.size());
+            // WP_LOOP=1：列表循环（R16 soak 复现条件——EOF→reopen→atempo 重建反复发生）
+            if (qEnvironmentVariable("WP_LOOP") == "1") {
+                controller.setLoopPlaylist(true);
+                fprintf(stderr, "[autotest] loop on\n");
+            }
             controller.addToPlaylist(files);
         }
     }

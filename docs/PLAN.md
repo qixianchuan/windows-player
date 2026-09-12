@@ -232,7 +232,7 @@
 - 学习：QML 自定义控件体系（Control 模板/ItemDelegate）、windeployqt 裁剪选项、Qt 依赖分析。
 - [ ] 控制栏/列表自定义样式统一（圆角/间距/悬浮态），去掉默认样式感。
 - [ ] dist 裁剪：裁掉未用 Qt 插件与 QML 模块，目标 <120MB。
-- [ ] soak 收官：WP_PLAYLIST 10 集循环 1 小时，内存/句柄采样曲线平稳；stress 回归。
+- [x] soak 复现与闭环（2026-09-12）：R16 漂移根因 = `onEof` 漏接 `loopPlaylist_`（soak 从未真正循环，-0.626s/-2257 是暂停空转假象）。已补循环分支，`WP_LOOP=1` 循环 soak 验证 drift 稳态 ±0.13s、underruns 仅切集瞬时；1 小时长跑回归仍待做（见 R22 发布清单）。
 - 验收：界面无默认控件感；dist 达标；soak 报告入 docs/。
 
 ### R17~R22 规划（2026-09-12 第三批）

@@ -508,8 +508,8 @@ void PlayerController::saveAllState()
     s.insert("dmSecret", danmaku_.appSecret());
     s.insert("dmBaseUrl", danmaku_.baseUrl());
     writeJson("settings.json", QJsonObject::fromVariantMap(s));
-    fprintf(stderr, "[r2] saveAllState: recent=%d volume=%.2f speed=%.2f\n",
-            recent_.size(), volume_, speed_);
+    fprintf(stderr, "[r2] saveAllState: recent=%lld volume=%.2f speed=%.2f\n",
+            (long long)recent_.size(), volume_, speed_);
 }
 
 // ---- R18：设置页 ----
@@ -550,6 +550,11 @@ void PlayerController::onEof()
                 current_ + 2, (int)playlist_.size());
         currentPath_.clear(); // 本集已看完，无需记位置
         playAt(current_ + 1); // 自动连播下一集
+    } else if (loopPlaylist_ && !playlist_.isEmpty()) {
+        // R18 列表循环：播完回第一集（R16 soak 即此场景）
+        fprintf(stderr, "[playlist] EOF -> 循环回第 1 集\n");
+        currentPath_.clear();
+        playAt(0);
     } else {
         fprintf(stderr, "[playlist] EOF -> 列表播完\n");
         // R16：停在末尾并暂停设备——否则 SDL 回调持续空转 underrun
