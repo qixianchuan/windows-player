@@ -127,3 +127,10 @@ flush 与帧线程池 worker 并发，`fctx->async_lock`（pthread_frame.c）锁
 state.json 无记录疑似安装器状态污染），官方 bootstrapper 同样无效；
 x64 ASan 运行时最终缺 `clang_rt.asan_dynamic_runtime_thunk-x86_64.lib`。
 ASan 路线挂起，本次靠"线程契约 + 代码审查"定位（反而更快）。
+
+## R16 soak 中期观察（2026-09-12，用户手动中断）
+
+11 集循环 2x 播放约 2 分钟：drift 从 ±0.05 恶化到 **-0.626s**，underruns 累计 **2257**。
+复现条件待确认（2x atempo 长跑 / WP_PLAYLIST 同文件 11 连 / R11 flush 改动交互）。
+候选排查点：atempo 长跑累积延迟、AudioOutput 时钟在 underrun 后的追赶策略、
+seek/reopen 后 atempo 图重建的样本残留。**列入下批优先**。
