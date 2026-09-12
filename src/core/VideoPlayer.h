@@ -21,6 +21,7 @@ extern "C" {
 #include <thread>
 
 #include "AudioOutput.h"
+#include "AudioTempo.h"
 #include "PacketQueue.h"
 
 namespace core {
@@ -29,6 +30,8 @@ class VideoPlayer {
 public:
     // rgb: RGB24 连续缓冲（stride = width*3），pts 单位秒。回调在视频解码线程触发
     using FrameCallback = std::function<void(const uint8_t* rgb, int width, int height, double pts)>;
+    // 注意：EOF 回调在音频解码线程上触发，实现方不得在回调里同步调用
+    // stop()/open()——那会 join 当前线程自己（std::system_error）；应投递到宿主线程
     using EofCallback = std::function<void()>;
 
     VideoPlayer() = default;
@@ -56,6 +59,8 @@ public:
     // M4：软件音量
     void set_audio_volume(float v) { audio_.setVolume(v); }
     float audio_volume() const { return audio_.volume(); }
+    // M4：倍速（atempo 变速不变调；视频经音频主时钟自动跟随）
+    bool set_playback_speed(float speed);
     uint64_t audio_underruns() const { return audio_.underruns(); }
     uint64_t video_dropped() const { return video_dropped_.load(); }
     int audio_sample_rate() const { return audio_rate_; }
@@ -67,8 +72,9 @@ public:
 private:
     void demux_loop();      // 读包线程：av_read_frame → 分发到两个 packet 队列
     void do_seek(double sec); // 在 demux 线程内执行 seek（FormatContext 只允许该线程碰）
+    bool apply_tempo(float speed); // 建/销毁 atempo 滤镜链（持 speed_mu_）；1x 时销毁回 swr 直通
     void video_loop();      // 视频解码线程：解码 → sws → 按音频时钟同步上屏
-    void audio_loop();      // 音频解码线程：解码 → swr → AudioOutput
+    void audio_loop();      // 音频解码线程：解码 → swr/atempo → AudioOutput
     void handle_audio_frame(AVFrame* aframe); // swr + write（audio_loop 内调用）
     void close();
 
@@ -76,7 +82,8 @@ private:
     AVCodecContext* vcodec_ = nullptr;
     AVCodecContext* acodec_ = nullptr;
     SwsContext* sws_ = nullptr;
-    SwrContext* swr_ = nullptr;
+    SwrContext* swr_ = nullptr; // 仅 1x 直通的格式转换（fltp→S16）
+    AudioTempo tempo_;          // M4：atempo 变速不变调（speed≠1 时启用）
     int video_stream_ = -1;
     int audio_stream_ = -1;
     int width_ = 0, height_ = 0;
@@ -92,6 +99,8 @@ private:
 
     int audio_rate_ = 0;
     int audio_channels_ = 0;
+    float pending_speed_ = 1.0f; // open 前请求的倍速，open 成功后应用
+    std::mutex speed_mu_; // swr_ 重建与 audio_loop 使用之间的互斥
     AudioOutput audio_;
 
     // M3 线程模型：1 读包 + 2 解码，packet 队列有界形成背压
@@ -103,6 +112,9 @@ private:
     std::atomic<double> position_sec_{0.0};
     std::atomic<uint64_t> video_dropped_{0};
     std::atomic<double> seek_req_{-1.0}; // >=0 表示 seek 请求（目标秒），demux 线程消费
+    // EOF 只通知一次（audio_loop 尾部的缓冲播空等待期间可能被重复检查）；
+    // 复用同一实例换片时必须在 open() 里重新武装，否则第二集之后再也不会触发连播
+    std::atomic<bool> eof_fired_{false};
     std::mutex pause_mu_;
     std::condition_variable pause_cv_;
 

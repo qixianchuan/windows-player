@@ -32,6 +32,13 @@ public:
     // 音频主时钟：估算当前实际播放到的时刻（秒）；设备未开返回 -1
     double clock() const;
 
+    // 缓冲里还没播完的秒数（EOF 判定用：解码端已无数据且 buffered()==0 即播空）
+    double buffered() const
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        return bps_ > 0 ? (double)used_ / (double)bps_ : 0.0;
+    }
+
     // seek 用：清空环形缓冲并把时钟基准重置到目标 pts（秒，<0 则只清缓冲）
     void clear(double pts_at = -1.0);
 
@@ -42,6 +49,10 @@ public:
         volume_.store(v < 0.f ? 0.f : (v > 1.f ? 1.f : v));
     }
     float volume() const { return volume_.load(); }
+
+    // 变速因子（atempo 路径）：环形缓冲里的字节按设备采样率计，
+    // 但对应的内容秒 = 设备秒 × speed，时钟换算必须乘上
+    void setSpeed(float s) { speed_.store(s > 0.f ? s : 1.f); }
 
     uint64_t bytes_written() const { return bytes_written_.load(); }
     uint64_t underruns() const { return underruns_.load(); }
@@ -60,10 +71,12 @@ private:
     std::atomic<uint64_t> bytes_written_{0};
     std::atomic<uint64_t> underruns_{0};
     std::atomic<float> volume_{1.0f};
+    std::atomic<float> speed_{1.0f};
     uint32_t dev_ = 0;
     bool open_flag_ = false;
     int bps_ = 0;               // 每秒字节数 freq*ch*2
     double last_end_pts_ = 0.0; // 最近一次写入块末尾的 pts（秒）
+    bool pts_valid_ = false;    // last_end_pts_ 是否已建立基准（续块靠它决定能否累计）
 };
 
 } // namespace core

@@ -1,6 +1,7 @@
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
+#include <QQuickWindow>
 #include <QTimer>
 
 #include "bridge/PlayerController.h"
@@ -48,6 +49,27 @@ int main(int argc, char* argv[])
             fprintf(stderr, "[autotest] volume -> %.2f\n", v);
         }
     }
+    // WP_SPEED=<倍率>：启动即设定倍速（自动化验证用）
+    const QString speedStr = qEnvironmentVariable("WP_SPEED");
+    if (!speedStr.isEmpty()) {
+        bool ok = false;
+        const float s = speedStr.toFloat(&ok);
+        if (ok && s > 0) {
+            controller.setSpeed(s);
+            fprintf(stderr, "[autotest] speed -> %.2fx\n", s);
+        }
+    }
+    // WP_PLAYLIST=<路径1,路径2,...>：启动入列并播第一集（M5 连播验证用）
+    const QString playlistStr = qEnvironmentVariable("WP_PLAYLIST");
+    if (!playlistStr.isEmpty()) {
+        QStringList files = playlistStr.split(',', Qt::SkipEmptyParts);
+        for (QString& f : files)
+            f = f.trimmed();
+        if (!files.isEmpty()) {
+            fprintf(stderr, "[autotest] playlist %lld 项\n", (long long)files.size());
+            controller.addToPlaylist(files);
+        }
+    }
     if (!seekAt.isEmpty() && !seekTo.isEmpty()) {
         bool okA = false, okT = false;
         const int at = seekAt.toInt(&okA);
@@ -56,6 +78,25 @@ int main(int argc, char* argv[])
             QTimer::singleShot(at * 1000, [&controller, to] {
                 fprintf(stderr, "[autotest] seek -> %.1fs\n", to);
                 controller.seek(to);
+            });
+        }
+    }
+
+    // WP_SHOT=<秒>[,路径]：N 秒后应用内自截窗口存 PNG（黑屏验证用——
+    // 外部 PrintWindow 抓不到 D3D 交换链，只能用 Qt 同管线 grabWindow）
+    const QString shotStr = qEnvironmentVariable("WP_SHOT");
+    if (!shotStr.isEmpty()) {
+        const QStringList sp = shotStr.split(',');
+        const int after = sp.value(0).toInt();
+        const QString path = sp.value(1, "wp_shot.png");
+        if (after > 0 && !engine.rootObjects().isEmpty()) {
+            auto* win = qobject_cast<QQuickWindow*>(engine.rootObjects().first());
+            QTimer::singleShot(after * 1000, win, [win, path] {
+                const QImage img = win->grabWindow();
+                const bool ok = img.save(path);
+                fprintf(stderr, "[autotest] shot %s %dx%d -> %s\n",
+                        ok ? "ok" : "FAIL", img.width(), img.height(),
+                        path.toUtf8().constData());
             });
         }
     }

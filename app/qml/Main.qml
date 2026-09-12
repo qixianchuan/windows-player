@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Dialogs
+import QtQuick.Layouts
 
 ApplicationWindow {
     id: root
@@ -45,7 +46,9 @@ ApplicationWindow {
 
                 property int frameTick: 0
                 Connections {
-                    target: root.controller
+                    // controller 是 main.cpp 注入的上下文属性，必须裸名引用；
+                    // 写成 root.controller 会解析成 undefined（黑屏根因）
+                    target: controller
                     function onFrameReady() { videoFrame.frameTick++ }
                 }
             }
@@ -108,6 +111,15 @@ ApplicationWindow {
                         text: qsTr("打开文件")
                         onClicked: fileDialog.open()
                     }
+                    // M5：导入整个文件夹（按名称排序入列，自动连播）
+                    Button {
+                        text: qsTr("导入文件夹")
+                        onClicked: folderDialog.open()
+                    }
+                    Button {
+                        text: qsTr("列表")
+                        onClicked: playlistDrawer.visible = !playlistDrawer.visible
+                    }
                     Button {
                         text: controller.playing && !controller.paused ? qsTr("暂停") : qsTr("播放")
                         enabled: controller.playing
@@ -160,6 +172,22 @@ ApplicationWindow {
                             color: "#888"
                             text: Math.round(volumeBar.value * 100) + "%"
                         }
+
+                        // 倍速档位（M4）：0.5x~2x
+                        Row {
+                            anchors.verticalCenter: parent.verticalCenter
+                            spacing: 2
+                            Repeater {
+                                model: ["0.5", "1", "1.5", "2"]
+                                Button {
+                                    text: spd + "x"
+                                    property string spd: modelData
+                                    font.pixelSize: 11
+                                    width: 42
+                                    onClicked: controller.setSpeed(parseFloat(spd))
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -173,10 +201,91 @@ ApplicationWindow {
         onAccepted: controller.open(selectedFile.toString().replace(/^file:\/\/\//, ""))
     }
 
+    // M5：文件夹导入——收集目录下视频文件，排序后入播放列表并开始播第一集
+    FolderDialog {
+        id: folderDialog
+        title: qsTr("选择视频文件夹")
+        onAccepted: {
+            var exts = [".mp4", ".mkv", ".avi", ".mov", ".webm", ".flv", ".ts"]
+            var dir = folderDialog.selectedFolder.toString().replace(/^file:\/\/\//, "")
+            // C++ 导出的目录枚举（QDir 按名称排序），挂在 controller 上必须限定调用方
+            var files = controller.lsDir(dir, exts)
+            if (files.length > 0) {
+                controller.clearPlaylist()
+                controller.addToPlaylist(files)
+                playlistDrawer.visible = true
+            }
+        }
+    }
+
+    // M5：播放列表侧边栏——点击切集，当前集高亮
+    Drawer {
+        id: playlistDrawer
+        edge: Qt.RightEdge
+        width: 280
+        height: root.height
+        visible: false
+
+        Rectangle {
+            anchors.fill: parent
+            color: "#1a1a1a"
+
+            ColumnLayout {
+                anchors.fill: parent
+                anchors.margins: 8
+                spacing: 6
+
+                RowLayout {
+                    width: parent.width
+                    Label {
+                        text: qsTr("播放列表 (%1)").arg(controller.playlist.length)
+                        color: "#ccc"
+                        font.bold: true
+                    }
+                    Item { Layout.fillWidth: true }
+                    Button {
+                        text: qsTr("清空")
+                        font.pixelSize: 11
+                        onClicked: controller.clearPlaylist()
+                    }
+                }
+
+                ListView {
+                    id: listView
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    clip: true
+                    model: controller.playlist
+                    spacing: 2
+                    delegate: Rectangle {
+                        width: listView.width
+                        height: 36
+                        radius: 4
+                        color: index === controller.currentIndex ? "#2d4a63" : "#242424"
+                        Label {
+                            anchors.left: parent.left
+                            anchors.leftMargin: 8
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: parent.width - 16
+                            elide: Text.ElideMiddle
+                            color: index === controller.currentIndex ? "#7ec3f0" : "#bbb"
+                            text: modelData.substring(modelData.lastIndexOf("/") + 1)
+                        }
+                        MouseArea {
+                            anchors.fill: parent
+                            onClicked: controller.playAt(index)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     Label {
-        anchors.bottom: bar.top
+        // bar 在 Column 里不是兄弟节点，不能锚定它——用 parent.bottom + bar 高度偏移
+        anchors.bottom: parent.bottom
         anchors.horizontalCenter: parent.horizontalCenter
-        anchors.bottomMargin: 12
+        anchors.bottomMargin: bar.height + 12
         visible: controller.error !== ""
         color: "#ff6b6b"
         text: controller.error

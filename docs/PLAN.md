@@ -85,8 +85,9 @@
 
 - [x] seek：`avformat_seek_file` + 解码器冲刷（flush）+ 队列清空；进度条拖拽。
 - [x] 暂停/恢复、音量。
-- [ ] 倍速先做简单版（视频按比例丢帧、音频静音或直接变速），**变速不变调**（FFmpeg atempo / sonic）单独后置，别挡主线。
-- 验收：拖拽进度条任意跳转 <1s 出画面，不崩不黑屏。（2026-09-12 部分通过：seek/音量/截图自检自动化验证通过——seek 后 drift=0、underruns=0；倍速未做）
+- [x] 倍速：atempo 滤镜链**变速不变调**（0.25~4.0，越界自动多级串联）。
+- 已知限制：无音轨文件没有主时钟，倍速暂不生效（视频仍按帧率播）。
+- 验收：拖拽进度条任意跳转 <1s 出画面，不崩不黑屏。（2026-09-12 通过：seek/音量/倍速自动化验证——seek 后 drift=0、underruns=0；2x 实测内容时钟按 2.01× 推进，drift≤0.08s）
 
 **seek 实现要点（踩坑记录）**：
 - `avformat_seek_file` 与 `av_read_frame` 共用 AVFormatContext，**只允许 demux 线程调用**。UI 线程只投递请求（atomic double），demux 循环在读包间隙消费，否则数据竞争导致跳转落点错乱。
@@ -94,11 +95,18 @@
 - seek 三件套缺一不可：清两个 packet 队列 + `avcodec_flush_buffers` + 音频环形缓冲 clear（时钟基准重置到目标秒）。
 - seek 后 dropped 计数短暂增加是正常追帧现象（落后关键帧的帧被丢弃）。
 
+**倍速实现要点（踩坑记录）**：
+- 变速走 atempo 滤镜链（abuffer → atempo 链 → aformat 输出 S16 → abuffersink），采样率不变 → 音调不变；`swr_` 只保留 1x 的格式转换，切回 1x 直接销毁滤镜图。
+- atempo 单级范围 [0.5, 2.0]，越界自动拆多级串联；`avfilter_graph_create_filter` 的 args 只传 `tempo=X`，再带 `atempo=` 前缀会报 Option not found。
+- 时钟换算：环形缓冲字节按设备采样率计，atempo 把内容时长压/伸 s 倍，故 `clock() = 末尾内容pts − 设备秒 × s`；`write()` 对不带 pts 的续块必须按内容秒累计，否则时钟回退一截（tests/test_audio_clock.cpp 兜底）。
+- EOF 连播：EOF 回调在音频解码线程触发，回调里直接换片会让该线程 join 自己 → std::system_error 进程 abort；必须 `QMetaObject::invokeMethod(..., Qt::QueuedConnection)` 切回主线程。
+
 ### M5 — 完整播放器壳（1~2 周）
 
-- QML 完整 UI：控制栏自动隐藏、全屏/无边框、快捷键、双击全屏、滚轮音量。
-- 播放列表：文件夹导入、自动连播下一集、记忆播放位置（JSON 持久化）。
-- 拖拽文件进窗口打开；文件关联后置到 M8。
+- [ ] QML 完整 UI：控制栏自动隐藏、全屏/无边框、快捷键、双击全屏、滚轮音量。
+- [x] 播放列表：文件夹导入、EOF 自动连播下一集（2026-09-12 实测 3 集连播无误）。
+- [ ] 记忆播放位置（JSON 持久化）。
+- [ ] 拖拽文件进窗口打开；文件关联后置到 M8。
 - 验收：全程键盘可操作，不摸鼠标看完一部电影。
 
 ### M6 — 字幕（1 周）

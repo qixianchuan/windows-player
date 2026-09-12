@@ -16,10 +16,15 @@ public:
     // QML 引擎在渲染线程/主线程调用；返回最近一帧的拷贝
     QImage requestImage(const QString& id, QSize* size, const QSize& requested) override
     {
-        Q_UNUSED(id); Q_UNUSED(requested);
+        Q_UNUSED(requested);
         std::lock_guard<std::mutex> lk(mu_);
+        if (!logged_req_) { // 诊断：确认 QML 确实来取图了
+            fprintf(stderr, "[qml] requestImage id=\"%s\" image=%dx%d\n",
+                    id.toUtf8().constData(), image_.width(), image_.height());
+            logged_req_ = true;
+        }
         if (image_.isNull())
-            return image_;
+            return QImage();
         if (size) *size = image_.size();
         return image_;
     }
@@ -40,4 +45,5 @@ private:
     std::mutex mu_;
     QImage image_;
     bool logged_first_ = false;
+    bool logged_req_ = false;
 };

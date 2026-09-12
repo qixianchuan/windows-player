@@ -9,3 +9,7 @@ third_party/
 
 # 临时日志
 *.log
+
+# 自动化验证截图（WP_SHOT 产物）
+wp_shot.png
+bb_shot*.png

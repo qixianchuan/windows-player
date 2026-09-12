@@ -112,7 +112,11 @@ bool VideoPlayer::open(const std::string& path, std::string* err)
 
     vq_.reset();
     aq_.reset();
+    eof_fired_.store(false); // 换片复用同一实例：EOF 通知必须对新文件重新武装
     is_open_ = true;
+    // open 前请求的倍速（如 WP_SPEED 启动钩子）现在才能真正应用
+    if (pending_speed_ != 1.0f && audio_stream_ >= 0)
+        apply_tempo(pending_speed_);
     return true;
 }
 
@@ -181,6 +185,7 @@ void VideoPlayer::demux_loop()
 // ---- 音频解码线程：解码 → swr → AudioOutput（音频即主时钟）----
 void VideoPlayer::audio_loop()
 {
+    bool eof = false;
     while (running_) {
         {
             std::unique_lock<std::mutex> lk(pause_mu_);
@@ -189,7 +194,7 @@ void VideoPlayer::audio_loop()
         if (!running_) break;
 
         AVPacket* pkt = aq_.pop();
-        if (!pkt) break; // EOF
+        if (!pkt) { eof = true; break; } // EOF 哨兵
         if (avcodec_send_packet(acodec_, pkt) < 0) {
             av_packet_free(&pkt);
             continue;
@@ -205,15 +210,50 @@ void VideoPlayer::audio_loop()
         }
     }
     // 冲刷解码器尾部缓存
-    if (running_) {
+    if (running_ && eof) {
         avcodec_send_packet(acodec_, nullptr);
         while (avcodec_receive_frame(acodec_, aframe_) == 0)
             handle_audio_frame(aframe_);
+    }
+    // EOF 且有音频轨：等环形缓冲播空后通知（EOF 连播，M5）。
+    // eof_fired_ 防重；stop()（用户主动换片/关闭）不算 EOF，不触发
+    if (running_ && eof && audio_stream_ >= 0 && !eof_fired_.exchange(true)) {
+        while (running_ && audio_.buffered() > 0)
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        if (running_ && eof_cb_)
+            eof_cb_();
     }
 }
 
 void VideoPlayer::handle_audio_frame(AVFrame* aframe)
 {
+    // swr_/tempo_ 可能被 UI 线程的 set_playback_speed 并发重建，必须持锁
+    std::lock_guard<std::mutex> lk(speed_mu_);
+
+    const double pts = aframe->pts == AV_NOPTS_VALUE
+        ? -1.0
+        : av_q2d(fmt_->streams[audio_stream_]->time_base) * aframe->pts;
+
+    // speed≠1：走 atempo 滤镜链（变速不变调），图内输出 S16 交错、采样率不变
+    if (tempo_.valid()) {
+        if (!tempo_.push(aframe)) // 图接管帧引用（unref 后 aframe_ 可复用）
+            return;
+        AVFrame* of = av_frame_alloc();
+        // 首个输出块用输入帧的内容 pts 定位；后续块由 write() 按字节数×speed
+        // 自行累计内容时间（滤镜输出 pts 经变速映射，直接用会漂移）
+        double chunk_pts = pts;
+        while (tempo_.pull(of)) {
+            const int bytes = of->nb_samples * audio_channels_ * 2;
+            if (bytes > 0)
+                audio_.write(of->data[0], bytes, chunk_pts);
+            chunk_pts = -1.0; // 后续块靠累计
+            av_frame_unref(of); // 复用帧前必须清引用，否则滤镜缓冲持续泄漏
+        }
+        av_frame_free(&of);
+        return;
+    }
+
+    // 1x：swr 直通格式转换（fltp→S16 交错）
     int out_samples = swr_get_out_samples(swr_, aframe->nb_samples);
     if (out_samples <= 0) return;
     if (out_samples * audio_channels_ * 2 > conv_buf_bytes_) {
@@ -221,13 +261,12 @@ void VideoPlayer::handle_audio_frame(AVFrame* aframe)
         return;
     }
     uint8_t* out_ptr[1] = {conv_buf_};
-    const uint8_t* in_ptr[1] = {aframe->data[0]}; // planar 时 swr 自己逐平面读
-    int got = swr_convert(swr_, out_ptr, out_samples, in_ptr, aframe->nb_samples);
+    // 输入必须用 extended_data：fltp 等平面格式每声道一个平面，
+    // 自建单元素数组会让 swr 读越界的 in_ptr[1]（栈垃圾指针 → segfault）
+    int got = swr_convert(swr_, out_ptr, out_samples,
+                          (const uint8_t**)aframe->extended_data, aframe->nb_samples);
     if (got <= 0) return;
 
-    double pts = aframe->pts == AV_NOPTS_VALUE
-        ? -1.0
-        : av_q2d(fmt_->streams[audio_stream_]->time_base) * aframe->pts;
     // 阻塞式写满环形缓冲：这是全片的节拍器——缓冲满说明音频领先，
     // audio_loop 停在这里等 SDL 消费，读包线程也被有界队列自然限速
     audio_.write(conv_buf_, got * audio_channels_ * 2, pts);
@@ -300,6 +339,45 @@ void VideoPlayer::video_loop()
 done:;
 }
 
+// 倍速切换（M4）：speed≠1 时建/重建 atempo 滤镜链（变速不变调），
+// speed==1 时销毁滤镜图回到 swr 直通。swr_ 只负责 1x 的格式转换，不再变速
+bool VideoPlayer::apply_tempo(float speed)
+{
+    std::lock_guard<std::mutex> lk(speed_mu_);
+    if (speed == 1.0f) {
+        tempo_.destroy();
+        audio_.setSpeed(1.0f);
+        fprintf(stderr, "[speed] 回到 1x 直通\n");
+        return true;
+    }
+    std::string err;
+    if (!tempo_.init(audio_rate_, acodec_->ch_layout, acodec_->sample_fmt, speed, &err)) {
+        fprintf(stderr, "[speed] atempo 建图失败: %s\n", err.c_str());
+        return false;
+    }
+    audio_.setSpeed(speed); // AudioOutput 时钟换算：缓冲设备秒 × speed = 内容秒
+    fprintf(stderr, "[speed] atempo 就绪: %.2fx（音调不变）\n", speed);
+    return true;
+}
+
+// ---- 倍速（M4）：切到/离开 atempo 变速链路 ----
+// 0.25~4.0；越界由 AudioTempo 拆成多级 atempo 串联，音频采样率不变 → 音调不变。
+// 视频不需要单独处理——音频主时钟按 speed 换算后，视频自动追帧/丢帧跟随
+// （无音轨文件没有主时钟，倍速不生效，见 docs/PLAN.md M4 备注）
+bool VideoPlayer::set_playback_speed(float speed)
+{
+    if (speed <= 0.f)
+        return false;
+    speed = speed < 0.25f ? 0.25f : (speed > 4.f ? 4.f : speed);
+    if (!is_open_ || audio_stream_ < 0) {
+        // open 前请求（如 WP_SPEED 启动钩子）：先记住，open 成功后再应用
+        pending_speed_ = speed;
+        return true;
+    }
+    pending_speed_ = speed;
+    return apply_tempo(speed);
+}
+
 // ---- seek：UI/任意线程只投递请求，真正执行在 demux 线程 ----
 // avformat_seek_file / av_read_frame 共用同一个 FormatContext，
 // 绝不允许跨线程并发调用（这正是旧实现在跳转后位置不对的根因）
@@ -350,6 +428,7 @@ void VideoPlayer::close()
     if (acodec_) { avcodec_free_context(&acodec_); }
     if (aframe_) { av_frame_free(&aframe_); }
     if (swr_) { swr_free(&swr_); }
+    tempo_.destroy();
     if (conv_buf_) { av_free(conv_buf_); conv_buf_ = nullptr; }
     audio_.close();
     vq_.reset();

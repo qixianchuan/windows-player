@@ -1,4 +1,4 @@
-# 架构说明（随迭代更新，最后修订：2026-09-12，M4 阶段）
+# 架构说明（随迭代更新，最后修订：2026-09-12，M4 收尾 / M5 起步）
 
 ## 分层
 
@@ -14,6 +14,7 @@
 │ 内核层 src/core/（纯 C++，无 Qt 头）           │
 │   VideoPlayer  线程模型与同步策略              │
 │   AudioOutput  SDL2 设备 + 环形缓冲 + 主时钟   │
+│   AudioTempo   atempo 变速链（M4，0.25~4.0）   │
 │   PacketQueue  有界 packet 队列（背压）        │
 ├──────────────────────────────────────────────┤
 │ FFmpeg (avformat/avcodec/swscale/swr) + SDL2 │
@@ -47,6 +48,10 @@ demux 线程 ──av_read_frame──┬─ vq_(256) ─→ video 线程 ─→
 | seek 三件套 | 清两个 packet 队列 + `avcodec_flush_buffers` + 音频缓冲 clear（时钟基准重置）缺一不可，否则花屏/位置错乱 |
 | 音量 | SDL 回调线程内对 S16 线性缩放（atomic float），不动系统混音器 |
 | 部署 | exe 旁需 windeployqt（Qt+QML 模块）+ 拷贝 FFmpeg/SDL2 DLL；probe 运行需 PATH 加 `third_party/ffmpeg/bin` |
+| 倍速变速 | atempo 滤镜链（采样率不变 → 音调不变），swr_ 只管 1x 格式转换；切回 1x 销毁滤镜图 |
+| 倍速时钟 | 缓冲字节按设备率计，内容秒 = 设备秒 × speed；`write()` 的无 pts 续块必须按内容秒累计（wp-core-tests 兜底） |
+| EOF 连播 | EOF 回调跑在音频解码线程，换片必须 QueuedConnection 切回主线程，否则该线程 join 自己 → std::system_error abort |
+| 非 Qt 目标编码 | 不链 Qt 的 target 不继承 Qt6 的 /utf-8，MSVC 按 936 解析 UTF-8 中文注释会吞掉行尾换行 → 必须显式 `/utf-8`（probe、wp-core-tests 同款） |
 
 ## 构建与运行
 
@@ -60,9 +65,19 @@ build\Release\player-app.exe <视频文件>
 自动化验证钩子（正常使用不触发）：
 - `WP_SEEK_AT=<秒>` + `WP_SEEK_TO=<秒>`：播放 N 秒后自动 seek
 - `WP_VOLUME=<0~1>`：启动即设定软件音量
-- stderr 诊断：`[sync]` 每 5s 打印 video/audio 时钟与 drift；`[seek]`、`[audio]`、`[video]` 各阶段日志
+- `WP_SPEED=<倍率>`：启动即设定倍速（atempo）
+- `WP_PLAYLIST=<路径1,路径2,...>`：启动入列并播第一集（EOF 连播验证）
+- `WP_SHOT=<秒>[,路径]`：N 秒后 grabWindow 自截 PNG（黑屏验证）
+- stderr 诊断：`[sync]` 每 5s 打印 video/audio 时钟与 drift；`[speed]`、`[seek]`、`[playlist]`、`[audio]`、`[video]` 各阶段日志
+
+内核单元测试（不依赖声卡/Qt）：
+
+```powershell
+cmake --build build --config Release --target wp-core-tests   # EXCLUDE_FROM_ALL，须显式构建
+$env:SDL_AUDIODRIVER = "dummy"; build\Release\wp-core-tests.exe
+```
 
 ## 后续扩展点
 
 - **UI 美化**（M5）：当前控制栏为 Qt Quick Controls 默认样式，偏丑；计划自定义样式/圆角/悬浮隐藏，归属 M5 完整播放器壳轮次。
-- 倍速（M4 收尾）、字幕（M6）、硬解（M7）见 docs/PLAN.md。
+- 无音轨文件的倍速（需给视频线程独立速度因子）、记忆播放位置、字幕（M6）、硬解（M7）见 docs/PLAN.md。

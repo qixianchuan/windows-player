@@ -14,8 +14,8 @@ Windows 本地视频播放器，**C++ + Qt(QML) + FFmpeg 自研内核**，学习
 | M1 | FFmpeg 解码出画面（无声） | ✅ 完成（2026-09-12） |
 | M2 | SDL2 音频输出 | ✅ 完成（2026-09-12） |
 | M3 | 音视频同步（音频主时钟 + 线程队列） | ✅ 完成（2026-09-12，drift≤0.054s） |
-| M4 | seek / 暂停 / 倍速 | 🚧 seek+音量完成，倍速待做 |
-| M5 | 完整 QML 界面 + 播放列表 | ⬜ |
+| M4 | seek / 暂停 / 倍速 | ✅ 完成（2026-09-12，atempo 变速不变调；实测 2x 内容时钟 2.01×） |
+| M5 | 完整 QML 界面 + 播放列表 | 🚧 播放列表/文件夹导入/EOF 连播完成；界面美化、记忆播放位置待做 |
 | M6 | 字幕（自研 srt → libass） | ⬜ |
 | M7 | 硬解 / OpenGL 渲染（可选支线） | ⬜ |
 | M8 | 安装包打包分发 | ⬜ |
@@ -36,6 +36,7 @@ windows-player/
 ├── app/                  # QML 界面层（M0 起步为空窗口）
 ├── src/tools/probe.cpp   # M0 交付物：打印媒体文件流信息
 ├── src/core/             # 播放内核（M1 起逐步成形，与 UI 解耦）
+├── tests/                # 内核单元测试 wp-core-tests（不依赖声卡/Qt）
 └── third_party/          # FFmpeg / Qt 等开发包（gitignore，不入库）
 ```
 
@@ -63,6 +64,16 @@ Qt 安装（命令行，免登录）：
 pip install aqtinstall
 aqt install-qt windows desktop 6.8.3 win64_msvc2022_64 --archives qtbase qtdeclarative -O third_party/qt
 ```
+
+## 内核单元测试
+
+```powershell
+cmake --build build --config Release --target wp-core-tests   # EXCLUDE_FROM_ALL，须显式构建
+$env:SDL_AUDIODRIVER = "dummy"
+build\Release\wp-core-tests.exe
+```
+
+当前覆盖 M4 倍速时钟契约（`AudioOutput::write/clock` 的 pts 累计与变速换算）；SDL dummy 音频驱动即可跑，无需声卡。
 
 ## 参考
 

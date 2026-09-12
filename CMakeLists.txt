@@ -14,6 +14,7 @@ find_library(AVCODEC_LIB  avcodec  PATHS "${FFMPEG_ROOT}/lib" NO_DEFAULT_PATH)
 find_library(AVUTIL_LIB   avutil   PATHS "${FFMPEG_ROOT}/lib" NO_DEFAULT_PATH)
 find_library(SWSCALE_LIB  swscale  PATHS "${FFMPEG_ROOT}/lib" NO_DEFAULT_PATH)
 find_library(SWSAMPLE_LIB swresample PATHS "${FFMPEG_ROOT}/lib" NO_DEFAULT_PATH)
+find_library(AVFILTER_LIB avfilter PATHS "${FFMPEG_ROOT}/lib" NO_DEFAULT_PATH)
 
 if(NOT AVFORMAT_LIB OR NOT AVCODEC_LIB OR NOT AVUTIL_LIB)
     set(HAVE_FFMPEG OFF)
@@ -26,7 +27,7 @@ if(HAVE_FFMPEG)
 add_library(ffmpeg::ffmpeg INTERFACE IMPORTED)
 set_target_properties(ffmpeg::ffmpeg PROPERTIES
     INTERFACE_INCLUDE_DIRECTORIES "${FFMPEG_ROOT}/include"
-    INTERFACE_LINK_LIBRARIES "${AVFORMAT_LIB};${AVCODEC_LIB};${AVUTIL_LIB};${SWSCALE_LIB};${SWSAMPLE_LIB}"
+    INTERFACE_LINK_LIBRARIES "${AVFORMAT_LIB};${AVCODEC_LIB};${AVUTIL_LIB};${SWSCALE_LIB};${SWSAMPLE_LIB};${AVFILTER_LIB}"
 )
 
 # SDL2 开发包（M2 音频输出；include/ lib/x64/ SDL2.dll）
@@ -63,9 +64,12 @@ if(Qt6_FOUND)
         app/main.cpp
         src/bridge/PlayerController.cpp   # Q_OBJECT，AUTOMOC 自动处理
         src/core/AudioOutput.cpp
+        src/core/AudioTempo.cpp
         src/core/VideoPlayer.cpp
     )
     target_include_directories(player-app PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    # FFmpeg 头文件在 C++ 编译单元需要这两个宏（libavutil/common.h 显式 #error 检查）
+    target_compile_definitions(player-app PRIVATE __STDC_CONSTANT_MACROS __STDC_LIMIT_MACROS)
     # QML 文件与 CMakeLists 不同目录时必须重映射资源别名，否则 qmldir 注册的类型路径对不上
     set_source_files_properties(app/qml/Main.qml PROPERTIES QT_RESOURCE_ALIAS "Main.qml")
     qt_add_qml_module(player-app
@@ -80,4 +84,20 @@ if(Qt6_FOUND)
     target_link_libraries(player-app PRIVATE Qt6::Quick ffmpeg::ffmpeg)
 else()
     message(STATUS "Qt6 未安装，跳过 player-app（先跑 probe）")
+endif()
+
+# ---------- wp-core-tests：内核单元测试（M4 倍速时钟契约） ----------
+# 只依赖 SDL2，用 dummy 音频驱动即可跑（无需声卡/Qt/FFmpeg）；默认不进 ALL：
+#   cmake --build build --config Release --target wp-core-tests
+#   build\Release\wp-core-tests.exe      （可先 set SDL_AUDIODRIVER=dummy）
+if(TARGET SDL2::SDL2)
+    add_executable(wp-core-tests EXCLUDE_FROM_ALL
+        tests/test_audio_clock.cpp
+        src/core/AudioOutput.cpp
+    )
+    target_include_directories(wp-core-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    # 源码是 UTF-8：非 Qt 目标不会从 Qt6::Core 继承 /utf-8，
+    # 缺了它 MSVC 会按本地码页(936)解析中文注释并吃掉行尾换行 → 语法爆炸
+    target_compile_options(wp-core-tests PRIVATE /utf-8)
+    target_link_libraries(wp-core-tests PRIVATE SDL2::SDL2)
 endif()
