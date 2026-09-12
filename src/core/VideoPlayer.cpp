@@ -86,6 +86,31 @@ bool VideoPlayer::open(const std::string& path, std::string* err,
     if ((ret = avcodec_parameters_to_context(vcodec_, vst->codecpar)) < 0)
         return fail("avcodec_parameters_to_context: " + err_str(ret));
     vcodec_->thread_count = 0; // 0 = 自动多线程软解
+
+    // ---- R7：尝试 D3D11VA 硬解（失败自动回退软解）----
+    {
+        const AVCodecHWConfig* cfg = nullptr;
+        for (int i = 0; (cfg = avcodec_get_hw_config(vcodec, i)); ++i) {
+            if ((cfg->methods & AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX) &&
+                cfg->device_type == AV_HWDEVICE_TYPE_D3D11VA) {
+                hw_pix_fmt_ = cfg->pix_fmt;
+                break;
+            }
+        }
+        if (hw_pix_fmt_ != AV_PIX_FMT_NONE &&
+            av_hwdevice_ctx_create(&hw_device_ctx_, AV_HWDEVICE_TYPE_D3D11VA,
+                                   nullptr, nullptr, 0) >= 0) {
+            vcodec_->opaque = this;
+            vcodec_->hw_device_ctx = av_buffer_ref(hw_device_ctx_);
+            vcodec_->get_format = &VideoPlayer::get_hw_format;
+            hw_sw_frame_ = av_frame_alloc();
+            fprintf(stderr, "[hw] D3D11VA 就绪 (%s)\n", av_get_pix_fmt_name(hw_pix_fmt_));
+        } else {
+            hw_pix_fmt_ = AV_PIX_FMT_NONE;
+            fprintf(stderr, "[hw] D3D11VA 不可用，软解\n");
+        }
+    }
+
     if ((ret = avcodec_open2(vcodec_, vcodec, nullptr)) < 0)
         return fail("avcodec_open2(video): " + err_str(ret));
 
@@ -358,6 +383,17 @@ void VideoPlayer::handle_audio_frame(AVFrame* aframe)
 }
 
 // ---- 视频解码线程：解码 → sws → 按音频时钟决定播/追/丢 ----
+// R7：解码器格式协商——优先 D3D11VA 帧格式，失败返回首个软件格式
+enum AVPixelFormat VideoPlayer::get_hw_format(AVCodecContext* ctx, const enum AVPixelFormat* fmts)
+{
+    auto* self = static_cast<VideoPlayer*>(ctx->opaque);
+    for (const enum AVPixelFormat* p = fmts; *p != AV_PIX_FMT_NONE; ++p)
+        if (*p == self->hw_pix_fmt_)
+            return *p;
+    fprintf(stderr, "[hw] 硬解格式协商失败，回退软解\n");
+    return fmts[0];
+}
+
 void VideoPlayer::video_loop()
 {
     const double frame_dur = 1.0 / fps_;
@@ -422,6 +458,27 @@ void VideoPlayer::video_loop()
                 // R5：YUV420P 直出三平面（渲染端 GPU 上色），省掉 swscale CPU 拷贝
                 const uint8_t* planes[3] = { vframe_->data[0], vframe_->data[1], vframe_->data[2] };
                 const int strides[3] = { vframe_->linesize[0], vframe_->linesize[1], vframe_->linesize[2] };
+                yuv_cb_(planes, strides, width_, height_, pts);
+            } else if (yuv_cb_ && vframe_->format == hw_pix_fmt_ && hw_pix_fmt_ != AV_PIX_FMT_NONE) {
+                // R7：D3D11VA 帧 → 下载 NV12 → sws 解交错 YUV420P → 同一 GPU 渲染路径
+                if (av_hwframe_transfer_data(hw_sw_frame_, vframe_, 0) < 0) {
+                    fprintf(stderr, "[hw] 帧下载失败，丢一帧\n");
+                    continue;
+                }
+                if (!hw_sws_) {
+                    hw_sws_ = sws_getContext(width_, height_, AV_PIX_FMT_NV12,
+                                             width_, height_, AV_PIX_FMT_YUV420P,
+                                             SWS_BILINEAR, nullptr, nullptr, nullptr);
+                    hw_yuv_frame_ = av_frame_alloc();
+                    hw_yuv_frame_->format = AV_PIX_FMT_YUV420P;
+                    hw_yuv_frame_->width = width_;
+                    hw_yuv_frame_->height = height_;
+                    av_frame_get_buffer(hw_yuv_frame_, 1);
+                }
+                sws_scale(hw_sws_, hw_sw_frame_->data, hw_sw_frame_->linesize,
+                          0, height_, hw_yuv_frame_->data, hw_yuv_frame_->linesize);
+                const uint8_t* planes[3] = { hw_yuv_frame_->data[0], hw_yuv_frame_->data[1], hw_yuv_frame_->data[2] };
+                const int strides[3] = { hw_yuv_frame_->linesize[0], hw_yuv_frame_->linesize[1], hw_yuv_frame_->linesize[2] };
                 yuv_cb_(planes, strides, width_, height_, pts);
             } else {
                 sws_scale(sws_, vframe_->data, vframe_->linesize,
@@ -602,6 +659,11 @@ void VideoPlayer::close()
     if (swr_) { swr_free(&swr_); }
     tempo_.destroy();
     if (conv_buf_) { av_free(conv_buf_); conv_buf_ = nullptr; }
+    if (hw_sws_) { sws_freeContext(hw_sws_); hw_sws_ = nullptr; }
+    if (hw_sw_frame_) { av_frame_free(&hw_sw_frame_); }
+    if (hw_yuv_frame_) { av_frame_free(&hw_yuv_frame_); }
+    if (hw_device_ctx_) { av_buffer_unref(&hw_device_ctx_); }
+    hw_pix_fmt_ = AV_PIX_FMT_NONE;
     audio_.close();
     vq_.reset();
     aq_.reset();

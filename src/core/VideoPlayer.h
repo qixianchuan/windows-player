@@ -108,6 +108,14 @@ private:
     AVCodecContext* vcodec_ = nullptr;
     AVCodecContext* acodec_ = nullptr;
     AVCodecContext* subcodec_ = nullptr; // 字幕解码器（R4，demux 线程独占）
+
+    // R7 硬解（D3D11VA）：解码在 GPU，帧下载回 NV12 → sws 解交错为 YUV420P
+    AVBufferRef* hw_device_ctx_ = nullptr;
+    AVPixelFormat hw_pix_fmt_ = AV_PIX_FMT_NONE;
+    AVFrame* hw_sw_frame_ = nullptr;   // 下载目标（NV12 系统内存）
+    SwsContext* hw_sws_ = nullptr;     // NV12 → YUV420P（UV 解交错，开销很小）
+    AVFrame* hw_yuv_frame_ = nullptr;  // 解交错输出（复用给 YUV 回调）
+    static enum AVPixelFormat get_hw_format(AVCodecContext* ctx, const enum AVPixelFormat* fmts);
     SwsContext* sws_ = nullptr;
     SwrContext* swr_ = nullptr; // 仅 1x 直通的格式转换（fltp→S16）
     AudioTempo tempo_;          // M4：atempo 变速不变调（speed≠1 时启用）
