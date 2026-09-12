@@ -6,15 +6,18 @@
 #pragma once
 
 #include <QQuickImageProvider>
+#include <QQuickItem>
 #include <QString>
 #include <QStringList>
 #include <QVariantMap>
 #include <QObject>
+#include <atomic>
 #include <mutex>
 
 #include "core/VideoPlayer.h"
 #include "core/SrtParser.h"
 #include "VideoImageProvider.h"
+#include "VideoRhiItem.h"
 
 class PlayerController : public QObject {
     Q_OBJECT
@@ -103,6 +106,12 @@ public:
     int currentAudioTrack() const { return player_.audioStream(); }
     int currentSubtitleTrack() const { return player_.subtitleStream(); }
 
+    // ---- R5：GPU YUV 渲染 ----
+    // 0 = RGB 路径（QML Image），1 = YUV GPU 路径（VideoRhiItem）；视频线程按帧能力切换
+    Q_PROPERTY(int renderMode READ renderMode NOTIFY renderModeChanged)
+    Q_INVOKABLE void attachRhiItem(QQuickItem* item);
+    int renderMode() const { return renderMode_.load(); }
+
     // R2：落盘全部状态（续播位置 + 设置）。main.cpp 在 app.exec() 返回后调用
     void saveAllState();
 
@@ -140,6 +149,7 @@ signals:
     void subtitleTextChanged();
     void subtitleChanged();
     void tracksChanged();
+    void renderModeChanged();
 
 private slots:
     void onEof();               // EOF → 自动连播下一集
@@ -182,4 +192,8 @@ private:
     std::vector<InternalSub> internalSubs_; // R4 内挂字幕（同一把锁保护）
     int audioPref_ = -1;  // R4 用户选定的流偏好（重开时保持）
     int subPref_ = -1;
+
+    // R5 GPU 渲染接线
+    VideoRhiItem* rhiItem_ = nullptr;
+    std::atomic<int> renderMode_{0};
 };

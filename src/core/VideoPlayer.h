@@ -30,6 +30,9 @@ class VideoPlayer {
 public:
     // rgb: RGB24 连续缓冲（stride = width*3），pts 单位秒。回调在视频解码线程触发
     using FrameCallback = std::function<void(const uint8_t* rgb, int width, int height, double pts)>;
+    // R5：YUV420P 三平面直出（跳过 swscale），挂了即优先走此路径（仅 420P 系）
+    using YuvCallback = std::function<void(const uint8_t* const yuv[3], const int stride[3],
+                                           int width, int height, double pts)>;
     // 注意：EOF 回调在音频解码线程上触发，实现方不得在回调里同步调用
     // stop()/open()——那会 join 当前线程自己（std::system_error）；应投递到宿主线程
     using EofCallback = std::function<void()>;
@@ -83,6 +86,7 @@ public:
     void set_frame_callback(FrameCallback cb) { frame_cb_ = std::move(cb); }
     void set_eof_callback(EofCallback cb) { eof_cb_ = std::move(cb); }
     void set_subtitle_callback(SubtitleCallback cb) { sub_cb_ = std::move(cb); }
+    void set_yuv_callback(YuvCallback cb) { yuv_cb_ = std::move(cb); }
 
     // R4：轨道列表与当前选择（QML 换轨菜单数据源）
     std::vector<TrackInfo> audioTracks() const;
@@ -147,6 +151,7 @@ private:
     FrameCallback frame_cb_;
     EofCallback eof_cb_;
     SubtitleCallback sub_cb_;
+    YuvCallback yuv_cb_;
     bool is_open_ = false;
 };
 

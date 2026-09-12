@@ -81,3 +81,20 @@ $env:SDL_AUDIODRIVER = "dummy"; build\Release\wp-core-tests.exe
 
 - **UI 美化**（M5）：当前控制栏为 Qt Quick Controls 默认样式，偏丑；计划自定义样式/圆角/悬浮隐藏，归属 M5 完整播放器壳轮次。
 - 无音轨文件的倍速（需给视频线程独立速度因子）、记忆播放位置、字幕（M6）、硬解（M7）见 docs/PLAN.md。
+
+## R5 GPU YUV 渲染（2026-09-12 追加）
+
+```
+视频线程: avcodec(420P 直出三平面) → presentYuv() 深拷贝 → update()
+gui 线程: renderMode=1 切显示（非 420P 走 swscale→RGB→Image 兜底）
+渲染线程: synchronize() 取帧 → R8 纹理×3 上传 → shader 上色（BT.601/709 自动、limited range）
+```
+
+踩坑记录：
+- **Qt 6.8 QQuickRhiItem 是 renderer 对象模式**（createRenderer() 返回 QQuickRhiItemRenderer，虚函数 initialize(cb)/synchronize(item)/render(cb)），与 6.7 的 item 直 override 不同；数据交换必须在 synchronize() 做。
+- **QRhi API 易错**：setShaderStages(列表)/setTopology/beginPass(rt, QColor, DepthStencilClearValue, batch)/setVertexInput(start,count,ptr)/QRhiTextureSubresourceUploadDescription + QRhiTextureUploadEntry。
+- **rhi/qrhi.h 在 QtGui 版本化目录**，需手动 `include/QtGui/<ver>/QtGui` + link Qt6::QuickPrivate。
+- **qtshadertools 在 6.8 属 addons profile**，aqt --archives 装不到，要从 SDK 仓库 addons 目录拿包手动合并。
+- **qmltyperegistrations 生成的代码缺 #include**（手动拼接环境下 metatypes inputFile 为空）：用 `/FI qmlreg_force_include.h` 强制注入声明绕过；VideoRhiItem 不用 QML_ELEMENT，main.cpp 手动 qmlRegisterType。
+- **renderer 的 active 门控**忘了置 true → 永远只清屏黑屏；有帧到达即置 active。
+- shader 资源路径 = PREFIX + FILES 完整相对路径（:/shaders/app/shaders/yuv.vert.qsb）。

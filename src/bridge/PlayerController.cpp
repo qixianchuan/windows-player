@@ -42,10 +42,24 @@ PlayerController::PlayerController(QObject* parent)
     : QObject(parent)
 {
     player_.set_frame_callback([this](const uint8_t* rgb, int w, int h, double /*pts*/) {
+        // 非 YUV420P 走 RGB 路径（QML Image），GPU item 休眠
+        if (renderMode_.exchange(0) != 0)
+            emit renderModeChanged();
         image_provider_.updateFrame(rgb, w, h);
         emit frameReady();
         emit positionChanged();
         updateSubtitle(player_.position()); // R3：视频线程上换字幕行
+    });
+    player_.set_yuv_callback([this](const uint8_t* const yuv[3], const int stride[3],
+                                    int w, int h, double pts) {
+        // YUV420P → GPU 直渲（R5），RGB provider 不再更新
+        if (renderMode_.exchange(1) != 1)
+            emit renderModeChanged();
+        Q_UNUSED(pts)
+        if (rhiItem_)
+            rhiItem_->presentYuv(yuv, stride, w, h);
+        emit positionChanged();
+        updateSubtitle(player_.position());
     });
     player_.set_eof_callback([this] {
         // 本回调跑在音频解码线程上，必须排队切回主线程再换片（变异验证 M3：
@@ -219,6 +233,14 @@ QString PlayerController::snapshotsDir() const
     if (!d.exists())
         d.mkpath(".");
     return d.absolutePath();
+}
+
+// R5：QML Component.onCompleted 时把 VideoRhiItem 交进来（所有权仍在 QML）
+void PlayerController::attachRhiItem(QQuickItem* item)
+{
+    rhiItem_ = qobject_cast<VideoRhiItem*>(item);
+    if (!rhiItem_)
+        fprintf(stderr, "[rhi] attachRhiItem: 类型不是 VideoRhiItem，GPU 路径不可用\n");
 }
 
 // ---- 字幕（R3）----

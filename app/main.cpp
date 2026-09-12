@@ -2,14 +2,18 @@
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickWindow>
+#include <QtQml/QtQml>
 #include <QTimer>
 
 #include "bridge/PlayerController.h"
+#include "bridge/VideoRhiItem.h"
 
 int main(int argc, char* argv[])
 {
     QGuiApplication app(argc, argv);
     app.setOrganizationName("windows-player");
+
+    qmlRegisterType<VideoRhiItem>("player", 1, 0, "VideoRhiItem"); // R5：GPU 渲染项
 
     PlayerController controller;
 

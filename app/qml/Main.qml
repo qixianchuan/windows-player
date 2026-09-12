@@ -138,6 +138,7 @@ ApplicationWindow {
             width = controller.initialWidth
             height = controller.initialHeight
         }
+        controller.attachRhiItem(rhiVideo) // R5：GPU 渲染 item 交给 controller 喂帧
         // 命令行传入视频路径时启动即播放（无人值守验证用；
         // 续播/最近列表由 C++ open 内部处理）
         if (startupFile && startupFile !== "")
@@ -191,10 +192,22 @@ ApplicationWindow {
     Item {
         anchors.fill: parent
 
-        // 视频画面：frameReady 时轮换 requestId 触发重新取图
+        // R5：GPU YUV 渲染路径（YUV420P 内容走这里，跳过 CPU swscale）
+        VideoRhiItem {
+            id: rhiVideo
+            anchors.centerIn: parent
+            visible: controller.renderMode === 1 && frameHeight > 0
+            width: frameWidth > 0
+                   ? Math.min(parent.width, parent.height * frameWidth / frameHeight)
+                   : 0
+            height: frameWidth > 0 ? width * frameHeight / frameWidth : 0
+        }
+
+        // 视频画面（RGB 兜底路径）：frameReady 时轮换 requestId 触发重新取图
         Image {
             id: videoFrame
             anchors.centerIn: parent
+            visible: controller.renderMode === 0 && source !== ""
             // 注意：不能用 sourceSize（那是输入属性，默认 0x0），
             // 图片实际尺寸在 implicitWidth/implicitHeight 里
             width: implicitWidth > 0
@@ -202,10 +215,9 @@ ApplicationWindow {
                    : 0
             height: implicitWidth > 0 ? width * implicitHeight / implicitWidth : 0
             cache: false
-            source: controller.playing && frameTick > 0
-                    ? "image://videoframes/frame?" + frameTick
-                    : ""
-            visible: source !== ""
+                source: controller.playing && frameTick > 0
+                        ? "image://videoframes/frame?" + frameTick
+                        : ""
 
             property int frameTick: 0
             Connections {

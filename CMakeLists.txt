@@ -55,7 +55,7 @@ endif()
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/qt/6.8.3/msvc2022_64")
     list(APPEND CMAKE_PREFIX_PATH "${CMAKE_CURRENT_SOURCE_DIR}/third_party/qt/6.8.3/msvc2022_64")
 endif()
-find_package(Qt6 QUIET COMPONENTS Quick)
+find_package(Qt6 QUIET COMPONENTS Quick ShaderTools)
 if(Qt6_FOUND)
     qt_standard_project_setup()
     # loadFromModule 按 /qt/qml 前缀查找模块资源，必须启用 QTP0001 新策略
@@ -63,12 +63,21 @@ if(Qt6_FOUND)
     qt_add_executable(player-app
         app/main.cpp
         src/bridge/PlayerController.cpp   # Q_OBJECT，AUTOMOC 自动处理
+        src/bridge/VideoRhiItem.cpp       # R5：GPU YUV 渲染（QML_ELEMENT 自动注册）
         src/core/AudioOutput.cpp
         src/core/AudioTempo.cpp
         src/core/SrtParser.cpp
         src/core/VideoPlayer.cpp
     )
     target_include_directories(player-app PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    # R5：QRhi（rhi/qrhi.h）位于 QtGui 的版本化头目录，Private target 未传递，手动加
+    get_filename_component(QT_INSTALL_INCLUDE "${Qt6_DIR}/../../.." ABSOLUTE)
+    target_include_directories(player-app PRIVATE
+        "${QT_INSTALL_INCLUDE}/QtGui/${Qt6_VERSION}/QtGui")
+    # 生成的 qmltyperegistrations.cpp 无 #include 却引用 QQuickRhiItem/VideoRhiItem，
+    # 用 /FI 强制注入声明
+    target_compile_options(player-app PRIVATE
+        "/FI\"${CMAKE_CURRENT_SOURCE_DIR}/src/qmlreg_force_include.h\"")
     # FFmpeg 头文件在 C++ 编译单元需要这两个宏（libavutil/common.h 显式 #error 检查）
     target_compile_definitions(player-app PRIVATE __STDC_CONSTANT_MACROS __STDC_LIMIT_MACROS)
     # QML 文件与 CMakeLists 不同目录时必须重映射资源别名，否则 qmldir 注册的类型路径对不上
@@ -82,7 +91,19 @@ if(Qt6_FOUND)
         target_compile_definitions(player-app PRIVATE HAVE_SDL2=1)
         target_link_libraries(player-app PRIVATE SDL2::SDL2)
     endif()
-    target_link_libraries(player-app PRIVATE Qt6::Quick ffmpeg::ffmpeg)
+    target_link_libraries(player-app PRIVATE Qt6::Quick Qt6::QuickPrivate ffmpeg::ffmpeg)
+
+    # R5：YUV→RGB shader 预编译（Vulkan 风格 GLSL → 各后端 .qsb，资源前缀 /shaders）
+    if(TARGET Qt6::ShaderTools)
+        qt_add_shaders(player-app "wp_shaders"
+            PREFIX /shaders
+            FILES
+                app/shaders/yuv.vert
+                app/shaders/yuv.frag
+        )
+    else()
+        message(STATUS "Qt6::ShaderTools 未安装，GPU YUV 渲染不可用（回退 RGB 路径）")
+    endif()
 else()
     message(STATUS "Qt6 未安装，跳过 player-app（先跑 probe）")
 endif()

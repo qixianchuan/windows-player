@@ -418,10 +418,17 @@ void VideoPlayer::video_loop()
                     std::chrono::duration<double>(frame_dur / video_speed_.load()));
             }
 
-            sws_scale(sws_, vframe_->data, vframe_->linesize,
-                      0, vframe_->height, rgb_frame_->data, rgb_frame_->linesize);
-            if (frame_cb_)
-                frame_cb_(rgb_buf_, width_, height_, pts);
+            if (yuv_cb_ && vframe_->format == AV_PIX_FMT_YUV420P) {
+                // R5：YUV420P 直出三平面（渲染端 GPU 上色），省掉 swscale CPU 拷贝
+                const uint8_t* planes[3] = { vframe_->data[0], vframe_->data[1], vframe_->data[2] };
+                const int strides[3] = { vframe_->linesize[0], vframe_->linesize[1], vframe_->linesize[2] };
+                yuv_cb_(planes, strides, width_, height_, pts);
+            } else {
+                sws_scale(sws_, vframe_->data, vframe_->linesize,
+                          0, vframe_->height, rgb_frame_->data, rgb_frame_->linesize);
+                if (frame_cb_)
+                    frame_cb_(rgb_buf_, width_, height_, pts);
+            }
         }
     }
 
