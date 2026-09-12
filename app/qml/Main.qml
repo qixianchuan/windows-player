@@ -520,6 +520,7 @@ ApplicationWindow {
     Shortcut { sequence: "[";            onActivated: root.stepSpeed(-0.25) }
     Shortcut { sequence: "]";            onActivated: root.stepSpeed(0.25) }
     Shortcut { sequence: "Ctrl+O";       onActivated: fileDialog.open() }
+    Shortcut { sequence: "Ctrl+U";       onActivated: urlDialog.open() } // R10B：网络流
     Shortcut { sequence: "PgUp";         onActivated: controller.playAt(controller.currentIndex - 1) }
     Shortcut { sequence: "PgDown";       onActivated: controller.playAt(controller.currentIndex + 1) }
     Shortcut { sequence: ".";            onActivated: root.stepForwardFrame() }
@@ -586,6 +587,27 @@ ApplicationWindow {
             onObjectAdded: (index, object) => subTrackMenu.insertItem(index + 1, object)
             onObjectRemoved: (index, object) => subTrackMenu.removeItem(object)
         }
+    }
+
+    // R10B：网络流打开（http/https 直链、m3u8——FFmpeg avformat 原生支持）
+    Dialog {
+        id: urlDialog
+        title: qsTr("打开网络流 (http/m3u8)")
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        anchors.centerIn: parent
+        width: 480
+        TextField {
+            id: urlField
+            anchors.fill: parent
+            placeholderText: qsTr("http://... 或 https://...m3u8")
+            onAccepted: {
+                if (text.trim() !== "") {
+                    controller.open(text.trim())
+                    urlDialog.close()
+                }
+            }
+        }
+        onAccepted: if (urlField.text.trim() !== "") controller.open(urlField.text.trim())
     }
 
     FileDialog {

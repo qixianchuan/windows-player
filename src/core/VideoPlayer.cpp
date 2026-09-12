@@ -62,6 +62,14 @@ bool VideoPlayer::open(const std::string& path, std::string* err,
     if (ret < 0)
         return fail("avformat_open_input: " + err_str(ret));
 
+    // R10B：网络流（http/m3u8）需要更激进的探测（moov 在尾部/慢启动时
+    // 默认 probesize 拿不全流参数，width/height 为 0 会让后续渲染断言崩溃）
+    const bool isNetwork = path.rfind("http", 0) == 0; // http/https 前缀
+    if (isNetwork) {
+        fmt_->probesize = 50 * 1024 * 1024ULL;
+        fmt_->max_analyze_duration = 10 * AV_TIME_BASE;
+    }
+
     if ((ret = avformat_find_stream_info(fmt_, nullptr)) < 0)
         return fail("avformat_find_stream_info: " + err_str(ret));
 
@@ -116,6 +124,8 @@ bool VideoPlayer::open(const std::string& path, std::string* err,
 
     width_ = vcodec_->width;
     height_ = vcodec_->height;
+    if (width_ <= 0 || height_ <= 0)
+        return fail("流参数不完整（网络流探测不足或文件损坏）");
     double fr = av_q2d(vst->avg_frame_rate);
     if (fr <= 0) fr = av_q2d(vst->r_frame_rate);
     fps_ = fr > 0 ? fr : 25.0;

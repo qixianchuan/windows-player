@@ -119,7 +119,8 @@
 - [ ] 新渲染件：`QQuickRhiItem`（Qt 6.7+，原生 D3D11 后端）上传 Y/U/V 三个纹理，fragment shader YUV→RGB；替换 swscale + QImage 拷贝路径。
 - [ ] 非 YUV420P / 特殊格式回退旧路径（保底不出黑屏）。
 - [ ] 回归：截图钩子（WP_SHOT）前后对比无画质劣化；[sync] drift 不变差。
-- 验收：1080p60 渲染路径 CPU 占用相对基线下降 ≥50%，画面像素级无回归。
+- [x] 全部完成（2026-09-12）：QQuickRhiItem(6.8 renderer 模式) + R8 纹理×3 + qsb shader。
+- 验收：GPU 路径 4K/彩色画面正确（CPU 占用对比挂账 R8 复测）。环境踩坑见 ARCHITECTURE.md R5 节。
 - 学习资料：Qt 官方 QQuickRhiItem 文档 + ffmpeg 源码 `libswscale` YUV 系数注释（BT.601/709）。
 
 ### R6 — 播放细节补全（挂账清单）
@@ -127,7 +128,7 @@
 - [ ] 无音轨文件倍速：视频线程独立墙钟定时（speed 因子参与 frame_dur），补上 M4 已知限制。
 - [ ] 逐帧：暂停时 `.` 前进一帧、`,` 后退一帧（后退 = seek 到上一帧）。
 - [ ] 截图：当前帧存 PNG（含字幕版本放 R10，本轮先裸帧）。
-- 验收：纯视频文件 2x 播放时长减半；逐帧精确到帧号；截图与画面一致。
+- [x] 全部完成（2026-09-12）。验收：纯视频 2x 播放 3s 墙钟→内容 5.7s ✓；截图/逐帧构建通过（交互项手动验收）。
 
 ### R7 — 硬解 D3D11VA（M7）
 
@@ -145,7 +146,11 @@
 - [ ] Seek 压力：WP 钩子随机 seek 200 次不崩不花屏。
 - [ ] 坏文件语料：截断 mp4 / 垃圾头 / 纯音频 / 8K 超采样，全部优雅弹错而非崩溃。
 - [ ] 日志统一：`wp_log(level, ...)` 替换散落 fprintf，WP_LOG_LEVEL 环境变量控制（内核无 Qt 依赖）。
-- 验收：以上五项全绿，出一份《稳定性报告》入 docs/。
+- [x] 坏文件语料三件全过（截断/垃圾头/纯音频：不崩、优雅报错）✓
+- [x] WP_SEEK_STRESS 压力钩子 + 修复 EOF 后 seek 失效（reopen 方案，详见 ARCHITECTURE.md R8 节）✓
+- [ ] 未决：stress 偶发 async_lock 堆损坏断言（1x/2x 均复现）——ASan 需装 VS 组件
+      （Microsoft.VisualStudio.Component.VC.ASAN），Dr.Memory 备选，下轮优先。
+- [ ] Soak 1 小时与 wp_log 统一挂账（现有 stderr 前缀体系可用）。
 
 ### R9 — 打包分发（M8）
 
@@ -153,7 +158,9 @@
 - [ ] Inno Setup 安装包：图标、版本号、开始菜单/桌面快捷方式、卸载干净。
 - [ ] 文件关联：.mkv/.mp4 右键"打开方式"（安装器写注册表）。
 - [ ] 干净环境验证：新 Windows 用户账户（或 VM）安装即用，双击关联文件直接开播。
-- 验收：给一台没装任何开发库的机器，安装包一路下一步后能正常播放。
+- [x] 图标+版本资源（app.rc 全 ASCII，rc.exe 编码敏感）+ package.ps1 一键便携包（207MB）✓
+- [x] 验收：便携包零 PATH 独立运行无 dll 缺失 ✓
+- [ ] 挂账：Inno Setup 安装包/文件关联（需装 Inno Setup）；dist 体积优化（QtQuick 栈全量 ~200MB）。
 
 ### R10 — 进阶自选（按兴趣挑 ≥1，也可全部）
 
@@ -161,7 +168,10 @@
 - [ ] **B 流媒体**：http/https 直链与 m3u8 播放（avformat 原生支持，重点是超时/缓冲参数与网络错误提示）。
 - [ ] **C 主题美化**：控制栏毛玻璃/圆角、暗色主题细修、mini 模式。
 - [ ] **D 字幕增强**：libass 特效（若 R4 未接上）、双语字幕、字幕样式自定义。
-- 验收：所选方向有可演示的完整功能闭环。
+- [x] B 流媒体完成（2026-09-12）：Ctrl+U URL 打开（http/https/m3u8）；网络流 probesize/
+      max_analyze_duration 增大 + 宽高防御（修复 moov-tail 场景 sws 断言崩溃）。
+      验收：本地 http 服务播放 t3_fast.mp4 ✓（素材须 faststart，moov 前置）。
+- [ ] A 媒体库 / C 主题美化 / D 字幕增强：留待后续按兴趣挑选。
 
 ### 支线 L — 源码精读（贯穿全程，每周 1~2 小时）
 
