@@ -8,10 +8,99 @@ ApplicationWindow {
     width: 960
     height: 600
     visible: true
-    title: qsTr("windows-player — M1")
+    title: root.windowTitle
     color: "#141414"
 
     // controller（PlayerController）由 main.cpp 以上下文属性注入
+
+    // ---- R1：全屏与控制栏自动隐藏状态 ----
+    property bool controlsVisible: true
+    property int savedWidth: 960
+    property int savedHeight: 600
+    property real lastVolume: 0.5 // 静音恢复点
+
+    function toggleFullscreen() {
+        if (visibility === Window.FullScreen) {
+            visibility = Window.Windowed
+            width = savedWidth
+            height = savedHeight
+        } else {
+            savedWidth = width
+            savedHeight = height
+            visibility = Window.FullScreen
+        }
+        controlsVisible = true
+        hideTimer.restart()
+    }
+
+    function seekBy(delta) {
+        if (!controller.playing) return
+        const target = Math.max(0, Math.min(controller.duration, controller.position + delta))
+        controller.seek(target)
+    }
+
+    function stepVolume(delta) {
+        volumeBar.value = Math.max(0, Math.min(1, volumeBar.value + delta))
+        controller.setVolume(volumeBar.value)
+    }
+
+    function toggleMute() {
+        if (volumeBar.value > 0) {
+            lastVolume = volumeBar.value
+            volumeBar.value = 0
+        } else {
+            volumeBar.value = lastVolume > 0 ? lastVolume : 0.5
+        }
+        controller.setVolume(volumeBar.value)
+    }
+
+    function stepSpeed(delta) {
+        const s = Math.max(0.25, Math.min(4, Math.round((lastSpeed + delta) * 100) / 100))
+        lastSpeed = s
+        controller.setSpeed(s)
+    }
+    property real lastSpeed: 1.0
+
+    // 窗口标题：文件名 + 播放位置（titleTick 每秒驱动一次重求值，
+    // 不直接依赖 position——那会每帧 SetWindowText）
+    property int titleTick: 0
+    Timer {
+        interval: 1000
+        repeat: true
+        running: controller.playing
+        onTriggered: root.titleTick++
+    }
+    property string windowTitle: {
+        var _tick = root.titleTick // 强制依赖 tick（每秒重求值）
+        if (!controller.playing) return qsTr("windows-player")
+        function fmt(s) {
+            s = Math.max(0, Math.floor(s))
+            var h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), sec = s % 60
+            var mm = (m < 10 ? "0" : "") + m, ss = (sec < 10 ? "0" : "") + sec
+            return h > 0 ? h + ":" + mm + ":" + ss : mm + ":" + ss
+        }
+        var base = controller.currentTitle + "  [" + fmt(controller.position) + "/" + fmt(controller.duration) + "]"
+        return base + (visibility === Window.FullScreen ? "  —  全屏" : "")
+    }
+
+    // 控制栏自动隐藏：播放中 3s 无操作淡出；暂停/未播放时常显
+    Timer {
+        id: hideTimer
+        interval: 3000
+        onTriggered: if (controller.playing && !controller.paused) root.controlsVisible = false
+    }
+
+    Connections {
+        target: controller
+        function onStateChanged() {
+            if (!controller.playing || controller.paused) {
+                root.controlsVisible = true
+                hideTimer.stop()
+            } else {
+                hideTimer.restart()
+            }
+        }
+    }
 
     // 命令行传入视频路径时启动即播放（无人值守验证用）
     Component.onCompleted: {
@@ -19,56 +108,93 @@ ApplicationWindow {
             controller.open(startupFile)
     }
 
-    Column {
+    Item {
         anchors.fill: parent
-        spacing: 0
 
         // 视频画面：frameReady 时轮换 requestId 触发重新取图
-        Item {
-            id: videoArea
-            width: parent.width
-            height: parent.height - bar.height
+        Image {
+            id: videoFrame
+            anchors.centerIn: parent
+            // 注意：不能用 sourceSize（那是输入属性，默认 0x0），
+            // 图片实际尺寸在 implicitWidth/implicitHeight 里
+            width: implicitWidth > 0
+                   ? Math.min(parent.width, parent.height * implicitWidth / implicitHeight)
+                   : 0
+            height: implicitWidth > 0 ? width * implicitHeight / implicitWidth : 0
+            cache: false
+            source: controller.playing && frameTick > 0
+                    ? "image://videoframes/frame?" + frameTick
+                    : ""
+            visible: source !== ""
 
-            Image {
-                id: videoFrame
-                anchors.centerIn: parent
-                // 注意：不能用 sourceSize（那是输入属性，默认 0x0），
-                // 图片实际尺寸在 implicitWidth/implicitHeight 里
-                width: implicitWidth > 0
-                       ? Math.min(videoArea.width, videoArea.height * implicitWidth / implicitHeight)
-                       : 0
-                height: implicitWidth > 0 ? width * implicitHeight / implicitWidth : 0
-                cache: false
-                source: controller.playing && frameTick > 0
-                        ? "image://videoframes/frame?" + frameTick
-                        : ""
-                visible: source !== ""
-
-                property int frameTick: 0
-                Connections {
-                    // controller 是 main.cpp 注入的上下文属性，必须裸名引用；
-                    // 写成 root.controller 会解析成 undefined（黑屏根因）
-                    target: controller
-                    function onFrameReady() { videoFrame.frameTick++ }
-                }
-            }
-
-            Label {
-                anchors.centerIn: parent
-                visible: !controller.playing
-                text: qsTr("M1 视频解码上屏\n点击下方“打开文件”选择一个 mp4")
-                horizontalAlignment: Text.AlignHCenter
-                color: "#888"
-                font.pixelSize: 16
+            property int frameTick: 0
+            Connections {
+                // controller 是 main.cpp 注入的上下文属性，必须裸名引用；
+                // 写成 root.controller 会解析成 undefined（黑屏根因）
+                target: controller
+                function onFrameReady() { videoFrame.frameTick++ }
             }
         }
 
-        // 控制栏
+        Label {
+            anchors.centerIn: parent
+            visible: !controller.playing
+            text: qsTr("打开视频开始播放\n拖拽文件进窗口 / Ctrl+O 打开文件")
+            horizontalAlignment: Text.AlignHCenter
+            color: "#888"
+            font.pixelSize: 16
+        }
+
+        // 视频区输入层：鼠标移动唤醒控制栏、双击全屏、滚轮音量
+        MouseArea {
+            anchors.fill: parent
+            hoverEnabled: true
+            acceptedButtons: Qt.LeftButton
+            onPositionChanged: {
+                root.controlsVisible = true
+                hideTimer.restart()
+            }
+            onEntered: {
+                root.controlsVisible = true
+                hideTimer.restart()
+            }
+            onDoubleClicked: root.toggleFullscreen()
+        }
+        WheelHandler {
+            acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+            onWheel: (ev) => {
+                root.stepVolume(ev.angleDelta.y > 0 ? 0.05 : -0.05)
+                root.controlsVisible = true
+                hideTimer.restart()
+            }
+        }
+
+        // ---- 悬浮控制栏（R1：从 Column 底部布局改为 overlay，全屏/窗口共用） ----
         Frame {
             id: bar
             width: parent.width
             padding: 8
-            background: Rectangle { color: "#1e1e1e" }
+            anchors.bottom: parent.bottom
+            enabled: root.controlsVisible // 隐藏时不拦事件，避免鼠标死区
+            opacity: root.controlsVisible ? 1 : 0
+            Behavior on opacity { NumberAnimation { duration: 180 } }
+
+            background: Rectangle {
+                color: "#c8181818"
+                // 顶部到按钮区稍微加深的纵向渐变，缓解硬边
+                gradient: Gradient {
+                    GradientStop { position: 0; color: "#00181818" }
+                    GradientStop { position: 0.25; color: "#c8181818" }
+                    GradientStop { position: 1; color: "#c8181818" }
+                }
+            }
+
+            HoverHandler {
+                onHoveredChanged: if (hovered) {
+                    root.controlsVisible = true
+                    hideTimer.restart()
+                }
+            }
 
             Column {
                 width: parent.width
@@ -125,6 +251,11 @@ ApplicationWindow {
                         enabled: controller.playing
                         onClicked: controller.togglePause()
                     }
+                    Button {
+                        text: visibility === Window.FullScreen ? qsTr("退出全屏") : qsTr("全屏")
+                        enabled: controller.playing
+                        onClicked: root.toggleFullscreen()
+                    }
                     Label {
                         anchors.verticalCenter: parent.verticalCenter
                         color: "#ccc"
@@ -144,7 +275,7 @@ ApplicationWindow {
                         text: controller.videoWidth + "×" + controller.videoHeight
                     }
 
-                    // 音量条（M4）：滚轮/拖动调软件音量
+                    // 音量条（M4）：拖动调软件音量；滚轮在视频区任意位置可用
                     Row {
                         anchors.verticalCenter: parent.verticalCenter
                         spacing: 4
@@ -160,12 +291,6 @@ ApplicationWindow {
                             from: 0; to: 1; stepSize: 0.01
                             value: 1.0
                             onMoved: controller.setVolume(value)
-                            WheelHandler {
-                                onWheel: {
-                                    volumeBar.value += (wheel.angleDelta.y > 0 ? 0.05 : -0.05)
-                                    controller.setVolume(volumeBar.value)
-                                }
-                            }
                         }
                         Label {
                             anchors.verticalCenter: parent.verticalCenter
@@ -173,7 +298,7 @@ ApplicationWindow {
                             text: Math.round(volumeBar.value * 100) + "%"
                         }
 
-                        // 倍速档位（M4）：0.5x~2x
+                        // 倍速档位（M4）：0.5x~2x 快捷档；[/] 微调 0.25 步进
                         Row {
                             anchors.verticalCenter: parent.verticalCenter
                             spacing: 2
@@ -184,7 +309,10 @@ ApplicationWindow {
                                     property string spd: modelData
                                     font.pixelSize: 11
                                     width: 42
-                                    onClicked: controller.setSpeed(parseFloat(spd))
+                                    onClicked: {
+                                        lastSpeed = parseFloat(spd)
+                                        controller.setSpeed(lastSpeed)
+                                    }
                                 }
                             }
                         }
@@ -193,6 +321,23 @@ ApplicationWindow {
             }
         }
     }
+
+    // ---- R1：快捷键全家桶 ----
+    Shortcut { sequence: "Space";        onActivated: controller.togglePause() }
+    Shortcut { sequence: "Left";         onActivated: root.seekBy(-5) }
+    Shortcut { sequence: "Right";        onActivated: root.seekBy(5) }
+    Shortcut { sequence: "Shift+Left";   onActivated: root.seekBy(-30) }
+    Shortcut { sequence: "Shift+Right";  onActivated: root.seekBy(30) }
+    Shortcut { sequence: "Up";           onActivated: root.stepVolume(0.05) }
+    Shortcut { sequence: "Down";         onActivated: root.stepVolume(-0.05) }
+    Shortcut { sequence: "M";            onActivated: root.toggleMute() }
+    Shortcut { sequence: "F";            onActivated: root.toggleFullscreen() }
+    Shortcut { sequence: "Esc";          onActivated: if (visibility === Window.FullScreen) root.toggleFullscreen() }
+    Shortcut { sequence: "[";            onActivated: root.stepSpeed(-0.25) }
+    Shortcut { sequence: "]";            onActivated: root.stepSpeed(0.25) }
+    Shortcut { sequence: "Ctrl+O";       onActivated: fileDialog.open() }
+    Shortcut { sequence: "PgUp";         onActivated: controller.playAt(controller.currentIndex - 1) }
+    Shortcut { sequence: "PgDown";       onActivated: controller.playAt(controller.currentIndex + 1) }
 
     FileDialog {
         id: fileDialog
@@ -282,10 +427,9 @@ ApplicationWindow {
     }
 
     Label {
-        // bar 在 Column 里不是兄弟节点，不能锚定它——用 parent.bottom + bar 高度偏移
         anchors.bottom: parent.bottom
         anchors.horizontalCenter: parent.horizontalCenter
-        anchors.bottomMargin: bar.height + 12
+        anchors.bottomMargin: 40
         visible: controller.error !== ""
         color: "#ff6b6b"
         text: controller.error
