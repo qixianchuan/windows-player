@@ -447,5 +447,9 @@ void PlayerController::onEof()
         playAt(current_ + 1); // 自动连播下一集
     } else {
         fprintf(stderr, "[playlist] EOF -> 列表播完\n");
+        // R16：停在末尾并暂停设备——否则 SDL 回调持续空转 underrun
+        //（实测 70s 空转累计 2500+ 次），且时钟停在音频尾造成 sync 日志漂移假象
+        player_.setPaused(true);
+        emit stateChanged();
     }
 }
