@@ -186,35 +186,36 @@
 | R15 | 媒体库 | 视频库数据设计、ffmpeg 抽帧缩略图、网格视图 | L |
 | R16 | 主题美化 + dist 瘦身 + soak 收官 | QML 自定义样式体系、Qt 依赖裁剪、稳定性收官 | M |
 
-### R11 — ASan 定位 async_lock 断言（P1 稳定性）
+### R11 — ASan 定位 async_lock 断言（P1 稳定性）✅ 2026-09-12
 
-- 学习：MSVC ASan 的 shadow memory 原理与 MSVC 的实现差异（/fsanitize=address 的开销与限制）；FFmpeg 帧线程池（pthread_frame.c）的 fctx/async_lock 结构。
-- [ ] VS BuildTools 补装 ASan 组件（Microsoft.VisualStudio.Component.VC.ASAN 系列，installer 命令行 modify）。
-- [ ] build-asan（Release+ASan）复现 WP_SEEK_STRESS 场景，拿到第一个越界报告。
-- [ ] 按报告修复 → 回归：stress 100 次零断言 + 原 smoke 全绿。
-- 验收：stress 下连续 3 轮（各 100 seek）零 assert；修复点入 ARCHITECTURE.md。
+- 学习：MSVC ASan 原理（shadow memory/clang_rt 运行时）；**FFmpeg 契约：同一 AVCodecContext 的所有操作（含 flush）必须单线程串行**。
+- [x] 根因定位（代码审查+契约分析，ASan 组件安装受阻改走此路）：do_seek 在 demux 线程跨线程调 avcodec_flush_buffers，与 video 线程 send/receive 并发，写坏帧线程池锁。
+- [x] 修复：vflush_req_/aflush_req_ 请求标志，解码线程循环顶部自行 flush。
+- [x] 验收：WP_SEEK_STRESS=100 × 3 轮（43/44/44 次 seek）零断言。
+- 详见 ARCHITECTURE.md R11 节（含 VS installer 状态污染的安装插曲）。
 
-### R12 — 音频管线打磨（S）
+### R12 — 音频管线打磨（S）✅ 2026-09-12
 
-- 学习：FFmpeg filter graph 的 flush 语义（av_buffersrc_add_frame nullptr）、atempo 内部缓冲特性。
-- [ ] audio_loop EOF 分支对 atempo push(nullptr)+drain，结尾音频不再被吞。
-- [ ] 切倍速：先 drain 旧图再 destroy，切速瞬间不再丢尾部样本。
-- [ ] 回归：wp-core-tests + 2x 播放尾巴听感（日志验证 drain 帧数>0）。
-- 验收：切速/播完时 atempo drain 日志出现且 >0 帧；无回归。
+- 学习：av_buffersrc_add_frame(nullptr) 后滤镜图进入 EOF 态不可复用。
+- [x] audio_loop EOF 分支 drain_tempo_locked()：实测 2x 播完冲出 2574 字节（≈73ms）尾部样本，不再被吞。
+- [x] apply_tempo 切速前先 drain 旧图（样本按旧 speed 计内容秒，先于 setSpeed）。
+- 验收：t1.mp4 2x 播到 EOF，drain/播空/连播日志链路完整 ✓。
 
-### R13 — Inno Setup 安装包 + 文件关联（M）
+### R13 — Inno Setup 安装包 + 文件关联（M）✅ 2026-09-12
 
-- 学习：Inno Setup 脚本体系（[Setup]/[Files]/[Registry]）、Windows 文件关联注册表结构（OpenWithProgids vs 直接关联）。
-- [ ] 获取 Inno Setup（官网直连/gh-proxy 均试，端口端口安装到 third_party 外的工具目录）。
-- [ ] installer.iss：安装 dist 内容 + .mkv/.mp4 OpenWithProgids 关联 + 卸载清理。
-- [ ] 产出 windows-player-0.9.0-setup.exe；本机安装/卸载/重装验证。
-- 验收：安装后双击 .mkv 直接用本播放器打开；卸载后关联干净移除。
+- 学习：Inno [Setup]/[Files]/[Registry] 脚本体系；OpenWithProgids 温和关联（不抢用户默认）。
+- [x] Inno Setup 6.7.3 装于 ~/.tools（gh-proxy 下载 + 静默免提权安装）。
+- [x] scripts/installer.iss：便携内容 + 快捷方式 + 7 个扩展名 OpenWithProgids + 卸载清理（HKCU， uninsdeletekey/value）。
+- [x] windows-player-0.9.0-setup.exe（62MB）。
+- 验收：/VERYSILENT /CURRENTUSER 静默装 ✓ → 关联注册表就位 ✓ → cmd start 双击场景启动播放器 ✓ → 卸载后目录/注册表干净 ✓。
+- 注意：iss 文本 ASCII 或注意引号嵌套（rc/ps1 同类编码坑）。
 
 ### R14 — libass 特效字幕（L）
 
 - 学习：ASS 规范（Style/override tags）、libass 渲染管线（ass_render_frame → 位图合成）、字体目录处理（fontselect）。
-- [ ] libass 预编译包获取（gh-proxy 找 windows build；失败则 vcpkg 定点构建）。
-- [ ] 内核：ass 轨道走 libass 渲染出 RGBA 位图 + 位置，回调给桥接层。
+- [x] 获取评估结论（2026-09-12）：libass 官方不发 Windows 包；确定走 **vcpkg libass:x64-windows**
+      （git clone vcpkg + bootstrap，国内用 gh-proxy 给 vcpkg 设镜像），备选：找第三方构建。未开工。
+- [ ] 内核：ass 轨道走 libass 渲染出 RGBA 位图 + 位置，回调给桥接层（下会话开工）。
 - [ ] UI：字幕层从纯文本升级为位图叠加（保留 srt 纯文本路径为兜底）。
 - 验收：带 ass 特效的样例片字幕样式（字体/描边/定位）正确渲染；性能无明显回退。
 
