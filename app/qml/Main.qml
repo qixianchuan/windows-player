@@ -61,6 +61,79 @@ ApplicationWindow {
     }
     property real lastSpeed: 1.0
 
+    // ---- R2：持久化（真相源在 PlayerController；QML 只同步 UI 值）----
+    // 窗口尺寸变化同步给 controller，saveAllState 时统一落盘
+    onWidthChanged: controller.setWindowSize(width, height)
+    onHeightChanged: controller.setWindowSize(width, height)
+
+    // 续播提示（C++ open 完成跳转后发 resumedAt 信号）
+    Timer {
+        id: resumeTipTimer
+        interval: 2500
+        onTriggered: resumeTip.visible = false
+    }
+    Label {
+        id: resumeTip
+        function show(sec) {
+            text = qsTr("已从上次位置继续：%1").arg(fmtTime(sec))
+            visible = true
+            resumeTipTimer.restart()
+        }
+        function fmtTime(s) {
+            s = Math.floor(s)
+            var m = Math.floor(s / 60), sec = s % 60
+            return (m < 10 ? "0" : "") + m + ":" + (sec < 10 ? "0" : "") + sec
+        }
+        anchors.top: parent.top
+        anchors.left: parent.left
+        anchors.margins: 12
+        visible: false
+        color: "#cde8ff"
+        background: Rectangle { color: "#b0202d4a"; radius: 4 }
+        padding: 6
+        font.pixelSize: 12
+    }
+    Connections {
+        target: controller
+        function onResumedAt(sec) { resumeTip.show(sec) }
+    }
+
+    // R2：拖拽文件/文件夹进窗口（续播/最近/位置记录都在 C++ open 内）
+    DropArea {
+        anchors.fill: parent
+        onDropped: (drop) => {
+            if (!drop.hasUrls) return
+            const paths = drop.urls.map(u => u.toString().replace(/^file:\/\/\//, ""))
+            const exts = [".mp4", ".mkv", ".avi", ".mov", ".webm", ".flv", ".ts"]
+            if (paths.length === 1) {
+                const files = controller.lsDir(paths[0], exts)
+                if (files.length > 0) { // 拖入的是文件夹
+                    controller.clearPlaylist()
+                    controller.addToPlaylist(files)
+                    playlistDrawer.visible = true
+                    return
+                }
+                controller.open(paths[0])
+            } else if (paths.length > 1) {
+                controller.clearPlaylist()
+                controller.addToPlaylist(paths)
+            }
+        }
+    }
+
+    Component.onCompleted: {
+        volumeBar.value = controller.initialVolume
+        lastSpeed = controller.initialSpeed
+        if (controller.initialWidth > 0) {
+            width = controller.initialWidth
+            height = controller.initialHeight
+        }
+        // 命令行传入视频路径时启动即播放（无人值守验证用；
+        // 续播/最近列表由 C++ open 内部处理）
+        if (startupFile && startupFile !== "")
+            controller.open(startupFile)
+    }
+
     // 窗口标题：文件名 + 播放位置（titleTick 每秒驱动一次重求值，
     // 不直接依赖 position——那会每帧 SetWindowText）
     property int titleTick: 0
@@ -102,11 +175,8 @@ ApplicationWindow {
         }
     }
 
-    // 命令行传入视频路径时启动即播放（无人值守验证用）
-    Component.onCompleted: {
-        if (startupFile && startupFile !== "")
-            controller.open(startupFile)
-    }
+    // 命令行传入视频路径时启动即播放（无人值守验证用）；
+    // 启动恢复逻辑（设置/续播）见上方 R2 的 Component.onCompleted
 
     Item {
         anchors.fill: parent
@@ -234,7 +304,7 @@ ApplicationWindow {
                     spacing: 10
 
                     Button {
-                        text: qsTr("打开文件")
+                        text: qsTr("R2验证")
                         onClicked: fileDialog.open()
                     }
                     // M5：导入整个文件夹（按名称排序入列，自动连播）
@@ -245,6 +315,11 @@ ApplicationWindow {
                     Button {
                         text: qsTr("列表")
                         onClicked: playlistDrawer.visible = !playlistDrawer.visible
+                    }
+                    Button {
+                        text: qsTr("最近")
+                        enabled: controller.recent.length > 0
+                        onClicked: recentMenu.popup(this)
                     }
                     Button {
                         text: controller.playing && !controller.paused ? qsTr("暂停") : qsTr("播放")
@@ -338,6 +413,26 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+O";       onActivated: fileDialog.open() }
     Shortcut { sequence: "PgUp";         onActivated: controller.playAt(controller.currentIndex - 1) }
     Shortcut { sequence: "PgDown";       onActivated: controller.playAt(controller.currentIndex + 1) }
+
+    // R2：最近播放菜单（列表由 C++ 维护）
+    Menu {
+        id: recentMenu
+        Instantiator {
+            model: controller.recent
+            MenuItem {
+                required property string modelData
+                text: modelData.split(/[\\/]/).pop()
+                onTriggered: controller.open(modelData)
+            }
+            onObjectAdded: (index, object) => recentMenu.insertItem(index, object)
+            onObjectRemoved: (index, object) => recentMenu.removeItem(object)
+        }
+        MenuSeparator {}
+        MenuItem {
+            text: qsTr("清空最近记录")
+            onTriggered: controller.clearRecent()
+        }
+    }
 
     FileDialog {
         id: fileDialog

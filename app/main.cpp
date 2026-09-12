@@ -101,5 +101,22 @@ int main(int argc, char* argv[])
         }
     }
 
-    return app.exec();
+    // WP_QUIT_AFTER=<秒>：N 秒后走窗口 close 流程优雅退出（持久化/soak 验证用，
+    // 必须经 close() 触发 QML onClosing——直接 quit() 会绕过保存逻辑）
+    const QString quitStr = qEnvironmentVariable("WP_QUIT_AFTER");
+    if (!quitStr.isEmpty() && !engine.rootObjects().isEmpty()) {
+        bool okQ = false;
+        const int qsec = quitStr.toInt(&okQ);
+        if (okQ && qsec > 0) {
+            auto* win = qobject_cast<QQuickWindow*>(engine.rootObjects().first());
+            QTimer::singleShot(qsec * 1000, win, [win] { win->close(); });
+        }
+    }
+
+    // 事件循环结束后统一落盘（R2）：续播位置 + 设置。
+    // 不依赖 QML 的 onClosing——Qt 6.8 下 QQuickWindow::close() 触发的
+    // closing 信号在 ApplicationWindow handler 上不可靠（实测未回调）
+    const int ret = app.exec();
+    controller.saveAllState();
+    return ret;
 }

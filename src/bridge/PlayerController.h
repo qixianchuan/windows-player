@@ -1,11 +1,14 @@
 // PlayerController.h — 内核与 QML 之间的薄桥接
 // 只做状态转发：QML 调 open/pause/resume，内核的帧/EOF 通过信号回到 QML
 // M5：播放列表（文件夹/多选导入，EOF 自动连播下一集）
+// R2：持久化真相源在 C++——音量/倍速/最近列表/续播位置由本类持有与落盘，
+//     main.cpp 在事件循环结束后调 saveAllState()，不依赖 QML 的窗口关闭时机
 #pragma once
 
 #include <QQuickImageProvider>
 #include <QString>
 #include <QStringList>
+#include <QVariantMap>
 #include <QObject>
 
 #include "core/VideoPlayer.h"
@@ -24,6 +27,12 @@ class PlayerController : public QObject {
     Q_PROPERTY(QStringList playlist READ playlist NOTIFY playlistChanged)
     Q_PROPERTY(int currentIndex READ currentIndex NOTIFY playlistChanged)
     Q_PROPERTY(QString currentTitle READ currentTitle NOTIFY stateChanged)
+    // R2：启动初值（settings.json）与最近播放列表
+    Q_PROPERTY(float initialVolume READ initialVolume CONSTANT)
+    Q_PROPERTY(float initialSpeed READ initialSpeed CONSTANT)
+    Q_PROPERTY(int initialWidth READ initialWidth CONSTANT)
+    Q_PROPERTY(int initialHeight READ initialHeight CONSTANT)
+    Q_PROPERTY(QStringList recent READ recent NOTIFY recentChanged)
 
 public:
     explicit PlayerController(QObject* parent = nullptr);
@@ -35,11 +44,11 @@ public:
     Q_INVOKABLE void pause();
     Q_INVOKABLE void togglePause();
     Q_INVOKABLE void seek(double sec) { player_.seek(sec); emit positionChanged(); }
-    // 音量 0.0~1.0（内核 AudioOutput 软件音量）
-    Q_INVOKABLE void setVolume(float v) { player_.set_audio_volume(v); }
-    Q_INVOKABLE float volume() const { return player_.audio_volume(); }
-    // 倍速（M4）：0.25~4.0，atempo 变速不变调
-    Q_INVOKABLE void setSpeed(float s) { player_.set_playback_speed(s); }
+    // 音量 0.0~1.0（内核 AudioOutput 软件音量）；R2 起由本类记忆
+    Q_INVOKABLE void setVolume(float v);
+    Q_INVOKABLE float volume() const { return volume_; }
+    // 倍速（M4）：0.25~4.0，atempo 变速不变调；R2 起由本类记忆
+    Q_INVOKABLE void setSpeed(float s);
     Q_INVOKABLE double audioClock() const { return player_.audio_clock(); } // M3 诊断
     // M3 诊断统计（给 main 的定时打印用）
     uint64_t audioUnderruns() const { return player_.audio_underruns(); }
@@ -51,6 +60,14 @@ public:
     Q_INVOKABLE void clearPlaylist();
     // 目录枚举：返回按名称排序的视频文件（QML FolderDialog 回调用）
     Q_INVOKABLE QStringList lsDir(const QString& dir, const QStringList& exts) const;
+
+    // R2：最近播放
+    Q_INVOKABLE void clearRecent();
+    // R2：窗口尺寸由 QML 变化时同步进来（落盘推迟到 saveAllState）
+    Q_INVOKABLE void setWindowSize(int w, int h);
+
+    // R2：落盘全部状态（续播位置 + 设置）。main.cpp 在 app.exec() 返回后调用
+    void saveAllState();
 
     QStringList playlist() const { return playlist_; }
     int currentIndex() const { return current_; }
@@ -68,6 +85,12 @@ public:
     int videoWidth() const { return player_.width(); }
     int videoHeight() const { return player_.height(); }
 
+    float initialVolume() const { return volume_; }
+    float initialSpeed() const { return speed_; }
+    int initialWidth() const { return winW_; }
+    int initialHeight() const { return winH_; }
+    QStringList recent() const { return recent_; }
+
 signals:
     void stateChanged();
     void positionChanged();
@@ -75,14 +98,31 @@ signals:
     void frameReady();          // 新帧已写入 provider，QML 轮换 requestId 重取
     void playbackFinished();
     void playlistChanged();
+    void recentChanged();
+    void resumedAt(double sec); // R2：从续播位置接着播（QML 显示提示）
 
 private slots:
     void onEof();               // EOF → 自动连播下一集
 
 private:
+    void loadState();           // 构造时从 settings.json 恢复
+    void pushRecent(const QString& path);
+    // 切走当前文件前记录续播位置（playAt/open 复用）
+    void stashPosition();
+    // 续播位置读写（resume.json，仅 C++ 内部使用）
+    double resumePosition(const QString& path) const;
+    void rememberPosition(const QString& path, double pos, double duration);
+
     core::VideoPlayer player_;
     VideoImageProvider image_provider_;
     QString error_;
     QStringList playlist_;
     int current_ = -1;
+
+    // R2 持久化真相源
+    QString currentPath_;       // 正在播的文件（列表内外都追踪）
+    float volume_ = 1.0f;
+    float speed_ = 1.0f;
+    int winW_ = 0, winH_ = 0;
+    QStringList recent_;
 };
