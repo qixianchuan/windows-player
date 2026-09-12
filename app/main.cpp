@@ -15,8 +15,38 @@
 #include <shlobj.h>
 #include <propvarutil.h>
 #include <propsys.h>
+#include <dbghelp.h>
+#pragma comment(lib, "dbghelp.lib")
 #include <wrl/client.h>
 #include <memory>
+
+// R22 soak：无外部工具时的崩溃栈自举——访问违例时打印带符号调用栈到 stderr
+LONG WINAPI wpCrashHandler(EXCEPTION_POINTERS* ep)
+{
+    fprintf(stderr, "\n[crash] 异常 0x%08lx @ %p\n",
+            (unsigned long)ep->ExceptionRecord->ExceptionCode,
+            ep->ExceptionRecord->ExceptionAddress);
+    HANDLE proc = GetCurrentProcess();
+    SymInitialize(proc, nullptr, TRUE);
+    void* frames[32];
+    const USHORT n = CaptureStackBackTrace(0, 32, frames, nullptr);
+    SYMBOL_INFO* sym = (SYMBOL_INFO*)calloc(1, sizeof(SYMBOL_INFO) + 256);
+    if (sym) {
+        sym->MaxNameLen = 255;
+        sym->SizeOfStruct = sizeof(SYMBOL_INFO);
+    }
+    for (USHORT i = 0; i < n; ++i) {
+        DWORD64 disp = 0;
+        if (sym && SymFromAddr(proc, (DWORD64)frames[i], &disp, sym))
+            fprintf(stderr, "[crash] #%02u %s + 0x%llx\n",
+                    i, sym->Name, (unsigned long long)disp);
+        else
+            fprintf(stderr, "[crash] #%02u %p\n", i, frames[i]);
+    }
+    free(sym);
+    fflush(stderr);
+    return EXCEPTION_EXECUTE_HANDLER;
+}
 
 // PKEY_Title 的 MSVC 内联定义依赖 initguid.h 顺序技巧，直接手动定义更稳
 // （FMTID = 文档摘要信息标准 GUID {F29F85E0-...}, pid 2 = Title）
@@ -368,10 +398,15 @@ public:
 
 int main(int argc, char* argv[])
 {
+    // GUI 子系统下 stderr 重定向到文件是全缓冲，崩溃时尾部日志会丢失；
+    // 无缓冲保证每条日志即时落盘（soak/崩溃诊断必需）
+    setvbuf(stderr, nullptr, _IONBF, 0);
+
     QGuiApplication app(argc, argv);
     app.setOrganizationName("windows-player");
 
 #ifdef Q_OS_WIN
+    SetUnhandledExceptionFilter(wpCrashHandler); // R22 soak:崩溃栈自举
     // R21-3：AppUserModelID 须在任何窗口/跳列表操作前设置；
     // 自装快捷方式（跳列表要求 AppID 有已安装的 .lnk 凭证，否则 AppendCategory 报拒绝访问）
     JumpList::setAppId();
@@ -448,12 +483,15 @@ int main(int argc, char* argv[])
         // 首条 Recent 在这里补喂（recent 里可能有已删除文件，喂到第一条存在的为止）
         for (const QString& p : controller.recent())
             if (JumpList::addRecentAuto(p)) break;
-        // recentChanged 信号无参数：零参 lambda，[&] 捕获外层的 rebuild_jumplist
-        QObject::connect(&controller, &PlayerController::recentChanged, main_win, [&] {
+        // recentChanged 信号无参数：零参 lambda。
+        // [修复] 只捕获 &controller 与 static 的 jump_list——
+        // 不能按引用捕获栈上的 rebuild_jumplist：本块退出后它已销毁，
+        // 之后 EOF→换片→recentChanged 再触发就是悬空引用 → 段错误
+        QObject::connect(&controller, &PlayerController::recentChanged, main_win, [&controller] {
             const QStringList rec = controller.recent();
             if (!rec.isEmpty())
-                jump_list.addRecentAuto(rec.first());
-            rebuild_jumplist();
+                JumpList::addRecentAuto(rec.first());
+            jump_list.rebuild(rec);
         });
     }
 #endif

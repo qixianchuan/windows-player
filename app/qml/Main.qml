@@ -728,6 +728,13 @@ ApplicationWindow {
             width: parent.width
             spacing: 10
 
+            Label { text: qsTr("关于"); color: "#7ec3f0"; font.bold: true }
+            Label {
+                color: "#888"
+                font.pixelSize: 12
+                text: qsTr("windows-player 1.0.0 — 自研内核(C++/FFmpeg/SDL2) + Qt QML 界面")
+            }
+
             Label { text: qsTr("播放"); color: "#7ec3f0"; font.bold: true }
             Switch {
                 text: qsTr("硬件加速解码（D3D11VA，换片后生效）")

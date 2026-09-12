@@ -1,3 +1,6 @@
+#ifndef NOMINMAX
+#define NOMINMAX // 必须在任何 windows.h 之前定义，防止 min/max 宏污染 std::min/std::max
+#endif
 #include "AudioOutput.h"
 
 #include <SDL.h>

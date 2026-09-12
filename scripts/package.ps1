@@ -3,7 +3,7 @@
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 $release = Join-Path $root "build\Release"
-$out = Join-Path $root "dist\windows-player-0.9.0-portable"
+$out = Join-Path $root "dist\windows-player-1.0.0-portable"
 
 if (-not (Test-Path "$release\player-app.exe")) {
     Write-Error "先构建: cmake --build build --config Release --target player-app"
@@ -17,9 +17,15 @@ if (Test-Path $out) { Remove-Item -Recurse -Force $out }
 New-Item -ItemType Directory -Force -Path $out | Out-Null
 Copy-Item "$release\player-app.exe" $out
 Copy-Item "$release\*.dll" $out
-# Qt 的 QML 模块目录（windeployqt 输出）
-foreach ($d in @("qml", "QtQuick", "QtQml", "plugins")) {
+# Qt 的 QML 模块目录（windeployqt 输出）；platforms/qwindows.dll 是启动必备平台插件，
+# 少了它便携包在干净机器上直接 "could not find the Qt platform plugin" 拒绝启动
+foreach ($d in @("qml", "QtQuick", "QtQml", "plugins", "platforms", "styles", "imageformats", "multimedia")) {
     if (Test-Path "$release\$d") { Copy-Item -Recurse "$release\$d" $out }
+}
+# 保险：若 windeployqt 没把 platforms 放进 Release 根，则从 Qt 安装目录补拷
+if (-not (Test-Path "$out\platforms\qwindows.dll")) {
+    New-Item -ItemType Directory -Force -Path "$out\platforms" | Out-Null
+    Copy-Item "$root\third_party\qt\6.8.3\msvc2022_64\plugins\platforms\qwindows.dll" "$out\platforms\"
 }
 # MSVC 运行时（目标机器可能缺）
 foreach ($rt in @("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll")) {
@@ -29,7 +35,7 @@ foreach ($rt in @("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll")) {
 
 # 3) 说明文件
 @"
-windows-player 0.9.0 - portable
+windows-player 1.0.0 - portable
 ===============================
 C++ + Qt(QML) + FFmpeg self-built video player (learning project).
 
