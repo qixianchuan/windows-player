@@ -362,6 +362,14 @@ ApplicationWindow {
                         onClicked: playlistDrawer.visible = !playlistDrawer.visible
                     }
                     Button {
+                        text: qsTr("媒体库")
+                        onClicked: {
+                            libraryDrawer.open()
+                            if (libraryDir !== "")
+                                library.scan(libraryDir)
+                        }
+                    }
+                    Button {
                         text: qsTr("最近")
                         enabled: controller.recent.length > 0
                         onClicked: recentMenu.popup(this)
@@ -628,6 +636,138 @@ ApplicationWindow {
                 controller.addToPlaylist(files)
                 playlistDrawer.visible = true
             }
+        }
+    }
+
+    // R15：媒体库抽屉（缩略图网格 + 进度角标 + 点击续播）
+    Drawer {
+        id: libraryDrawer
+        edge: Qt.LeftEdge
+        width: 460
+        height: root.height
+        onOpened: if (libraryDir !== "") library.scan(libraryDir)
+
+        Rectangle {
+            anchors.fill: parent
+            color: "#1a1a1a"
+
+            ColumnLayout {
+                anchors.fill: parent
+                anchors.margins: 8
+                spacing: 6
+
+                RowLayout {
+                    width: parent.width
+                    Label {
+                        text: qsTr("媒体库 (%1)").arg(library.entries.length)
+                        color: "#ccc"
+                        font.bold: true
+                    }
+                    Item { Layout.fillWidth: true }
+                    Button {
+                        text: qsTr("选目录")
+                        font.pixelSize: 11
+                        onClicked: libraryFolderDialog.open()
+                    }
+                    Label {
+                        visible: library.scanning
+                        text: qsTr("生成缩略图…")
+                        color: "#7ec3f0"
+                        font.pixelSize: 11
+                    }
+                }
+
+                Label {
+                    visible: library.entries.length === 0 && libraryDir === ""
+                    text: qsTr("选择一个视频目录建立媒体库
+缩略图与时长会自动生成")
+                    color: "#666"
+                }
+
+                GridView {
+                    id: libGrid
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    clip: true
+                    model: library.entries
+                    cellWidth: 140
+                    cellHeight: 110
+                    delegate: Item {
+                        width: libGrid.cellWidth - 8
+                        height: libGrid.cellHeight - 8
+
+                        Rectangle {
+                            anchors.fill: parent
+                            color: ma.containsMouse ? "#2d4a63" : "#242424"
+                            radius: 4
+
+                            Image {
+                                id: thumbImg
+                                width: parent.width
+                                height: parent.height * 0.7
+                                anchors.top: parent.top
+                                anchors.margins: 4
+                                fillMode: Image.PreserveAspectCrop
+                                clip: true
+                                source: modelData.thumb !== "" ? "file:///" + modelData.thumb : ""
+                                visible: modelData.thumb !== ""
+                            }
+                            Rectangle {
+                                visible: modelData.thumb === ""
+                                anchors.fill: thumbImg
+                                color: "#333"
+                                Label { anchors.centerIn: parent; text: qsTr("…"); color: "#666" }
+                            }
+                            // 进度角标（看过的显示）
+                            Rectangle {
+                                anchors.bottom: thumbImg.bottom
+                                anchors.left: parent.left
+                                anchors.leftMargin: 4
+                                width: parent.width - 8
+                                height: 4
+                                radius: 2
+                                color: "#55000000"
+                                visible: modelData.pos > 0 && modelData.duration > 0
+                                Rectangle {
+                                    width: parent.width * Math.min(1, modelData.pos / modelData.duration)
+                                    height: parent.height
+                                    radius: 2
+                                    color: "#4a9eda"
+                                }
+                            }
+                            Label {
+                                anchors.top: thumbImg.bottom
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.margins: 4
+                                text: modelData.title
+                                color: "#bbb"
+                                font.pixelSize: 11
+                                elide: Text.ElideMiddle
+                            }
+                            MouseArea {
+                                id: ma
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                onClicked: {
+                                    controller.open(modelData.path)
+                                    const rp = library.entries[index].pos
+                                    // 续播由 controller.open 内部 resume 处理
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    FolderDialog {
+        id: libraryFolderDialog
+        title: qsTr("选择媒体库目录")
+        onAccepted: {
+            libraryDir = selectedFolder.toString().replace(/^file:\/\//, "")
+            library.scan(libraryDir)
         }
     }
 

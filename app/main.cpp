@@ -5,6 +5,7 @@
 #include <QtQml/QtQml>
 #include <QTimer>
 
+#include "bridge/MediaLibrary.h"
 #include "bridge/PlayerController.h"
 #include "bridge/VideoRhiItem.h"
 
@@ -16,10 +17,12 @@ int main(int argc, char* argv[])
     qmlRegisterType<VideoRhiItem>("player", 1, 0, "VideoRhiItem"); // R5：GPU 渲染项
 
     PlayerController controller;
+    MediaLibrary library; // R15：媒体库
 
     QQmlApplicationEngine engine;
     engine.addImageProvider(QLatin1String("videoframes"), controller.imageProvider());
     engine.rootContext()->setContextProperty(QLatin1String("controller"), &controller);
+    engine.rootContext()->setContextProperty(QLatin1String("library"), &library);
     // 命令行传视频路径则启动即播放（M1 无人值守验证用；界面仍可 FileDialog 打开）
     engine.rootContext()->setContextProperty(
         QLatin1String("startupFile"),
@@ -103,6 +106,13 @@ int main(int argc, char* argv[])
                         path.toUtf8().constData());
             });
         }
+    }
+
+    // WP_LIBRARY_SCAN=<目录>：媒体库扫描验证（R15，缩略图/时长管道）
+    const QString libScan = qEnvironmentVariable("WP_LIBRARY_SCAN");
+    if (!libScan.isEmpty()) {
+        library.scan(libScan);
+        fprintf(stderr, "[library] 扫描 %s\n", libScan.toUtf8().constData());
     }
 
     // WP_SEEK_STRESS=<次数>：每 200ms 随机 seek 一次（R8 稳定性压力测试）

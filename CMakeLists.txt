@@ -63,6 +63,7 @@ if(Qt6_FOUND)
     qt_add_executable(player-app
         app/main.cpp
         app/app.rc                        # R9：图标与版本信息资源
+        src/bridge/MediaLibrary.cpp       # R15：媒体库（Q_OBJECT）
         src/bridge/PlayerController.cpp   # Q_OBJECT，AUTOMOC 自动处理
         src/bridge/VideoRhiItem.cpp       # R5：GPU YUV 渲染（QML_ELEMENT 自动注册）
         src/core/AudioOutput.cpp
