@@ -425,6 +425,20 @@ ApplicationWindow {
                             }
                         }
 
+                        // 轨道（R4）：多音轨/内挂字幕轨切换（记录位置重开式）
+                        Button {
+                            text: qsTr("音轨")
+                            font.pixelSize: 11
+                            visible: controller.audioTracks.length > 1
+                            onClicked: audioTrackMenu.popup(this)
+                        }
+                        Button {
+                            text: qsTr("字幕轨")
+                            font.pixelSize: 11
+                            visible: controller.subtitleTracks.length > 0
+                            onClicked: subTrackMenu.popup(this)
+                        }
+
                         // 字幕（R3）：开关 + 延迟微调（有字幕时才出现）
                         Row {
                             anchors.verticalCenter: parent.verticalCenter
@@ -495,6 +509,48 @@ ApplicationWindow {
         MenuItem {
             text: qsTr("清空最近记录")
             onTriggered: controller.clearRecent()
+        }
+    }
+
+    // R4：音轨切换菜单
+    Menu {
+        id: audioTrackMenu
+        Instantiator {
+            model: controller.audioTracks
+            MenuItem {
+                required property var modelData
+                text: qsTr("音轨 %1 (%2 %3)").arg(modelData.index)
+                      .arg(modelData.lang || qsTr("未知语言")).arg(modelData.codec)
+                checkable: true
+                checked: modelData.index === controller.currentAudioTrack
+                onTriggered: controller.switchAudioTrack(modelData.index)
+            }
+            onObjectAdded: (index, object) => audioTrackMenu.insertItem(index, object)
+            onObjectRemoved: (index, object) => audioTrackMenu.removeItem(object)
+        }
+    }
+
+    // R4：内挂字幕轨菜单（-1 = 关闭）
+    Menu {
+        id: subTrackMenu
+        MenuItem {
+            text: qsTr("关闭")
+            checkable: true
+            checked: controller.currentSubtitleTrack === -1
+            onTriggered: controller.switchSubtitleTrack(-1)
+        }
+        Instantiator {
+            model: controller.subtitleTracks
+            MenuItem {
+                required property var modelData
+                text: qsTr("字幕 %1 (%2 %3)").arg(modelData.index)
+                      .arg(modelData.lang || qsTr("未知语言")).arg(modelData.codec)
+                checkable: true
+                checked: modelData.index === controller.currentSubtitleTrack
+                onTriggered: controller.switchSubtitleTrack(modelData.index)
+            }
+            onObjectAdded: (index, object) => subTrackMenu.insertItem(index + 1, object)
+            onObjectRemoved: (index, object) => subTrackMenu.removeItem(object)
         }
     }
 

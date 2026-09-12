@@ -80,6 +80,18 @@ public:
     bool subtitleEnabled() const { return subEnabled_; }
     double subtitleDelay() const { return subDelay_; }
 
+    // ---- 轨道（R4）：换轨用"记录位置后换流重开"实现 ----
+    Q_PROPERTY(QVariantList audioTracks READ audioTracksQ NOTIFY tracksChanged)
+    Q_PROPERTY(QVariantList subtitleTracks READ subtitleTracksQ NOTIFY tracksChanged)
+    Q_PROPERTY(int currentAudioTrack READ currentAudioTrack NOTIFY tracksChanged)
+    Q_PROPERTY(int currentSubtitleTrack READ currentSubtitleTrack NOTIFY tracksChanged)
+    Q_INVOKABLE void switchAudioTrack(int streamIndex);
+    Q_INVOKABLE void switchSubtitleTrack(int streamIndex); // -1 = 关闭内挂字幕
+    QVariantList audioTracksQ() const;
+    QVariantList subtitleTracksQ() const;
+    int currentAudioTrack() const { return player_.audioStream(); }
+    int currentSubtitleTrack() const { return player_.subtitleStream(); }
+
     // R2：落盘全部状态（续播位置 + 设置）。main.cpp 在 app.exec() 返回后调用
     void saveAllState();
 
@@ -116,6 +128,7 @@ signals:
     void resumedAt(double sec); // R2：从续播位置接着播（QML 显示提示）
     void subtitleTextChanged();
     void subtitleChanged();
+    void tracksChanged();
 
 private slots:
     void onEof();               // EOF → 自动连播下一集
@@ -130,6 +143,11 @@ private:
     void rememberPosition(const QString& path, double pos, double duration);
     // 视频线程每帧调用：按 pos+delay 换当前字幕行（subs_ 与主线程互斥）
     void updateSubtitle(double pos);
+    // R4：换轨重开（绕过 open() 的续播/最近列表逻辑），pos 为回跳位置
+    void reopenAt(double pos, int audioPref, int subPref);
+
+    // R4：内挂字幕流式缓存（demux 线程回调经 Queued 投递，视频线程读）
+    struct InternalSub { double start = 0, end = 0; QString text; };
 
     core::VideoPlayer player_;
     VideoImageProvider image_provider_;
@@ -150,4 +168,7 @@ private:
     QString subtitleText_;
     bool subEnabled_ = true;
     double subDelay_ = 0.0;
+    std::vector<InternalSub> internalSubs_; // R4 内挂字幕（同一把锁保护）
+    int audioPref_ = -1;  // R4 用户选定的流偏好（重开时保持）
+    int subPref_ = -1;
 };

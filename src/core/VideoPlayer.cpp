@@ -14,9 +14,41 @@ std::string err_str(int code)
     return buf;
 }
 
+// ASS 事件串（rect->ass）形如 "ReadOrder,Layer,Style,Name,ML,MR,MV,Effect,Text"，
+// 前面 8 个字段 8 个逗号，Text 是第 9 个字段（自身可含逗号，只能从左数）
+std::string assEventText(const std::string& s)
+{
+    int commas = 0;
+    for (size_t i = 0; i < s.size(); ++i)
+        if (s[i] == ',' && ++commas == 8)
+            return s.substr(i + 1);
+    return s;
+}
+
+// 剥 {...} 覆盖指令，并把 ASS 换行 \N 转成真实换行
+std::string cleanupAssText(const std::string& s)
+{
+    std::string out;
+    out.reserve(s.size());
+    bool in_brace = false;
+    for (size_t i = 0; i < s.size(); ++i) {
+        if (s[i] == '{') { in_brace = true; continue; }
+        if (s[i] == '}') { in_brace = false; continue; }
+        if (in_brace) continue;
+        if (s[i] == '\\' && i + 1 < s.size() && (s[i + 1] == 'N' || s[i + 1] == 'n')) {
+            out += '\n';
+            ++i;
+            continue;
+        }
+        out += s[i];
+    }
+    return out;
+}
+
 } // namespace
 
-bool VideoPlayer::open(const std::string& path, std::string* err)
+bool VideoPlayer::open(const std::string& path, std::string* err,
+                       int audioPref, int subPref)
 {
     stop(); // 可复用：先清掉上一次的解码资源
 
@@ -32,6 +64,11 @@ bool VideoPlayer::open(const std::string& path, std::string* err)
 
     if ((ret = avformat_find_stream_info(fmt_, nullptr)) < 0)
         return fail("avformat_find_stream_info: " + err_str(ret));
+
+    // 探测期间读掉的包（默认 max_analyze_duration≈5s）在 seekable 输入下不回放，
+    // 从头重读补回，否则文件开头几秒的字幕/数据流包会永久丢失
+    if (av_seek_frame(fmt_, -1, 0, AVSEEK_FLAG_BACKWARD) < 0)
+        avio_seek(fmt_->pb, 0, SEEK_SET);
 
     // ---- 视频流（必需）----
     video_stream_ = av_find_best_stream(fmt_, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0);
@@ -71,8 +108,8 @@ bool VideoPlayer::open(const std::string& path, std::string* err)
     av_image_fill_arrays(rgb_frame_->data, rgb_frame_->linesize, rgb_buf_,
                          AV_PIX_FMT_RGB24, width_, height_, 1);
 
-    // ---- 音频流（可选：没有也能无声播）----
-    audio_stream_ = av_find_best_stream(fmt_, AVMEDIA_TYPE_AUDIO, -1, -1, nullptr, 0);
+    // ---- 音频流（可选：没有也能无声播）；audioPref 指定流号用于换轨 ----
+    audio_stream_ = av_find_best_stream(fmt_, AVMEDIA_TYPE_AUDIO, audioPref, -1, nullptr, 0);
     if (audio_stream_ >= 0) {
         const AVStream* ast = fmt_->streams[audio_stream_];
         const AVCodec* acodec = avcodec_find_decoder(ast->codecpar->codec_id);
@@ -114,6 +151,27 @@ bool VideoPlayer::open(const std::string& path, std::string* err)
     aq_.reset();
     eof_fired_.store(false); // 换片复用同一实例：EOF 通知必须对新文件重新武装
     is_open_ = true;
+
+    // ---- 内挂字幕流（可选，R4）：demux 线程直接解码，不占 packet 队列 ----
+    sub_stream_ = av_find_best_stream(fmt_, AVMEDIA_TYPE_SUBTITLE, subPref, -1, nullptr, 0);
+    if (sub_stream_ >= 0) {
+        const AVStream* sst = fmt_->streams[sub_stream_];
+        const AVCodec* scodec = avcodec_find_decoder(sst->codecpar->codec_id);
+        if (scodec) {
+            subcodec_ = avcodec_alloc_context3(scodec);
+            if (!subcodec_ || avcodec_open2(subcodec_, scodec, nullptr) < 0) {
+                avcodec_free_context(&subcodec_);
+                sub_stream_ = -1;
+            }
+        } else {
+            sub_stream_ = -1;
+        }
+    }
+    fprintf(stderr, "[subtitle] 内挂字幕流: %d (%s) discard_before=%d\n", sub_stream_,
+            sub_stream_ >= 0 ? avcodec_get_name(fmt_->streams[sub_stream_]->codecpar->codec_id) : "无",
+            sub_stream_ >= 0 ? (int)fmt_->streams[sub_stream_]->discard : -1);
+    if (sub_stream_ >= 0)
+        fmt_->streams[sub_stream_]->discard = AVDISCARD_DEFAULT; // 确保 demuxer 输出该流
     // open 前请求的倍速（如 WP_SPEED 启动钩子）现在才能真正应用
     if (pending_speed_ != 1.0f && audio_stream_ >= 0)
         apply_tempo(pending_speed_);
@@ -167,13 +225,29 @@ void VideoPlayer::demux_loop()
 
         if (av_read_frame(fmt_, pkt) < 0)
             break; // EOF 或错误：放 EOF 哨兵后收工
+        { // R4 诊断：包分布统计（每 1000 包一行）
+            static int n_v = 0, n_a = 0, n_s = 0, n_o = 0, n = 0;
+            ++n;
+            if (pkt->stream_index == video_stream_) ++n_v;
+            else if (pkt->stream_index == audio_stream_) ++n_a;
+            else if (pkt->stream_index == sub_stream_) ++n_s;
+            else ++n_o;
+            if (n % 1000 == 0)
+                fprintf(stderr, "[demux] %d pkts: v=%d a=%d sub=%d other=%d\n",
+                        n, n_v, n_a, n_s, n_o);
+        }
         if (pkt->stream_index == video_stream_) {
             vq_.push(pkt);
             pkt = av_packet_alloc(); // 队列接管了所有权，换新包继续读
         } else if (pkt->stream_index == audio_stream_ && acodec_) {
             aq_.push(pkt);
             pkt = av_packet_alloc();
+        } else if (pkt->stream_index == sub_stream_ && subcodec_) {
+            // R4：字幕包稀疏且解码轻，直接在本线程处理，不进队列
+            decodeSubtitle(pkt);
         } else {
+            if (pkt->stream_index == sub_stream_)
+                fprintf(stderr, "[subtitle] 包到了但 subcodec_ 为空！\n");
             av_packet_unref(pkt);
         }
     }
@@ -413,9 +487,82 @@ void VideoPlayer::do_seek(double sec)
     avcodec_flush_buffers(vcodec_);
     if (acodec_)
         avcodec_flush_buffers(acodec_);
+    if (subcodec_)
+        avcodec_flush_buffers(subcodec_);
     position_sec_.store(sec);
     audio_.setPaused(paused_.load());
     fprintf(stderr, "[seek] -> %.1fs 完成\n", sec);
+}
+
+// ---- 内挂字幕解码（R4，demux 线程独占）----
+// 字幕解码不走 send_packet/receive_frame：avcodec_decode_subtitle2 是字幕类
+// 解码器现行的唯一入口（官方 examples 同款）。AVSubtitle 的时间是相对包 pts
+// 的毫秒偏移（end_display < 0 表示"跟随到下一条字幕"）
+void VideoPlayer::decodeSubtitle(AVPacket* pkt)
+{
+    const AVStream* st = fmt_->streams[sub_stream_];
+    AVSubtitle sub;
+    int got = 0;
+    const int dret = avcodec_decode_subtitle2(subcodec_, &sub, &got, pkt);
+    fprintf(stderr, "[subtitle] demux: decode ret=%d got=%d size=%d\n",
+            dret, got, pkt->size);
+    if (dret < 0 || !got) {
+        av_packet_unref(pkt);
+        return;
+    }
+    if (pkt->pts != AV_NOPTS_VALUE && sub.num_rects > 0) {
+        const double pts = av_q2d(st->time_base) * pkt->pts;
+        const double start = pts + sub.start_display_time / 1000.0;
+        // mkv 的 srt 包时长在 BlockDuration（pkt->duration），decoder 不知道时长
+        double end = pts + sub.end_display_time / 1000.0;
+        if (sub.end_display_time <= 0 && pkt->duration > 0)
+            end = pts + av_q2d(st->time_base) * pkt->duration;
+        std::string text;
+        for (unsigned i = 0; i < sub.num_rects && text.empty(); ++i) {
+            const AVSubtitleRect* r = sub.rects[i];
+            // subrip 解码器输出 ASS 格式（rect->ass），text 型才是 r->text
+            if (r->type == SUBTITLE_TEXT && r->text)
+                text = r->text;
+            else if (r->ass)
+                text = cleanupAssText(assEventText(r->ass)); // 先按 Dialogue 结构取 Text 字段，再剥样式指令
+        }
+        if (!text.empty() && sub_cb_) {
+            fprintf(stderr, "[subtitle] demux OK: start=%.2f end=%.2f text='%s'\n",
+                    start, end, text.c_str());
+            sub_cb_(start, end, text);
+        }
+    }
+    avsubtitle_free(&sub);
+    av_packet_unref(pkt);
+}
+
+// ---- 轨道列表（R4 换轨 UI）----
+std::vector<VideoPlayer::TrackInfo> VideoPlayer::audioTracks() const
+{
+    std::vector<TrackInfo> out;
+    if (!fmt_) return out; // 未打开时 QML 绑定也会来求值
+    for (unsigned i = 0; i < fmt_->nb_streams; ++i) {
+        if (fmt_->streams[i]->codecpar->codec_type != AVMEDIA_TYPE_AUDIO)
+            continue;
+        const AVDictionaryEntry* lang = av_dict_get(fmt_->streams[i]->metadata, "language", nullptr, 0);
+        out.push_back({(int)i, avcodec_get_name(fmt_->streams[i]->codecpar->codec_id),
+                       lang ? lang->value : ""});
+    }
+    return out;
+}
+
+std::vector<VideoPlayer::TrackInfo> VideoPlayer::subtitleTracks() const
+{
+    std::vector<TrackInfo> out;
+    if (!fmt_) return out;
+    for (unsigned i = 0; i < fmt_->nb_streams; ++i) {
+        if (fmt_->streams[i]->codecpar->codec_type != AVMEDIA_TYPE_SUBTITLE)
+            continue;
+        const AVDictionaryEntry* lang = av_dict_get(fmt_->streams[i]->metadata, "language", nullptr, 0);
+        out.push_back({(int)i, avcodec_get_name(fmt_->streams[i]->codecpar->codec_id),
+                       lang ? lang->value : ""});
+    }
+    return out;
 }
 
 void VideoPlayer::close()
@@ -426,6 +573,8 @@ void VideoPlayer::close()
     if (rgb_buf_) { av_free(rgb_buf_); rgb_buf_ = nullptr; }
     if (vcodec_) { avcodec_free_context(&vcodec_); }
     if (acodec_) { avcodec_free_context(&acodec_); }
+    if (subcodec_) { avcodec_free_context(&subcodec_); }
+    sub_stream_ = -1;
     if (aframe_) { av_frame_free(&aframe_); }
     if (swr_) { swr_free(&swr_); }
     tempo_.destroy();

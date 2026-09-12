@@ -33,6 +33,15 @@ public:
     // 注意：EOF 回调在音频解码线程上触发，实现方不得在回调里同步调用
     // stop()/open()——那会 join 当前线程自己（std::system_error）；应投递到宿主线程
     using EofCallback = std::function<void()>;
+    // 内挂字幕（R4）：demux 线程解码出一条字幕（显示窗口秒 + UTF-8 文本）
+    using SubtitleCallback = std::function<void(double start, double end, const std::string& text)>;
+
+    // 轨道信息（R4 换轨 UI 用）
+    struct TrackInfo {
+        int index = -1;          // 流号
+        std::string codec;       // 编码名
+        std::string lang;        // language metadata（可能为空）
+    };
 
     VideoPlayer() = default;
     ~VideoPlayer() { stop(); }
@@ -40,7 +49,9 @@ public:
     VideoPlayer(const VideoPlayer&) = delete;
     VideoPlayer& operator=(const VideoPlayer&) = delete;
 
-    bool open(const std::string& path, std::string* err = nullptr);
+    // audioPref/subPref：指定流号（-1 = 自动选择）；换轨用"记录位置后重开"实现
+    bool open(const std::string& path, std::string* err = nullptr,
+              int audioPref = -1, int subPref = -1);
     bool start();
     void setPaused(bool paused);
     void stop();
@@ -68,10 +79,18 @@ public:
 
     void set_frame_callback(FrameCallback cb) { frame_cb_ = std::move(cb); }
     void set_eof_callback(EofCallback cb) { eof_cb_ = std::move(cb); }
+    void set_subtitle_callback(SubtitleCallback cb) { sub_cb_ = std::move(cb); }
+
+    // R4：轨道列表与当前选择（QML 换轨菜单数据源）
+    std::vector<TrackInfo> audioTracks() const;
+    std::vector<TrackInfo> subtitleTracks() const;
+    int audioStream() const { return audio_stream_; }
+    int subtitleStream() const { return sub_stream_; }
 
 private:
     void demux_loop();      // 读包线程：av_read_frame → 分发到两个 packet 队列
     void do_seek(double sec); // 在 demux 线程内执行 seek（FormatContext 只允许该线程碰）
+    void decodeSubtitle(AVPacket* pkt); // R4：demux 线程内解码内挂字幕（decode_subtitle2）
     bool apply_tempo(float speed); // 建/销毁 atempo 滤镜链（持 speed_mu_）；1x 时销毁回 swr 直通
     void video_loop();      // 视频解码线程：解码 → sws → 按音频时钟同步上屏
     void audio_loop();      // 音频解码线程：解码 → swr/atempo → AudioOutput
@@ -81,11 +100,13 @@ private:
     AVFormatContext* fmt_ = nullptr;
     AVCodecContext* vcodec_ = nullptr;
     AVCodecContext* acodec_ = nullptr;
+    AVCodecContext* subcodec_ = nullptr; // 字幕解码器（R4，demux 线程独占）
     SwsContext* sws_ = nullptr;
     SwrContext* swr_ = nullptr; // 仅 1x 直通的格式转换（fltp→S16）
     AudioTempo tempo_;          // M4：atempo 变速不变调（speed≠1 时启用）
     int video_stream_ = -1;
     int audio_stream_ = -1;
+    int sub_stream_ = -1;      // 内挂字幕流（R4，可选）
     int width_ = 0, height_ = 0;
     double fps_ = 25.0;
     double duration_sec_ = 0.0;
@@ -120,6 +141,7 @@ private:
 
     FrameCallback frame_cb_;
     EofCallback eof_cb_;
+    SubtitleCallback sub_cb_;
     bool is_open_ = false;
 };
 

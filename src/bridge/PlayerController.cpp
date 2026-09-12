@@ -55,6 +55,19 @@ PlayerController::PlayerController(QObject* parent)
             onEof(); // M5：播放列表连播
         }, Qt::QueuedConnection);
     });
+    player_.set_subtitle_callback([this](double s, double e, const std::string& t) {
+        // R4：内挂字幕回调在 demux 线程 → 排队到主线程改 internalSubs_
+        //（与视频线程的 updateSubtitle 读同一把锁互斥）
+        QMetaObject::invokeMethod(this, [this, s, e, t] {
+            {
+                std::lock_guard<std::mutex> lk(subMu_);
+                internalSubs_.push_back({s, e, QString::fromStdString(t)});
+                if (internalSubs_.size() > 60)
+                    internalSubs_.erase(internalSubs_.begin());
+            }
+            emit positionChanged(); // 触发一次重取（长字幕静置时画面帧也在刷，冗余无害）
+        }, Qt::QueuedConnection);
+    });
     loadState(); // R2：启动恢复设置
 }
 
@@ -88,6 +101,10 @@ bool PlayerController::open(const QString& path)
     player_.start();
     currentPath_ = path;
     pushRecent(path);
+    {
+        std::lock_guard<std::mutex> lk(subMu_);
+        internalSubs_.clear(); // 新文件的内挂字幕缓存从零开始
+    }
     // R3：同名 .srt 自动加载（不存在则静默清空当前字幕）
     const QFileInfo fi(path);
     loadSubtitle(fi.dir().filePath(fi.completeBaseName() + ".srt"));
@@ -97,6 +114,7 @@ bool PlayerController::open(const QString& path)
         player_.seek(rp);
         emit resumedAt(rp);
     }
+    emit tracksChanged();
     emit stateChanged();
     return true;
 }
@@ -250,18 +268,84 @@ void PlayerController::updateSubtitle(double pos)
     QString line;
     {
         std::lock_guard<std::mutex> lk(subMu_);
-        if (subs_.empty() || !subEnabled_) {
+        if (!subEnabled_) {
             if (subtitleText_.isEmpty()) return;
         } else {
+            // 外挂 srt 优先；内挂字幕流兜底
             const int idx = core::SrtParser::findAt(subs_, pos + subDelay_);
-            if (idx >= 0)
+            if (idx >= 0) {
                 line = QString::fromStdString(subs_[idx].text);
+            } else {
+                for (const auto& s : internalSubs_) {
+                    if (pos >= s.start && pos < s.end) {
+                        line = s.text;
+                        break;
+                    }
+                }
+            }
         }
     }
     if (line != subtitleText_) {
         subtitleText_ = line;
         emit subtitleTextChanged(); // 视频线程发，QML 跨线程连接自动排队
     }
+}
+
+// ---- 轨道（R4）----
+
+QVariantList PlayerController::audioTracksQ() const
+{
+    QVariantList out;
+    for (const auto& t : player_.audioTracks())
+        out.append(QVariantMap{{"index", t.index}, {"codec", QString::fromStdString(t.codec)},
+                               {"lang", QString::fromStdString(t.lang)}});
+    return out;
+}
+
+QVariantList PlayerController::subtitleTracksQ() const
+{
+    QVariantList out;
+    for (const auto& t : player_.subtitleTracks())
+        out.append(QVariantMap{{"index", t.index}, {"codec", QString::fromStdString(t.codec)},
+                               {"lang", QString::fromStdString(t.lang)}});
+    return out;
+}
+
+void PlayerController::reopenAt(double pos, int audioPref, int subPref)
+{
+    std::string err;
+    if (!player_.open(currentPath_.toStdString(), &err, audioPref, subPref)) {
+        error_ = QString::fromStdString(err);
+        emit errorOccurred(error_);
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lk(subMu_);
+        internalSubs_.clear(); // 旧文件的内挂字幕行作废
+    }
+    player_.start();
+    if (pos > 0.5 && player_.duration() > 0 && pos < player_.duration() - 1)
+        player_.seek(pos);
+    emit tracksChanged();
+    emit stateChanged();
+    fprintf(stderr, "[track] reopen: audio=%d sub=%d at %.1fs\n",
+            player_.audioStream(), player_.subtitleStream(), pos);
+}
+
+void PlayerController::switchAudioTrack(int streamIndex)
+{
+    if (currentPath_.isEmpty() || streamIndex == player_.audioStream())
+        return;
+    audioPref_ = streamIndex;
+    reopenAt(player_.position(), audioPref_, subPref_);
+}
+
+void PlayerController::switchSubtitleTrack(int streamIndex)
+{
+    if (currentPath_.isEmpty() || streamIndex == player_.subtitleStream())
+        return;
+    subPref_ = streamIndex;
+    reopenAt(player_.position(), audioPref_, subPref_);
 }
 
 void PlayerController::stashPosition()
