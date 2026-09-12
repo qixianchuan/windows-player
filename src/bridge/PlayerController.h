@@ -86,13 +86,19 @@ public:
     Q_PROPERTY(QString subtitleText READ subtitleText NOTIFY subtitleTextChanged)
     Q_PROPERTY(bool subtitleEnabled READ subtitleEnabled WRITE setSubtitleEnabled NOTIFY subtitleChanged)
     Q_PROPERTY(double subtitleDelay READ subtitleDelay WRITE setSubtitleDelay NOTIFY subtitleChanged)
+    Q_PROPERTY(double subtitleScale READ subtitleScale WRITE setSubtitleScale NOTIFY subtitleChanged)
+    Q_PROPERTY(int subtitleOffsetY READ subtitleOffsetY WRITE setSubtitleOffsetY NOTIFY subtitleChanged)
     // 加载 srt；文件不存在/无有效条目返回 false（并清空当前字幕）
     Q_INVOKABLE bool loadSubtitle(const QString& path);
     Q_INVOKABLE void setSubtitleEnabled(bool on);
     Q_INVOKABLE void setSubtitleDelay(double sec); // 秒，可负
+    Q_INVOKABLE void setSubtitleScale(double s);   // R17：字号缩放 0.5~3.0
+    Q_INVOKABLE void setSubtitleOffsetY(int px);   // R17：垂直位置偏移（±，px）
     QString subtitleText() const { return subtitleText_; }
     bool subtitleEnabled() const { return subEnabled_; }
     double subtitleDelay() const { return subDelay_; }
+    double subtitleScale() const { return subScale_; }
+    int subtitleOffsetY() const { return subOffsetY_; }
 
     // ---- 轨道（R4）：换轨用"记录位置后换流重开"实现 ----
     Q_PROPERTY(QVariantList audioTracks READ audioTracksQ NOTIFY tracksChanged)
@@ -189,6 +195,8 @@ private:
     QString subtitleText_;
     bool subEnabled_ = true;
     double subDelay_ = 0.0;
+    double subScale_ = 1.0;
+    int subOffsetY_ = 0;
     std::vector<InternalSub> internalSubs_; // R4 内挂字幕（同一把锁保护）
     int audioPref_ = -1;  // R4 用户选定的流偏好（重开时保持）
     int subPref_ = -1;

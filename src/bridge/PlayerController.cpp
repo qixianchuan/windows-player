@@ -100,6 +100,11 @@ void PlayerController::loadState()
     winW_ = s.value("width").toInt();
     winH_ = s.value("height").toInt();
     recent_ = s.value("recent").toStringList();
+    // R17：字幕样式记忆
+    if (s.contains("subScale"))
+        subScale_ = std::clamp(s.value("subScale").toDouble(), 0.5, 3.0);
+    if (s.contains("subOffsetY"))
+        subOffsetY_ = std::clamp(s.value("subOffsetY").toInt(), -200, 400);
 }
 
 bool PlayerController::open(const QString& path)
@@ -313,6 +318,19 @@ void PlayerController::setSubtitleDelay(double sec)
     emit subtitleChanged();
 }
 
+// R17：字号/位置样式，随 settings 持久化（saveAllState 时落盘）
+void PlayerController::setSubtitleScale(double s)
+{
+    subScale_ = std::clamp(s, 0.5, 3.0);
+    emit subtitleChanged();
+}
+
+void PlayerController::setSubtitleOffsetY(int px)
+{
+    subOffsetY_ = std::clamp(px, -200, 400);
+    emit subtitleChanged();
+}
+
 void PlayerController::updateSubtitle(double pos)
 {
     QString line;
@@ -433,6 +451,8 @@ void PlayerController::saveAllState()
         s.insert("height", winH_);
     }
     s.insert("recent", recent_);
+    s.insert("subScale", subScale_);
+    s.insert("subOffsetY", subOffsetY_);
     writeJson("settings.json", QJsonObject::fromVariantMap(s));
     fprintf(stderr, "[r2] saveAllState: recent=%d volume=%.2f speed=%.2f\n",
             recent_.size(), volume_, speed_);

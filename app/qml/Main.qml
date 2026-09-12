@@ -242,7 +242,7 @@ ApplicationWindow {
             id: subtitleBox
             anchors.horizontalCenter: parent.horizontalCenter
             anchors.bottom: parent.bottom
-            anchors.bottomMargin: 80
+            anchors.bottomMargin: 80 + controller.subtitleOffsetY
             visible: controller.subtitleEnabled && controller.subtitleText !== ""
             color: "#7a000000"
             radius: 4
@@ -255,7 +255,7 @@ ApplicationWindow {
                 color: "white"
                 style: Text.Outline
                 styleColor: "#000000"
-                font.pixelSize: Math.max(16, root.height * 0.032)
+                font.pixelSize: Math.max(12, root.height * 0.032 * controller.subtitleScale)
                 horizontalAlignment: Text.AlignHCenter
             }
         }
@@ -487,6 +487,31 @@ ApplicationWindow {
                                 font.pixelSize: 11
                                 visible: controller.subtitleEnabled
                                 onClicked: controller.setSubtitleDelay(controller.subtitleDelay + 0.5)
+                            }
+                            // R17：字号与位置（A- / A+ / 上移 / 下移）
+                            Button {
+                                text: qsTr("A-")
+                                font.pixelSize: 11
+                                visible: controller.subtitleEnabled
+                                onClicked: controller.setSubtitleScale(controller.subtitleScale - 0.1)
+                            }
+                            Button {
+                                text: qsTr("A+")
+                                font.pixelSize: 11
+                                visible: controller.subtitleEnabled
+                                onClicked: controller.setSubtitleScale(controller.subtitleScale + 0.1)
+                            }
+                            Button {
+                                text: qsTr("↑")
+                                font.pixelSize: 11
+                                visible: controller.subtitleEnabled
+                                onClicked: controller.setSubtitleOffsetY(controller.subtitleOffsetY + 20)
+                            }
+                            Button {
+                                text: qsTr("↓")
+                                font.pixelSize: 11
+                                visible: controller.subtitleEnabled
+                                onClicked: controller.setSubtitleOffsetY(controller.subtitleOffsetY - 20)
                             }
                         }
                     }
