@@ -105,6 +105,12 @@ void PlayerController::loadState()
         subScale_ = std::clamp(s.value("subScale").toDouble(), 0.5, 3.0);
     if (s.contains("subOffsetY"))
         subOffsetY_ = std::clamp(s.value("subOffsetY").toInt(), -200, 400);
+    // R18：设置页项
+    if (s.contains("hwDecode"))
+        hwDecode_ = s.value("hwDecode").toBool();
+    if (s.contains("loopPlaylist"))
+        loopPlaylist_ = s.value("loopPlaylist").toBool();
+    player_.set_hw_decode(hwDecode_);
 }
 
 bool PlayerController::open(const QString& path)
@@ -453,9 +459,28 @@ void PlayerController::saveAllState()
     s.insert("recent", recent_);
     s.insert("subScale", subScale_);
     s.insert("subOffsetY", subOffsetY_);
+    s.insert("hwDecode", hwDecode_);
+    s.insert("loopPlaylist", loopPlaylist_);
     writeJson("settings.json", QJsonObject::fromVariantMap(s));
     fprintf(stderr, "[r2] saveAllState: recent=%d volume=%.2f speed=%.2f\n",
             recent_.size(), volume_, speed_);
+}
+
+// ---- R18：设置页 ----
+
+void PlayerController::setHwDecode(bool on)
+{
+    hwDecode_ = on;
+    player_.set_hw_decode(on); // open 前设置生效；换片/重开时应用
+    emit settingsChanged();
+    saveAllState();
+}
+
+void PlayerController::setLoopPlaylist(bool on)
+{
+    loopPlaylist_ = on;
+    emit settingsChanged();
+    saveAllState();
 }
 
 void PlayerController::onEof()

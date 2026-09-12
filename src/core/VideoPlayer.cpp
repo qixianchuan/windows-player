@@ -95,8 +95,8 @@ bool VideoPlayer::open(const std::string& path, std::string* err,
         return fail("avcodec_parameters_to_context: " + err_str(ret));
     vcodec_->thread_count = 0; // 0 = 自动多线程软解
 
-    // ---- R7：尝试 D3D11VA 硬解（失败自动回退软解）----
-    {
+    // ---- R7/R18：尝试 D3D11VA 硬解（设置页可关；失败自动回退软解）----
+    if (hw_decode_) {
         const AVCodecHWConfig* cfg = nullptr;
         for (int i = 0; (cfg = avcodec_get_hw_config(vcodec, i)); ++i) {
             if ((cfg->methods & AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX) &&

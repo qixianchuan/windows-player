@@ -75,6 +75,9 @@ public:
     // M4：软件音量
     void set_audio_volume(float v) { audio_.setVolume(v); }
     float audio_volume() const { return audio_.volume(); }
+    // R18：硬解开关（open 前设置生效）
+    void set_hw_decode(bool on) { hw_decode_ = on; }
+    bool hw_decode() const { return hw_decode_; }
     // R6：暂停态逐帧（前进一步；后退用 seek 回上一帧实现）
     bool stepForward();
     // R6：截图帧回调注册（暂停态也能出帧）——复用 FrameCallback，无需新接口
@@ -117,6 +120,7 @@ private:
     // R7 硬解（D3D11VA）：解码在 GPU，帧下载回 NV12 → sws 解交错为 YUV420P
     AVBufferRef* hw_device_ctx_ = nullptr;
     AVPixelFormat hw_pix_fmt_ = AV_PIX_FMT_NONE;
+    bool hw_decode_ = true; // R18：默认自动尝试硬解
     AVFrame* hw_sw_frame_ = nullptr;   // 下载目标（NV12 系统内存）
     SwsContext* hw_sws_ = nullptr;     // NV12 → YUV420P（UV 解交错，开销很小）
     AVFrame* hw_yuv_frame_ = nullptr;  // 解交错输出（复用给 YUV 回调）

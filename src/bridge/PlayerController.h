@@ -94,6 +94,13 @@ public:
     Q_INVOKABLE void setSubtitleDelay(double sec); // 秒，可负
     Q_INVOKABLE void setSubtitleScale(double s);   // R17：字号缩放 0.5~3.0
     Q_INVOKABLE void setSubtitleOffsetY(int px);   // R17：垂直位置偏移（±，px）
+    // R18：设置页
+    Q_PROPERTY(bool hwDecode READ hwDecode WRITE setHwDecode NOTIFY settingsChanged)
+    Q_PROPERTY(bool loopPlaylist READ loopPlaylist WRITE setLoopPlaylist NOTIFY settingsChanged)
+    bool hwDecode() const { return hwDecode_; }
+    void setHwDecode(bool on);
+    bool loopPlaylist() const { return loopPlaylist_; }
+    void setLoopPlaylist(bool on);
     QString subtitleText() const { return subtitleText_; }
     bool subtitleEnabled() const { return subEnabled_; }
     double subtitleDelay() const { return subDelay_; }
@@ -155,6 +162,7 @@ signals:
     void subtitleTextChanged();
     void subtitleChanged();
     void tracksChanged();
+    void settingsChanged();
     void renderModeChanged();
 
 private slots:
@@ -197,6 +205,8 @@ private:
     double subDelay_ = 0.0;
     double subScale_ = 1.0;
     int subOffsetY_ = 0;
+    bool hwDecode_ = true;
+    bool loopPlaylist_ = false;
     std::vector<InternalSub> internalSubs_; // R4 内挂字幕（同一把锁保护）
     int audioPref_ = -1;  // R4 用户选定的流偏好（重开时保持）
     int subPref_ = -1;

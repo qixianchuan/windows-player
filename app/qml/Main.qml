@@ -362,6 +362,10 @@ ApplicationWindow {
                         onClicked: playlistDrawer.visible = !playlistDrawer.visible
                     }
                     Button {
+                        text: qsTr("设置")
+                        onClicked: settingsDialog.open()
+                    }
+                    Button {
                         text: qsTr("媒体库")
                         onClicked: {
                             libraryDrawer.open()
@@ -553,6 +557,7 @@ ApplicationWindow {
     Shortcut { sequence: "[";            onActivated: root.stepSpeed(-0.25) }
     Shortcut { sequence: "]";            onActivated: root.stepSpeed(0.25) }
     Shortcut { sequence: "Ctrl+O";       onActivated: fileDialog.open() }
+    Shortcut { sequence: "Ctrl+,";       onActivated: settingsDialog.open() } // R18
     Shortcut { sequence: "Ctrl+U";       onActivated: urlDialog.open() } // R10B：网络流
     Shortcut { sequence: "PgUp";         onActivated: controller.playAt(controller.currentIndex - 1) }
     Shortcut { sequence: "PgDown";       onActivated: controller.playAt(controller.currentIndex + 1) }
@@ -619,6 +624,74 @@ ApplicationWindow {
             }
             onObjectAdded: (index, object) => subTrackMenu.insertItem(index + 1, object)
             onObjectRemoved: (index, object) => subTrackMenu.removeItem(object)
+        }
+    }
+
+    // R18：设置页（改动即生效并落盘）
+    Dialog {
+        id: settingsDialog
+        title: qsTr("设置")
+        standardButtons: Dialog.Close
+        anchors.centerIn: parent
+        width: 420
+        padding: 16
+
+        ColumnLayout {
+            width: parent.width
+            spacing: 10
+
+            Label { text: qsTr("播放"); color: "#7ec3f0"; font.bold: true }
+            Switch {
+                text: qsTr("硬件加速解码（D3D11VA，换片后生效）")
+                checked: controller.hwDecode
+                onToggled: controller.setHwDecode(checked)
+            }
+            Switch {
+                text: qsTr("播放列表循环")
+                checked: controller.loopPlaylist
+                onToggled: controller.setLoopPlaylist(checked)
+            }
+
+            Label { text: qsTr("字幕"); color: "#7ec3f0"; font.bold: true }
+            RowLayout {
+                width: parent.width
+                Label { text: qsTr("字号"); Layout.preferredWidth: 60 }
+                Slider {
+                    id: subScaleSlider
+                    Layout.fillWidth: true
+                    from: 0.5; to: 3.0; stepSize: 0.1
+                    value: controller.subtitleScale
+                    onMoved: controller.setSubtitleScale(value)
+                }
+                Label { text: subScaleSlider.value.toFixed(1) + "x"; color: "#888" }
+            }
+            RowLayout {
+                width: parent.width
+                Label { text: qsTr("延迟"); Layout.preferredWidth: 60 }
+                Slider {
+                    Layout.fillWidth: true
+                    from: -5; to: 5; stepSize: 0.5
+                    value: controller.subtitleDelay
+                    onMoved: controller.setSubtitleDelay(value)
+                }
+                Label { text: controller.subtitleDelay.toFixed(1) + "s"; color: "#888" }
+            }
+            RowLayout {
+                width: parent.width
+                Label { text: qsTr("位置"); Layout.preferredWidth: 60 }
+                Slider {
+                    Layout.fillWidth: true
+                    from: -200; to: 200; stepSize: 20
+                    value: controller.subtitleOffsetY
+                    onMoved: controller.setSubtitleOffsetY(value)
+                }
+            }
+
+            Label {
+                text: qsTr("续播位置、音量、倍速会自动记忆")
+                color: "#666"
+                font.pixelSize: 11
+            }
         }
     }
 
