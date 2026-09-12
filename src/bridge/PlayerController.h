@@ -10,8 +10,10 @@
 #include <QStringList>
 #include <QVariantMap>
 #include <QObject>
+#include <mutex>
 
 #include "core/VideoPlayer.h"
+#include "core/SrtParser.h"
 #include "VideoImageProvider.h"
 
 class PlayerController : public QObject {
@@ -66,6 +68,18 @@ public:
     // R2：窗口尺寸由 QML 变化时同步进来（落盘推迟到 saveAllState）
     Q_INVOKABLE void setWindowSize(int w, int h);
 
+    // ---- 字幕（R3）----
+    Q_PROPERTY(QString subtitleText READ subtitleText NOTIFY subtitleTextChanged)
+    Q_PROPERTY(bool subtitleEnabled READ subtitleEnabled WRITE setSubtitleEnabled NOTIFY subtitleChanged)
+    Q_PROPERTY(double subtitleDelay READ subtitleDelay WRITE setSubtitleDelay NOTIFY subtitleChanged)
+    // 加载 srt；文件不存在/无有效条目返回 false（并清空当前字幕）
+    Q_INVOKABLE bool loadSubtitle(const QString& path);
+    Q_INVOKABLE void setSubtitleEnabled(bool on);
+    Q_INVOKABLE void setSubtitleDelay(double sec); // 秒，可负
+    QString subtitleText() const { return subtitleText_; }
+    bool subtitleEnabled() const { return subEnabled_; }
+    double subtitleDelay() const { return subDelay_; }
+
     // R2：落盘全部状态（续播位置 + 设置）。main.cpp 在 app.exec() 返回后调用
     void saveAllState();
 
@@ -100,6 +114,8 @@ signals:
     void playlistChanged();
     void recentChanged();
     void resumedAt(double sec); // R2：从续播位置接着播（QML 显示提示）
+    void subtitleTextChanged();
+    void subtitleChanged();
 
 private slots:
     void onEof();               // EOF → 自动连播下一集
@@ -112,6 +128,8 @@ private:
     // 续播位置读写（resume.json，仅 C++ 内部使用）
     double resumePosition(const QString& path) const;
     void rememberPosition(const QString& path, double pos, double duration);
+    // 视频线程每帧调用：按 pos+delay 换当前字幕行（subs_ 与主线程互斥）
+    void updateSubtitle(double pos);
 
     core::VideoPlayer player_;
     VideoImageProvider image_provider_;
@@ -125,4 +143,11 @@ private:
     float speed_ = 1.0f;
     int winW_ = 0, winH_ = 0;
     QStringList recent_;
+
+    // R3 字幕（subs_ 视频线程读/主线程写，subMu_ 保护）
+    std::vector<core::SubtitleEntry> subs_;
+    mutable std::mutex subMu_;
+    QString subtitleText_;
+    bool subEnabled_ = true;
+    double subDelay_ = 0.0;
 };

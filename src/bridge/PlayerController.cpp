@@ -7,6 +7,7 @@
 #include <QMetaObject>
 #include <QStandardPaths>
 #include <QFile>
+#include <QStringDecoder>
 #include <QTimer>
 #include <algorithm>
 
@@ -44,6 +45,7 @@ PlayerController::PlayerController(QObject* parent)
         image_provider_.updateFrame(rgb, w, h);
         emit frameReady();
         emit positionChanged();
+        updateSubtitle(player_.position()); // R3：视频线程上换字幕行
     });
     player_.set_eof_callback([this] {
         // 本回调跑在音频解码线程上，必须排队切回主线程再换片（变异验证 M3：
@@ -86,6 +88,9 @@ bool PlayerController::open(const QString& path)
     player_.start();
     currentPath_ = path;
     pushRecent(path);
+    // R3：同名 .srt 自动加载（不存在则静默清空当前字幕）
+    const QFileInfo fi(path);
+    loadSubtitle(fi.dir().filePath(fi.completeBaseName() + ".srt"));
     // R2：续播——上次位置在有效区间内就接着播
     const double rp = resumePosition(path);
     if (rp > 5.0 && player_.duration() > 0 && rp < player_.duration() - 5.0) {
@@ -187,6 +192,76 @@ void PlayerController::setWindowSize(int w, int h)
 {
     winW_ = w;
     winH_ = h;
+}
+
+// ---- 字幕（R3）----
+
+bool PlayerController::loadSubtitle(const QString& path)
+{
+    {
+        std::lock_guard<std::mutex> lk(subMu_);
+        subs_.clear();
+    }
+    subtitleText_.clear();
+    emit subtitleTextChanged();
+
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly))
+        return false;
+    QByteArray raw = f.readAll();
+    if (raw.startsWith("\xEF\xBB\xBF"))
+        raw.remove(0, 3);
+    QString txt = QString::fromUtf8(raw);
+    if (txt.contains(QChar::ReplacementCharacter)) {
+        // 不是合法 UTF-8：按系统码页（简中 Windows = GBK）重试
+        QStringDecoder dec("GBK");
+        txt = dec.decode(raw);
+    }
+
+    auto parsed = core::SrtParser::parse(txt.toStdString());
+    {
+        std::lock_guard<std::mutex> lk(subMu_);
+        subs_ = std::move(parsed);
+    }
+    fprintf(stderr, "[subtitle] %s -> %d 条\n",
+            QFileInfo(path).fileName().toUtf8().constData(), (int)subs_.size());
+    emit subtitleChanged();
+    return !subs_.empty();
+}
+
+void PlayerController::setSubtitleEnabled(bool on)
+{
+    if (subEnabled_ == on)
+        return;
+    subEnabled_ = on;
+    subtitleText_.clear();
+    emit subtitleChanged();
+    emit subtitleTextChanged();
+}
+
+void PlayerController::setSubtitleDelay(double sec)
+{
+    subDelay_ = sec;
+    emit subtitleChanged();
+}
+
+void PlayerController::updateSubtitle(double pos)
+{
+    QString line;
+    {
+        std::lock_guard<std::mutex> lk(subMu_);
+        if (subs_.empty() || !subEnabled_) {
+            if (subtitleText_.isEmpty()) return;
+        } else {
+            const int idx = core::SrtParser::findAt(subs_, pos + subDelay_);
+            if (idx >= 0)
+                line = QString::fromStdString(subs_[idx].text);
+        }
+    }
+    if (line != subtitleText_) {
+        subtitleText_ = line;
+        emit subtitleTextChanged(); // 视频线程发，QML 跨线程连接自动排队
+    }
 }
 
 void PlayerController::stashPosition()

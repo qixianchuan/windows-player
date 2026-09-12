@@ -74,8 +74,9 @@ ApplicationWindow {
     }
     Label {
         id: resumeTip
-        function show(sec) {
-            text = qsTr("已从上次位置继续：%1").arg(fmtTime(sec))
+        property string tip: ""
+        function show(text) {
+            tip = text
             visible = true
             resumeTipTimer.restart()
         }
@@ -89,13 +90,16 @@ ApplicationWindow {
         anchors.margins: 12
         visible: false
         color: "#cde8ff"
+        text: tip
         background: Rectangle { color: "#b0202d4a"; radius: 4 }
         padding: 6
         font.pixelSize: 12
     }
     Connections {
         target: controller
-        function onResumedAt(sec) { resumeTip.show(sec) }
+        function onResumedAt(sec) {
+            resumeTip.show(qsTr("已从上次位置继续：") + resumeTip.fmtTime(sec))
+        }
     }
 
     // R2：拖拽文件/文件夹进窗口（续播/最近/位置记录都在 C++ open 内）
@@ -106,6 +110,12 @@ ApplicationWindow {
             const paths = drop.urls.map(u => u.toString().replace(/^file:\/\/\//, ""))
             const exts = [".mp4", ".mkv", ".avi", ".mov", ".webm", ".flv", ".ts"]
             if (paths.length === 1) {
+                // R3：拖入 .srt 手动加载字幕
+                if (paths[0].toLowerCase().endsWith(".srt")) {
+                    if (controller.loadSubtitle(paths[0]))
+                        resumeTip.show(qsTr("字幕已加载"))
+                    return
+                }
                 const files = controller.lsDir(paths[0], exts)
                 if (files.length > 0) { // 拖入的是文件夹
                     controller.clearPlaylist()
@@ -213,6 +223,29 @@ ApplicationWindow {
             horizontalAlignment: Text.AlignHCenter
             color: "#888"
             font.pixelSize: 16
+        }
+
+        // 字幕层（R3）：半透明底 + 描边，位于视频区下部、控制栏上方
+        Rectangle {
+            id: subtitleBox
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.bottom: parent.bottom
+            anchors.bottomMargin: 80
+            visible: controller.subtitleEnabled && controller.subtitleText !== ""
+            color: "#7a000000"
+            radius: 4
+            width: subtitleLabel.implicitWidth + 20
+            height: subtitleLabel.implicitHeight + 8
+            Text {
+                id: subtitleLabel
+                anchors.centerIn: parent
+                text: controller.subtitleText
+                color: "white"
+                style: Text.Outline
+                styleColor: "#000000"
+                font.pixelSize: Math.max(16, root.height * 0.032)
+                horizontalAlignment: Text.AlignHCenter
+            }
         }
 
         // 视频区输入层：鼠标移动唤醒控制栏、双击全屏、滚轮音量
@@ -389,6 +422,37 @@ ApplicationWindow {
                                         controller.setSpeed(lastSpeed)
                                     }
                                 }
+                            }
+                        }
+
+                        // 字幕（R3）：开关 + 延迟微调（有字幕时才出现）
+                        Row {
+                            anchors.verticalCenter: parent.verticalCenter
+                            spacing: 2
+                            visible: controller.subtitleText !== "" || controller.subtitleDelay !== 0
+                            Button {
+                                text: controller.subtitleEnabled ? qsTr("字幕✓") : qsTr("字幕✗")
+                                font.pixelSize: 11
+                                onClicked: controller.setSubtitleEnabled(!controller.subtitleEnabled)
+                            }
+                            Button {
+                                text: qsTr("早0.5s")
+                                font.pixelSize: 11
+                                visible: controller.subtitleEnabled
+                                onClicked: controller.setSubtitleDelay(controller.subtitleDelay - 0.5)
+                            }
+                            Label {
+                                anchors.verticalCenter: parent.verticalCenter
+                                color: "#888"
+                                font.pixelSize: 11
+                                visible: controller.subtitleEnabled && controller.subtitleDelay !== 0
+                                text: (controller.subtitleDelay > 0 ? "+" : "") + controller.subtitleDelay.toFixed(1) + "s"
+                            }
+                            Button {
+                                text: qsTr("晚0.5s")
+                                font.pixelSize: 11
+                                visible: controller.subtitleEnabled
+                                onClicked: controller.setSubtitleDelay(controller.subtitleDelay + 0.5)
                             }
                         }
                     }

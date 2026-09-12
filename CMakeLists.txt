@@ -65,6 +65,7 @@ if(Qt6_FOUND)
         src/bridge/PlayerController.cpp   # Q_OBJECT，AUTOMOC 自动处理
         src/core/AudioOutput.cpp
         src/core/AudioTempo.cpp
+        src/core/SrtParser.cpp
         src/core/VideoPlayer.cpp
     )
     target_include_directories(player-app PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
@@ -101,3 +102,11 @@ if(TARGET SDL2::SDL2)
     target_compile_options(wp-core-tests PRIVATE /utf-8)
     target_link_libraries(wp-core-tests PRIVATE SDL2::SDL2)
 endif()
+
+# ---------- wp-srt-tests：SRT 解析单测（R3）——零依赖，无需 SDL2/FFmpeg/Qt ----------
+add_executable(wp-srt-tests EXCLUDE_FROM_ALL
+    tests/test_srt.cpp
+    src/core/SrtParser.cpp
+)
+target_include_directories(wp-srt-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_options(wp-srt-tests PRIVATE /utf-8)
