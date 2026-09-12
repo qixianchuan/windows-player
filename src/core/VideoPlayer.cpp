@@ -332,14 +332,24 @@ void VideoPlayer::audio_loop()
         }
     }
     // 冲刷解码器尾部缓存
+    fprintf(stderr, "[audio] audio_loop 退出循环 eof=%d running=%d\n", (int)eof, (int)running_.load());
     if (running_ && eof) {
         avcodec_send_packet(acodec_, nullptr);
         while (avcodec_receive_frame(acodec_, aframe_) == 0)
             handle_audio_frame(aframe_);
+        // R12：atempo 图内还有尾帧样本（约数百 ms），drain 干净再结束
+        if (tempo_.valid()) {
+            std::lock_guard<std::mutex> lk(speed_mu_);
+            const uint64_t before = audio_.bytes_written();
+            drain_tempo_locked();
+            fprintf(stderr, "[speed] EOF drain: %llu bytes 尾部样本\n",
+                    (unsigned long long)(audio_.bytes_written() - before));
+        }
     }
     // EOF 且有音频轨：等环形缓冲播空后通知（EOF 连播，M5）。
     // eof_fired_ 防重；stop()（用户主动换片/关闭）不算 EOF，不触发
     if (running_ && eof && audio_stream_ >= 0 && !eof_fired_.exchange(true)) {
+        fprintf(stderr, "[audio] EOF 等缓冲播空，buffered=%.2fs\n", audio_.buffered());
         while (running_ && audio_.buffered() > 0)
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
         if (running_ && eof_cb_)
@@ -393,6 +403,25 @@ void VideoPlayer::handle_audio_frame(AVFrame* aframe)
     // audio_loop 停在这里等 SDL 消费，读包线程也被有界队列自然限速
     audio_.write(conv_buf_, got * audio_channels_ * 2, pts);
     position_sec_.store(audio_.clock() > 0 ? audio_.clock() : position_sec_.load());
+}
+
+// R12：需持 speed_mu_。push(nullptr) 后图进入 EOF 态，调用方随后必须 destroy
+void VideoPlayer::drain_tempo_locked()
+{
+    if (!tempo_.valid())
+        return;
+    if (!tempo_.push(nullptr))
+        return;
+    AVFrame* of = av_frame_alloc();
+    double chunk_pts = -1.0; // 首块内容 pts 接在已写样本之后，靠 AudioOutput 续块累计
+    while (tempo_.pull(of)) {
+        const int bytes = of->nb_samples * audio_channels_ * 2;
+        if (bytes > 0)
+            audio_.write(of->data[0], bytes, chunk_pts);
+        chunk_pts = -1.0;
+        av_frame_unref(of);
+    }
+    av_frame_free(&of);
 }
 
 // ---- 视频解码线程：解码 → sws → 按音频时钟决定播/追/丢 ----

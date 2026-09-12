@@ -101,6 +101,9 @@ private:
     void do_seek(double sec); // 在 demux 线程内执行 seek（FormatContext 只允许该线程碰）
     void decodeSubtitle(AVPacket* pkt); // R4：demux 线程内解码内挂字幕（decode_subtitle2）
     bool apply_tempo(float speed); // 建/销毁 atempo 滤镜链（持 speed_mu_）；1x 时销毁回 swr 直通
+    // R12：冲刷 atempo 内部缓冲到 AudioOutput（EOF/切速前调用，需持 speed_mu_；
+    // push(nullptr) 后滤镜图进入 EOF 态不可复用，调用方随后必须 destroy）
+    void drain_tempo_locked();
     void video_loop();      // 视频解码线程：解码 → sws → 按音频时钟同步上屏
     void audio_loop();      // 音频解码线程：解码 → swr/atempo → AudioOutput
     void handle_audio_frame(AVFrame* aframe); // swr + write（audio_loop 内调用）
