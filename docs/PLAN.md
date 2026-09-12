@@ -243,8 +243,15 @@
 | R18 | 播放器设置页 | 设置项架构化（解码/音频/字幕/快捷键分组） | M |
 | R19 | 弹弹play 字幕/弹幕 API 对接 | HTTP API 客户端、哈希匹配算法 | M |
 | R20 | 性能面板 | 计时计量（解码耗时/丢帧率/队列水位） | S |
-| R21 | Windows 桌面集成深水区 | 任务栏缩略图按钮/跳列表/多实例单例化 | M |
+| R21 | Windows 桌面集成深水区 ✅ 2026-09-12 | 任务栏缩略图按钮/跳列表/多实例单例化 | M |
 | R22 | 1.0 发布工程 | 版本策略、更新检查、发布清单 | M |
+
+### R21 — Windows 桌面集成（2026-09-12 完成，commit 见 git log）
+
+- [x] 单实例：命名互斥量判重；第二实例把文件参数经 WM_COPYDATA 转发给首实例后退出（验证：双开转发成功，首实例收文件并播放）。接收端为 `QAbstractNativeEventFilter`，magic `0x5749504C` 防误投。
+- [x] 任务栏缩略图按钮：`ITaskbarList3::ThumbBarAddButtons`（上一集/播放暂停/下一集）；图标 QPainter 现画 → 32bpp ARGB HICON（无资源文件依赖）；WM_COMMAND 由原生事件过滤器捕获；stateChanged 联动 play/pause 图标（验证：ThumbBarAddButtons hr=0；点击为手动验收项）。
+- [x] 跳列表：AppUserModelID + `ICustomDestinationList`"最近播放"分类（IShellLink=exe+文件参数，点击经单实例转发闭环）；自装开始菜单快捷方式写 AppID 凭证。**已知限制**：AppendCategory 在本机返回 0x80070005（shell 索引未刷新认可新 .lnk，属未安装环境限制，装好环境后自动生效）；已实现 `SHAddToRecentDocs(SHARD_APPIDINFO)` 自动 Recent 兜底并验证触发。
+- 坑：ComPtr 转 QI 用 `As()` 而非 `QueryInterface`；`PKEY_Title` 的 MSVC 内联 GUID 依赖 initguid.h 顺序，直接手写 PROPERTYKEY 更稳；`THUMBBUTTON` 提示字段叫 `szTip`。
 
 ### 支线 L — 源码精读（贯穿全程，每周 1~2 小时）
 

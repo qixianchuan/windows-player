@@ -9,10 +9,398 @@
 #include "bridge/PlayerController.h"
 #include "bridge/VideoRhiItem.h"
 
+#ifdef Q_OS_WIN
+#include <windows.h>
+#include <shobjidl.h>
+#include <shlobj.h>
+#include <propvarutil.h>
+#include <propsys.h>
+#include <wrl/client.h>
+#include <memory>
+
+// PKEY_Title 的 MSVC 内联定义依赖 initguid.h 顺序技巧，直接手动定义更稳
+// （FMTID = 文档摘要信息标准 GUID {F29F85E0-...}, pid 2 = Title）
+namespace {
+constexpr PROPERTYKEY kPKEY_Title = {
+    {0xf29f85e0, 0x4ff9, 0x1068, {0xab, 0x91, 0x08, 0x00, 0x2b, 0x27, 0xb3, 0xd9}}, 2};
+} // namespace
+#include <memory>
+
+#include <QDir>
+#include <QPainter>
+#include <QPolygon>
+
+// R21-1：首实例监听 WM_COPYDATA，接收第二实例转发的文件路径并播放
+class FileForwardFilter : public QAbstractNativeEventFilter {
+public:
+    FileForwardFilter(PlayerController* c, QQuickWindow* w) : controller_(c), win_(w) {}
+
+    bool nativeEventFilter(const QByteArray& type, void* msg, qintptr* result) override
+    {
+        if (type != "windows_generic_MSG") return false;
+        MSG* m = static_cast<MSG*>(msg);
+        if (m->message != WM_COPYDATA || m->hwnd != (HWND)win_->winId())
+            return false;
+        auto* cd = reinterpret_cast<COPYDATASTRUCT*>(m->lParam);
+        if (!cd || cd->dwData != kMagic)
+            return false;
+        const QString path = QString::fromWCharArray(
+            reinterpret_cast<const wchar_t*>(cd->lpData),
+            static_cast<int>(cd->cbData / sizeof(wchar_t)));
+        fprintf(stderr, "[single] 收到转发文件: %s\n", path.toUtf8().constData());
+        controller_->open(path);
+        win_->show();
+        win_->raise();
+        win_->requestActivate();
+        if (result) *result = TRUE;
+        return true;
+    }
+
+    static constexpr DWORD kMagic = 0x5749504C; // 'WIPL'
+private:
+    PlayerController* controller_;
+    QQuickWindow* win_;
+};
+
+// R21-2：任务栏缩略图按钮（ITaskbarList3 ThumbBar）——上一集/播放暂停/下一集。
+// 图标不依赖资源文件，QPainter 现画后转 32bpp ARGB HICON；
+// WM_COMMAND 由 QAbstractNativeEventFilter 捕获（Qt 不暴露给 QML 层）
+class ThumbBar : public QAbstractNativeEventFilter {
+public:
+    static constexpr UINT WM_WP_THUMB = WM_APP + 0x51; // 按钮点击自定义命令段
+    enum { BTN_PREV = 0, BTN_PLAY = 1, BTN_NEXT = 2 };
+
+    ThumbBar(PlayerController* c, QQuickWindow* w) : controller_(c), win_(w) {}
+
+    bool init(HWND hwnd)
+    {
+        hwnd_ = hwnd;
+        HRESULT hr = CoCreateInstance(CLSID_TaskbarList, nullptr, CLSCTX_INPROC_SERVER,
+                                      IID_ITaskbarList3, reinterpret_cast<void**>(taskbar_.ReleaseAndGetAddressOf()));
+        if (FAILED(hr)) {
+            fprintf(stderr, "[thumb] CoCreateInstance(TaskbarList) 失败 hr=0x%08lx\n", (unsigned long)hr);
+            return false;
+        }
+        taskbar_->HrInit(); // taskbar 对象初始化（窗口重建后需重调，单实例场景一次即可）
+
+        buttons_[BTN_PREV].hIcon = makeIcon(IconKind::Prev);
+        buttons_[BTN_PLAY].hIcon = makeIcon(IconKind::Play);
+        buttons_[BTN_NEXT].hIcon = makeIcon(IconKind::Next);
+        for (int i = 0; i < 3; ++i) {
+            buttons_[i].dwMask = THB_BITMAP | THB_TOOLTIP;
+            buttons_[i].iId = i + 1; // 1-based 按钮命令 id
+            wcscpy_s(buttons_[i].szTip,
+                     i == BTN_PREV ? L"上一集" : i == BTN_PLAY ? L"播放/暂停" : L"下一集");
+        }
+        buttons_[BTN_PREV].dwFlags = THBF_ENABLED;
+        buttons_[BTN_PLAY].dwFlags = THBF_ENABLED;
+        buttons_[BTN_NEXT].dwFlags = THBF_ENABLED;
+
+        hr = taskbar_->ThumbBarAddButtons(hwnd_, 3, buttons_);
+        fprintf(stderr, "[thumb] ThumbBarAddButtons hr=0x%08lx\n", (unsigned long)hr);
+        return SUCCEEDED(hr);
+    }
+
+    bool nativeEventFilter(const QByteArray& type, void* msg, qintptr*) override
+    {
+        if (type != "windows_generic_MSG") return false;
+        MSG* m = static_cast<MSG*>(msg);
+        if (m->message != WM_COMMAND || m->hwnd != hwnd_)
+            return false;
+        const UINT id = LOWORD(m->wParam);
+        if (id == BTN_PREV + 1) {
+            fprintf(stderr, "[thumb] prev\n");
+            controller_->playAt(controller_->currentIndex() - 1);
+            return true;
+        }
+        if (id == BTN_PLAY + 1) {
+            fprintf(stderr, "[thumb] toggle\n");
+            controller_->togglePause();
+            return true;
+        }
+        if (id == BTN_NEXT + 1) {
+            fprintf(stderr, "[thumb] next\n");
+            controller_->playAt(controller_->currentIndex() + 1);
+            return true;
+        }
+        return false;
+    }
+
+    // 播放状态变化：切换 play/pause 图标
+    void updatePlayIcon(bool playing, bool paused)
+    {
+        if (!taskbar_ || !hwnd_) return;
+        buttons_[BTN_PLAY].hIcon = makeIcon(playing && !paused ? IconKind::Pause : IconKind::Play);
+        HRESULT hr = taskbar_->ThumbBarUpdateButtons(hwnd_, 3, buttons_);
+        if (FAILED(hr))
+            fprintf(stderr, "[thumb] ThumbBarUpdateButtons 失败 hr=0x%08lx\n", (unsigned long)hr);
+    }
+
+private:
+    enum class IconKind { Play, Pause, Prev, Next };
+
+    static QImage drawIconBase(IconKind kind, QColor color)
+    {
+        QImage img(32, 32, QImage::Format_ARGB32);
+        img.fill(Qt::transparent);
+        QPainter p(&img);
+        p.setRenderHint(QPainter::Antialiasing);
+        p.setPen(Qt::NoPen);
+        p.setBrush(color);
+        switch (kind) {
+        case IconKind::Play: {
+            QPolygon tri;
+            tri << QPoint(11, 7) << QPoint(25, 16) << QPoint(11, 25);
+            p.drawPolygon(tri);
+            break;
+        }
+        case IconKind::Pause:
+            p.drawRect(9, 7, 5, 18);
+            p.drawRect(18, 7, 5, 18);
+            break;
+        case IconKind::Prev: {
+            p.drawRect(8, 7, 4, 18);
+            QPolygon tri1;
+            tri1 << QPoint(24, 7) << QPoint(24, 25) << QPoint(13, 16);
+            p.drawPolygon(tri1);
+            break;
+        }
+        case IconKind::Next: {
+            p.drawRect(20, 7, 4, 18);
+            QPolygon tri2;
+            tri2 << QPoint(8, 7) << QPoint(8, 25) << QPoint(19, 16);
+            p.drawPolygon(tri2);
+            break;
+        }
+        }
+        return img;
+    }
+
+    // QImage → 32bpp ARGB HICON（CreateIconIndirect，mask 位图留空）
+    static HICON makeIcon(IconKind kind)
+    {
+        const QImage img = drawIconBase(kind, QColor(220, 228, 236)).convertToFormat(QImage::Format_ARGB32);
+        BITMAPV5HEADER bi{};
+        bi.bV5Size = sizeof(bi);
+        bi.bV5Width = img.width();
+        bi.bV5Height = -img.height(); // top-down
+        bi.bV5Planes = 1;
+        bi.bV5BitCount = 32;
+        bi.bV5Compression = BI_BITFIELDS;
+        bi.bV5RedMask = 0x00FF0000;
+        bi.bV5GreenMask = 0x0000FF00;
+        bi.bV5BlueMask = 0x000000FF;
+        bi.bV5AlphaMask = 0xFF000000;
+
+        HDC dc = GetDC(nullptr);
+        void* bits = nullptr;
+        HBITMAP color = CreateDIBSection(dc, reinterpret_cast<BITMAPINFO*>(&bi), DIB_RGB_COLORS, &bits, nullptr, 0);
+        ReleaseDC(nullptr, dc);
+        if (!color) return nullptr;
+        memcpy(bits, img.constBits(), img.sizeInBytes());
+
+        HBITMAP mask = CreateBitmap(img.width(), img.height(), 1, 1, nullptr);
+        ICONINFO ii{};
+        ii.fIcon = TRUE;
+        ii.hbmColor = color;
+        ii.hbmMask = mask;
+        HICON icon = CreateIconIndirect(&ii);
+        DeleteObject(color);
+        DeleteObject(mask);
+        return icon;
+    }
+
+    PlayerController* controller_;
+    QQuickWindow* win_;
+    HWND hwnd_ = nullptr;
+    Microsoft::WRL::ComPtr<ITaskbarList3> taskbar_;
+    THUMBBUTTON buttons_[3]{};
+};
+
+// R21-3：跳列表（任务栏右键）——"最近播放"自定义分类，条目 = exe + 文件参数。
+// 点击条目即以新文件启动进程，再由 R21-1 单实例转发给首实例播放，闭环成立
+class JumpList {
+public:
+    static constexpr wchar_t kAppId[] = L"AtomGit.windows-player";
+
+    static void setAppId()
+    {
+        SetCurrentProcessExplicitAppUserModelID(kAppId);
+    }
+
+    // 跳列表要求 AppID 关联到一个"已安装"的快捷方式（.lnk 内写入相同 AppID），
+    // 否则 AppendCategory 报 E_ACCESSDENIED。便携版首次启动时自装到用户开始菜单
+    static void ensureShortcut()
+    {
+        wchar_t exe[MAX_PATH]{};
+        GetModuleFileNameW(nullptr, exe, MAX_PATH);
+        wchar_t start_menu[MAX_PATH]{};
+        if (!SHGetSpecialFolderPathW(nullptr, start_menu, CSIDL_PROGRAMS, FALSE))
+            return;
+        const QString lnk_path = QString::fromWCharArray(start_menu)
+            + QStringLiteral("\\windows-player.lnk");
+
+        // 快捷方式已存在且 exe 未移动则跳过（AppID 已在内部，无需重写）
+        if (QFileInfo::exists(lnk_path))
+            return;
+
+        Microsoft::WRL::ComPtr<IShellLink> link;
+        HRESULT hr = CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
+                                      IID_PPV_ARGS(link.ReleaseAndGetAddressOf()));
+        if (FAILED(hr)) return;
+        link->SetPath(exe);
+
+        // 写入 AppUserModelID 属性——这是跳列表认可的"安装"凭证
+        IPropertyStore* props = nullptr;
+        if (SUCCEEDED(link->QueryInterface(IID_PPV_ARGS(&props)))) {
+            PROPVARIANT pv;
+            if (SUCCEEDED(InitPropVariantFromString(kAppId, &pv))) {
+                PROPERTYKEY pk_appid = {
+                    {0x9f4c2855, 0x9f79, 0x4b39, {0xa8, 0xd0, 0xe1, 0xd4, 0x2d, 0xe1, 0xd5, 0xf3}}, 5};
+                props->SetValue(pk_appid, pv);
+                PropVariantClear(&pv);
+            }
+            props->Commit();
+            props->Release();
+        }
+
+        Microsoft::WRL::ComPtr<IPersistFile> persist;
+        if (SUCCEEDED(link.As(&persist))) { // ComPtr 用 As() 转 QI
+            hr = persist->Save(reinterpret_cast<LPCOLESTR>(lnk_path.utf16()), TRUE);
+            // 通知资源管理器扫描新 .lnk——不通知它可能永远不解析，AppID 注册不生效
+            SHChangeNotify(SHCNE_UPDATEDIR, SHCNF_PATHW, start_menu, nullptr);
+            fprintf(stderr, "[jumplist] 自装快捷方式 %s hr=0x%08lx\n",
+                    lnk_path.toUtf8().constData(), (unsigned long)hr);
+        }
+    }
+
+    // 自动"最近"目标：SHAddToRecentDocs 只要求进程 AppID，无需自定义分类注册。
+    // AppendCategory 被拒（未安装场景）时，跳列表仍会显示系统自动维护的 Recent。
+    // 返回是否真正喂入（调用方用于"取第一条存在的文件"遍历）
+    static bool addRecentAuto(const QString& path)
+    {
+        const QString local = path.startsWith("file://") ? QUrl(path).toLocalFile() : path;
+        if (local.isEmpty() || !QFileInfo::exists(local))
+            return false;
+        IShellItem* item = nullptr;
+        if (FAILED(SHCreateItemFromParsingName(reinterpret_cast<LPCWSTR>(local.utf16()),
+                                               nullptr, IID_PPV_ARGS(&item))))
+            return false;
+        SHARDAPPIDINFO info{};
+        info.pszAppID = kAppId;
+        info.psi = item;
+        SHAddToRecentDocs(SHARD_APPIDINFO, &info);
+        item->Release();
+        fprintf(stderr, "[jumplist] auto-recent: %s\n", local.toUtf8().constData());
+        return true;
+    }
+
+    void rebuild(const QStringList& recent)
+    {
+        Microsoft::WRL::ComPtr<ICustomDestinationList> list;
+        HRESULT hr = CoCreateInstance(CLSID_DestinationList, nullptr, CLSCTX_INPROC_SERVER,
+                                      IID_PPV_ARGS(list.ReleaseAndGetAddressOf()));
+        if (FAILED(hr)) {
+            fprintf(stderr, "[jumplist] CoCreateInstance 失败 hr=0x%08lx\n", (unsigned long)hr);
+            return;
+        }
+        UINT max_slots = 0;
+        IObjectArray* removed = nullptr;
+        hr = list->BeginList(&max_slots, IID_PPV_ARGS(&removed));
+        if (FAILED(hr)) {
+            fprintf(stderr, "[jumplist] BeginList 失败 hr=0x%08lx\n", (unsigned long)hr);
+            return;
+        }
+        // removed 里是用户取消固定的旧条目，直接忽略即可
+        if (removed) removed->Release();
+
+        Microsoft::WRL::ComPtr<IObjectCollection> items;
+        hr = CoCreateInstance(CLSID_EnumerableObjectCollection, nullptr, CLSCTX_INPROC_SERVER,
+                              IID_PPV_ARGS(items.ReleaseAndGetAddressOf()));
+        if (FAILED(hr)) {
+            list->AbortList();
+            return;
+        }
+
+        wchar_t exe[MAX_PATH]{};
+        GetModuleFileNameW(nullptr, exe, MAX_PATH);
+
+        // 最新优先，最多留 max_slots-2 条（留余量给系统"固定/关闭"类条目）
+        const int cap = qBound(1, (int)max_slots - 2, 10);
+        int added = 0;
+        for (const QString& path : recent) {
+            if (added >= cap) break;
+            const QString local = path.startsWith("file://") ? QUrl(path).toLocalFile() : path;
+            if (local.isEmpty() || !QFileInfo::exists(local)) continue;
+
+            Microsoft::WRL::ComPtr<IShellLink> link;
+            hr = CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
+                                  IID_PPV_ARGS(link.ReleaseAndGetAddressOf()));
+            if (FAILED(hr)) continue;
+            link->SetPath(exe);
+            link->SetArguments(reinterpret_cast<LPCWSTR>(local.utf16()));
+            // 每个条目要有独立标题（默认取链接目标名，会全部显示成 exe 名）
+            IPropertyStore* props = nullptr;
+            if (SUCCEEDED(link->QueryInterface(IID_PPV_ARGS(&props)))) {
+                PROPVARIANT pv;
+                const QString title = QFileInfo(local).completeBaseName();
+                if (SUCCEEDED(InitPropVariantFromString(reinterpret_cast<LPCWSTR>(title.utf16()), &pv)))
+                    props->SetValue(kPKEY_Title, pv);
+                props->Commit();
+                PropVariantClear(&pv);
+                props->Release();
+            }
+            if (SUCCEEDED(items->AddObject(link.Get())))
+                ++added;
+        }
+
+        if (added > 0) {
+            hr = list->AppendCategory(L"最近播放", items.Get());
+            fprintf(stderr, "[jumplist] AppendCategory %d 条 hr=0x%08lx\n", added, (unsigned long)hr);
+        }
+        hr = list->CommitList();
+        if (FAILED(hr))
+            fprintf(stderr, "[jumplist] CommitList 失败 hr=0x%08lx\n", (unsigned long)hr);
+    }
+};
+
+#endif
+
 int main(int argc, char* argv[])
 {
     QGuiApplication app(argc, argv);
     app.setOrganizationName("windows-player");
+
+#ifdef Q_OS_WIN
+    // R21-3：AppUserModelID 须在任何窗口/跳列表操作前设置；
+    // 自装快捷方式（跳列表要求 AppID 有已安装的 .lnk 凭证，否则 AppendCategory 报拒绝访问）
+    JumpList::setAppId();
+    JumpList::ensureShortcut();
+#endif
+
+#ifdef Q_OS_WIN
+    // R21-1：单实例——已有一个实例时，把文件参数转发过去后本进程直接退出。
+    // 命名互斥量泄漏无碍（进程死时内核自动释放）
+    HANDLE instance_mutex = CreateMutexW(nullptr, FALSE, L"Local\\windows-player-instance");
+    const bool already_running = instance_mutex && GetLastError() == ERROR_ALREADY_EXISTS;
+    if (already_running) {
+        if (argc > 1) {
+            HWND hwnd = FindWindowW(L"Qt683QWindowIcon", nullptr);
+            if (hwnd) {
+                const std::wstring path = QString::fromLocal8Bit(argv[1]).toStdWString();
+                COPYDATASTRUCT cd{};
+                cd.dwData = FileForwardFilter::kMagic;
+                cd.cbData = static_cast<DWORD>((path.size() + 1) * sizeof(wchar_t));
+                cd.lpData = reinterpret_cast<PVOID>(const_cast<wchar_t*>(path.c_str()));
+                SendMessageW(hwnd, WM_COPYDATA, 0, reinterpret_cast<LPARAM>(&cd));
+            } else {
+                fprintf(stderr, "[single] 首实例窗口未找到，放弃转发\n");
+            }
+        }
+        fprintf(stderr, "[single] 已有实例运行，退出\n");
+        return 0;
+    }
+#endif
 
     qmlRegisterType<VideoRhiItem>("player", 1, 0, "VideoRhiItem"); // R5：GPU 渲染项
 
@@ -30,6 +418,45 @@ int main(int argc, char* argv[])
     engine.loadFromModule("player", "Main");
     if (engine.rootObjects().isEmpty())
         return -1;
+
+#ifdef Q_OS_WIN
+    // R21-1：首实例安装 WM_COPYDATA 接收器（互斥量句柄故意不关，守住进程生命周期）
+    auto* main_win = qobject_cast<QQuickWindow*>(engine.rootObjects().first());
+    if (main_win) {
+        static FileForwardFilter* forward_filter = nullptr;
+        forward_filter = new FileForwardFilter(&controller, main_win);
+        app.installNativeEventFilter(forward_filter);
+
+        // R21-2：任务栏缩略图按钮（上一集/播放暂停/下一集），随播放状态换图标
+        static ThumbBar* thumb_bar = nullptr;
+        thumb_bar = new ThumbBar(&controller, main_win);
+        app.installNativeEventFilter(thumb_bar);
+        if (thumb_bar->init((HWND)main_win->winId())) {
+            // thumb_bar 是 static 局部变量：不能被 lambda 捕获，直接引用即可
+            QObject::connect(&controller, &PlayerController::stateChanged, main_win, [&controller] {
+                thumb_bar->updatePlayIcon(controller.isPlaying(), controller.isPaused());
+            });
+        }
+
+        // R21-3：最近播放变化时重建跳列表（含启动时已有历史的一次初始重建）；
+        // recentChanged = open() 成功的信号，取最新一条喂系统自动 Recent
+        //（AppendCategory 被拒时的兜底，只要求进程 AppID）
+        static JumpList jump_list;
+        auto rebuild_jumplist = [&controller] { jump_list.rebuild(controller.recent()); };
+        rebuild_jumplist();
+        // 启动时命令行/QML Component.onCompleted 的 open() 早于下面的 connect，
+        // 首条 Recent 在这里补喂（recent 里可能有已删除文件，喂到第一条存在的为止）
+        for (const QString& p : controller.recent())
+            if (JumpList::addRecentAuto(p)) break;
+        // recentChanged 信号无参数：零参 lambda，[&] 捕获外层的 rebuild_jumplist
+        QObject::connect(&controller, &PlayerController::recentChanged, main_win, [&] {
+            const QStringList rec = controller.recent();
+            if (!rec.isEmpty())
+                jump_list.addRecentAuto(rec.first());
+            rebuild_jumplist();
+        });
+    }
+#endif
 
     // M3 同步诊断：每 5s 打印视频 pts / 音频时钟 / 偏差（stderr）
     QTimer sync_timer;
