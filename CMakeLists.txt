@@ -79,6 +79,24 @@ if(Qt6_FOUND)
     # 用 /FI 强制注入声明
     target_compile_options(player-app PRIVATE
         "/FI\"${CMAKE_CURRENT_SOURCE_DIR}/src/qmlreg_force_include.h\"")
+
+    # R9 补充：把 FFmpeg/SDL2 的 dll 自动拷到 exe 旁——
+    # 否则直接双击 build\Release\player-app.exe 会报缺 dll（Qt 的 windeployqt 已覆盖）
+    file(GLOB FFMPEG_DLLS "${FFMPEG_ROOT}/bin/*.dll")
+    foreach(dll ${FFMPEG_DLLS})
+        add_custom_command(TARGET player-app POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${dll}"
+                    "$<TARGET_FILE_DIR:player-app>")
+    endforeach()
+    if(SDL2_LIB)
+        get_filename_component(SDL2_DIR_ "${SDL2_LIB}" DIRECTORY)
+        file(GLOB SDL2_DLLS "${SDL2_DIR_}/*.dll")
+        foreach(dll ${SDL2_DLLS})
+            add_custom_command(TARGET player-app POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different "${dll}"
+                        "$<TARGET_FILE_DIR:player-app>")
+        endforeach()
+    endif()
     # FFmpeg 头文件在 C++ 编译单元需要这两个宏（libavutil/common.h 显式 #error 检查）
     target_compile_definitions(player-app PRIVATE __STDC_CONSTANT_MACROS __STDC_LIMIT_MACROS)
     # QML 文件与 CMakeLists 不同目录时必须重映射资源别名，否则 qmldir 注册的类型路径对不上
