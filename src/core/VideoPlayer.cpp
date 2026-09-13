@@ -579,7 +579,7 @@ bool VideoPlayer::apply_tempo(float speed)
 // ---- 倍速（M4）：切到/离开 atempo 变速链路 ----
 // 0.25~4.0；越界由 AudioTempo 拆成多级 atempo 串联，音频采样率不变 → 音调不变。
 // 视频不需要单独处理——音频主时钟按 speed 换算后，视频自动追帧/丢帧跟随
-// （无音轨文件没有主时钟，倍速不生效，见 docs/PLAN.md M4 备注）
+// 无音轨文件没有主时钟，倍速改由 video_speed_ 直接参与视频线程定时（R6）
 bool VideoPlayer::set_playback_speed(float speed)
 {
     if (speed <= 0.f)

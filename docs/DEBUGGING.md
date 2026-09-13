@@ -1,0 +1,234 @@
+# 调试与验证手册
+
+> 面向"改代码 / 排查问题"。这个项目**没有 GUI 自动化框架**——所有验证都是
+> **跑真程序 + 读 stderr + 外部采样指标**，所以第一技能是看懂 stderr 的日志锚点。
+> 使用层面的东西看 [USER-GUIDE.md](USER-GUIDE.md)，历史踩坑看 [PITFALLS.md](PITFALLS.md)。
+
+## 1. 构建：4 个 target
+
+```powershell
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+
+cmake --build build --config Release                        # ① probe + ② player-app
+cmake --build build --config Release --target wp-core-tests # ③ 倍速时钟契约（须显式指定）
+cmake --build build --config Release --target wp-srt-tests  # ④ SRT 解析（须显式指定）
+```
+
+| target | 作用 | 依赖 | 备注 |
+|---|---|---|---|
+| `probe` | 打印容器/流信息 | FFmpeg | 运行需 `PATH` 加 `third_party\ffmpeg\bin` |
+| `player-app` | 主程序 | Qt + FFmpeg + SDL2 | 进 ALL |
+| `wp-core-tests` | `AudioOutput::write/clock` 的 pts 累计与变速换算 | SDL2 | `EXCLUDE_FROM_ALL`；`SDL_AUDIODRIVER=dummy` 免声卡 |
+| `wp-srt-tests` | SRT 半开区间/边界 | 无 | `EXCLUDE_FROM_ALL`，零依赖 |
+
+**⚠️ 两条必踩的坑**：
+
+1. **`EXCLUDE_FROM_ALL` 的单测不在 ALL 里**：`cmake --build build` 只重建 probe 与 player-app，
+   单测 exe 还是旧的 → 改了 `src/core` 后必须显式 `--target wp-core-tests` 再跑，否则**假绿**。
+2. **不链 Qt 的 target 必须显式 `/utf-8`**：Qt6::Core 会给链 Qt 的 target 隐式加 `/utf-8`，
+   非 Qt target 缺了它，UTF-8 中文注释会被 MSVC 按码页 936 误解析并吃掉行尾换行 → 语法错误爆炸。
+   现有 `probe` / `wp-core-tests` / `wp-srt-tests` 都已显式加。
+
+带符号的构建树是 `build-rwdi`（RelWithDebInfo，供 `player-app.map` 反解用）。
+
+## 2. 运行与诊断输出
+
+```powershell
+# 直接跑（exe 旁需已有 Qt/FFmpeg/SDL2 的 DLL；跑过 scripts\package.ps1 就都有了）
+build\Release\player-app.exe "D:\video\某片.mkv" 2> run.log
+```
+
+stderr 被设为**无缓冲**（`main.cpp:404`），所以重定向到文件是逐行实时的。
+
+> **中文在终端里是乱码属正常现象**：源码是 UTF-8、MSVC 按码页 936 存字符串字面量，
+> 重定向出来的字节按 UTF-8 读反而是对的。排查 ASCII 关键字（`[sync]`、`drift=`）不受影响。
+
+### 2.1 `[sync]` 行（每 5 秒，`main.cpp:506-514`）
+
+```
+[sync] video=10.143s audio=10.077s drift=0.066s underruns=0 dropped=5
+```
+
+| 字段 | 含义 | 健康区间 |
+|---|---|---|
+| `video` | 视频线程当前 pts（= 播放位置） | 跟随 wall clock |
+| `audio` | 音频主时钟估算的实际出声时刻 | 与 video 差 ≤ 0.1s |
+| `drift` | `video − audio` | 稳态 \|drift\| < 0.1s；偶发瞬时抖动后自愈可接受 |
+| `underruns` | 音频环形缓冲供不上（SDL 回调补静音）次数 | 稳态应为 0；**集中在换片/seek 瞬时是正常的**（那会清缓冲） |
+| `dropped` | 视频落后超阈值被丢的帧数 | 稳态为 0；2x 或 seek 后短暂增长是追帧现象 |
+
+### 2.2 日志锚点表
+
+| 锚点 | 出现时机 | 用途 |
+|---|---|---|
+| `[crash]` | 未处理异常 | 异常码 + 地址 + 符号栈（见 §7） |
+| `[audio]` | 打开设备 / EOF 退出循环 | `设备已打开: 44100Hz 2ch`；`audio_loop 退出循环 eof=? running=?` 判断是 EOF 还是被 stop |
+| `[video]` | 首帧到达 **RGB provider** | 兜底路径的锚点；**GPU 路径激活时不会打印**（见 `[rhi]`） |
+| `[rhi]` | GPU 渲染件 | 只在异常时打印：attach 失败 / shader 缺失 / shader 无效 → 回退 RGB 路径；**正常走 GPU 时没有正向日志** |
+| `[demux]` | 每 1000 包统计 | 各流包数配比，判断某流是否被丢 |
+| `[hw]` | 硬解协商 | `D3D11VA 就绪 (d3d11)` / `不可用，软解` |
+| `[speed]` | 倍速切换 | `atempo 就绪: 2.00x`；EOF 时的尾部冲刷字节数 |
+| `[seek]` | seek 完成/失败 | `-> 4625.0s 完成`；失败会打印原因 |
+| `[subtitle]` | 字幕流枚举 | `内挂字幕流: <idx> (语言)` |
+| `[danmaku]` | 弹幕匹配 | `match: <文件名> hash=...`、`响应 success=1`、`弹幕 N 条` |
+| `[thumb]` / `[jumplist]` | 桌面集成 | 任务栏按钮/JumpList 注册的 HRESULT（`0x80070005` = 拒绝访问，非致命） |
+| `[playlist]` | EOF 换片 | `EOF -> 下一集 2/3`、`列表播完` |
+| `[library]` / `[rhi]` / `[r2]` | 媒体库 / GPU 渲染 / 状态保存 | 状态落盘内容：`saveAllState: recent=4 volume=0.00 speed=2.00` |
+
+## 3. 自动化钩子
+
+全部在 `main.cpp:518-666` 解析，正常使用不触发。**组合起来就是一套无人值守验证**：
+
+| 变量 | 取值 | 作用 |
+|---|---|---|
+| `WP_SEEK_AT` + `WP_SEEK_TO` | 秒 / 秒 | 播放 N 秒后 seek 到 M 秒 |
+| `WP_VOLUME` | 0~1 | 启动即设软件音量 |
+| `WP_SPEED` | 倍率 | 启动即设倍速（atempo） |
+| `WP_PLAYLIST` | `路径1,路径2,...` | 启动入列并播第一集 |
+| `WP_LOOP` | `1` | 列表循环（依赖 `WP_PLAYLIST`） |
+| `WP_SHOT` | `秒[,路径]` | N 秒后应用内 `grabWindow` 自截 PNG（外部抓不到 D3D 交换链，只能用同管线截） |
+| `WP_LIBRARY_SCAN` | 目录 | 启动即扫描媒体库目录 |
+| `WP_SEEK_STRESS` | 次数 | 每 200ms 随机 seek，压 seek 路径 |
+| `WP_OPENCLOSE` | 次数 | 连续 open（反复压 stop/close 全路径），配 `WP_QUIT_AFTER` 收尾 |
+| `WP_QUIT_AFTER` | 秒 | N 秒后正常退出（`close()` 路径，考状态落盘） |
+
+命令行：`player-app.exe <文件或URL>` 即启动播放（第二实例会把路径转发给已运行实例）。
+
+常用组合：
+
+```powershell
+# 倍速是否真的 2 倍速（看 [sync] 里 video 与 wall clock 的比例）
+$env:WP_SPEED=2;   build\Release\player-app.exe t.mp4 2> t2x.log
+# seek 后不花屏、drift 不飘
+$env:WP_SEEK_AT=5; $env:WP_SEEK_TO=600; build\Release\player-app.exe t.mp4 2> seek.log
+# 连播 + 截图取证
+$env:WP_PLAYLIST="a.mp4,b.mp4,c.mp4"; $env:WP_SHOT="20,shot.png"; build\Release\player-app.exe 2> pl.log
+# 长跑（soak）
+$env:WP_LOOP=1; $env:WP_SPEED=2;   build\Release\player-app.exe 2> soak.log
+```
+
+> **历史遗留**：早期 soak 记录里写的 `WP_TEST=1` **代码里从未解析过**，是无效变量
+> （`docs/SOAK-R23.md` 已修正）。加新钩子请顺手更新本文档与 USER-GUIDE。
+
+## 4. 单元测试
+
+```powershell
+cmake --build build --config Release --target wp-core-tests
+$env:SDL_AUDIODRIVER = "dummy"
+build\Release\wp-core-tests.exe      # 期望 ALL PASSED
+
+cmake --build build --config Release --target wp-srt-tests
+build\Release\wp-srt-tests.exe
+```
+
+纪律：**用例只增不减**。为跑通而删/改既有用例等于掩盖回归（改 core 契约时要同时加断言，
+必要时把修复回退一次确认断言会变红——变异验证）。
+
+## 5. soak 长跑（1 小时，验收稳定性）
+
+方法（R23 实际用的）：
+
+1. 3 个短片循环 + `WP_LOOP=1 WP_SPEED=2.0`，高频走 reopen / atempo 重建路径
+2. **外部 runner**（PowerShell + WMI，**脱离会话**启动，避免被终端关闭带走）每 10s 采样
+   进程工作集与句柄数
+3. 跑满 60 分钟后强杀收尾，把 stderr 与采样序列一起分析
+
+判据：
+
+| 指标 | 合格线 |
+|---|---|
+| 崩溃/异常 | **0** |
+| `drift` | 稳态 \|drift\| < 0.1s，瞬时抖动后自愈 |
+| `underruns` | 稳态 0；换片瞬时集中出现属正常 |
+| 工作集 | 前期预热允许上升，后半段**必须走平**（无无界增长） |
+| 句柄数 | 首尾对比**不增长** |
+
+> ⚠️ **soak runner 脚本当时是临时写的，没有入库**。复发这个流程建议补 `scripts\soak.ps1`
+> （参数化：时长/目标 exe/采样间隔/输出 CSV），否则下次还得重写一遍。
+> 已有结果见 [SOAK-R23.md](SOAK-R23.md)。
+
+## 6. 泄漏体检（open/close 压测）
+
+```powershell
+$env:WP_PLAYLIST="t1.mp4"; $env:WP_OPENCLOSE=200; $env:WP_QUIT_AFTER=300
+build\Release\player-app.exe 2> leak.log
+```
+
+连续 open 200 次（每次内部都会 stop/close 上一个文件），外部同样每 10s 采样工作集与句柄，
+**首尾句柄数持平**即判定全路径无资源泄漏（R23 实测 1865 → 1866）。
+
+## 7. 崩溃定位
+
+四件工具，按"你手上有什么信息"选：
+
+### 7.1 内置崩溃处理器（默认就有）
+
+`main.cpp:26-50` 注册了 `SetUnhandledExceptionFilter`：访问违例时直接往 stderr 打
+异常码、指令地址和**带符号的调用栈**（dbghelp `SymFromAddr`）：
+
+```
+[crash] 异常 0xc0000005 @ 00007ff6xxxxxxxx
+[crash] #00 VideoRhiItem::presentYuv + 0xa7
+```
+
+### 7.2 只有裸 RVA 时 → `scripts\resolve_rva.py`
+
+```powershell
+python scripts\resolve_rva.py build\Release\player-app.map
+```
+
+解析 map 的 `section-0001` 符号表、推出 text RVA，把**写死在脚本第 36-37 行列表里**的 RVA
+逐个反解成 `符号 + 偏移 (span)`。要查新地址就先改那几行（当前是一次性脚本，没做成命令行传参）。
+
+> **⚠️ 铁律：map 必须与崩溃的那个 exe 同一次链接产出。**
+> 反解结果是否可信，先用 `ls -l build\Release\player-app.map player-app.exe` 对时间戳——
+> **map 比 exe 旧就是错的**（本项目已在 CMake 里给 player-app 开了 `/MAP`，
+> 只要重建一次就同步；历史上有过 12 小时陈旧的 map 留在目录里差点被当依据）。
+
+### 7.3 Windows 事件日志（WER）
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\crashinfo.ps1    # 最近 20 条里挑"故障模块"类 4 行摘要
+powershell -ExecutionPolicy Bypass -File scripts\crashdetail.ps1  # 最近 2 条的时间 + 前 14 行全文
+```
+
+### 7.4 内存毒值扫描 → `scripts\poison_check.py`
+
+```powershell
+python scripts\poison_check.py build\Release\player-app.exe
+# 输出：player-app.exe: size=... LE@0x... BE@0x...
+```
+
+在 exe 里按小端/大端搜 `0xADABAC08` 魔数，用于排查注入的 poison 标记是否有残留。
+
+## 8. 症状 → 排查路径（速查）
+
+| 症状 | 先看 | 常见根因 |
+|---|---|---|
+| 黑屏 | `[rhi]` 有无 attach/shader 报错、`[video] 首帧到达 provider`（**仅 RGB 回退路径**会打）、`[qml] requestImage` | 帧回调没接上、GPU 渲染件未 attach 或被回退、provider 没被 QML 取图 |
+| 有画面没声音 | `[audio] 设备已打开`、`underruns`、`[audio] audio_loop 退出循环` | 设备打开失败被静默降级、缓冲clear后没恢复、时钟基准错乱 |
+| seek 后花屏/位置错 | `[seek] -> ... 完成`、`[sync]` | seek 三件套漏做（清两队列 + flush 解码器 + 清音频缓冲） |
+| 崩溃 | `[crash]` 栈 → `resolve_rva.py` | 跨线程 UI 调用、悬垂引用捕获、flush 线程错位（见 PITFALLS） |
+| 卡死（无响应但没崩） | 栈里是否在 `join()` | 解码线程内同步调 `stop()/open()` → **join 自己** |
+| drift 跑飞 | `[sync]` 序列 | 时钟基准未重置、atempo 尾部未冲刷、播放列表循环分支没接 |
+| 日志刷跨线程警告 | stderr 里的 `Updates can only be scheduled` | 非 GUI 线程直接调 `update()` |
+| 启动报缺 Qt 插件 | — | 便携包缺 `platforms\qwindows.dll`，重跑 `scripts\package.ps1` |
+
+## 9. 打包与分发验证
+
+```powershell
+cmake --build build --config Release --target player-app
+powershell -ExecutionPolicy Bypass -File scripts\package.ps1      # → dist\windows-player-1.0.0-portable + .zip
+"C:\Program Files (x86)\Inno Setup 6\ISCC.exe" scripts\installer.iss   # → dist\windows-player-1.0.0-setup.exe
+```
+
+验证要点：在**干净目录**（或干净机器）解压便携包直接跑——缺 `platforms\qwindows.dll`
+会以 "could not find the Qt platform plugin" 拒绝启动，这是便携包最常见的翻车点。
+
+## 10. 这个项目实际在用的工作节奏
+
+1. **先规划进 PLAN**（`docs/PLAN.md` 每轮有任务与验收标准），再动手；
+2. 实现 → **真实运行验证**（不是"看起来对"）；
+3. 把过程写成文档追加节（ARCHITECTURE 加踩坑表行、稳定性轮次写 SOAK 报告）；
+4. 提交信息写清**根因与修法**（后来 review 的人最需要这个）；
+5. 一轮一个提交，便于回溯定位。

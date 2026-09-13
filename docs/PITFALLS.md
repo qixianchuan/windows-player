@@ -1,0 +1,98 @@
+# 踩坑集（PITFALLS）
+
+> 现象 → 根因 → 修法 → 出处。**动手写新功能前先扫一遍第 0 节"线程铁律"**，
+> 那里的每一条都有真实崩溃/警告案例。
+> 架构与线程模型看 [ARCHITECTURE.md](ARCHITECTURE.md)，排查手法看 [DEBUGGING.md](DEBUGGING.md)。
+
+## 0. 线程铁律（违反必出问题）
+
+| # | 铁律 | 违规后果（真实案例） |
+|---|---|---|
+| 1 | **解码/回调线程内禁止同步调 `stop()` / `open()`** | EOF 回调直接换片 → 音频线程 `join` 自己 → `std::system_error` → 进程 abort。修法是 `QMetaObject::invokeMethod(..., Qt::QueuedConnection)` 切回主线程再换片（`PlayerController.cpp:66-77`） |
+| 2 | **非 GUI 线程禁止直接 `QQuickItem::update()`** | R23 体检：视频解码线程直接 `update()` 刷出 **79,054 条** `Updates can only be scheduled from GUI thread` 警告，长跑后恶化为一次 `0xc0000005`。修法是 QueuedConnection 投递（`VideoRhiItem.cpp:43`） |
+| 3 | **`avcodec_flush_buffers` 只能由持有该 codec 的线程调用** | 跨线程 flush 触发 FFmpeg `async_lock` 断言（R11 专项，见 ARCHITECTURE 的 R11 节；调用点 `VideoPlayer.cpp:172-176,318-319,458-459`） |
+| 4 | **`avformat_seek_file` / `av_read_frame` 共用同一个 `AVFormatContext`，只允许 demux 线程碰** | UI 线程直接 seek → 跳转落点错乱。所以 UI 只投 `atomic` 请求，demux 循环在读包间隙消费（`VideoPlayer.cpp:129,314`） |
+| 5 | **跨线程回调要操作 UI/QML 一律先切回主线程** | 帧/YUV/position/EOF/内挂字幕都是跨线程来的；信号槽自动排队，裸函数调用不会（`PlayerController.cpp:45-85`） |
+| 6 | **Lambda 禁止捕获悬垂引用** | R22 根因：`recentChanged` lambda 捕获了局部引用，持有者先析构 → 长跑必崩。改成值捕获/`this` + 生命周期校验 |
+| 7 | **共享状态一律 mutex/atomic，禁止 sleep 轮询** | 队列用条件变量（`PacketQueue.h`）、时钟/请求用 atomic（`VideoPlayer.h:162-179`） |
+
+## 1. FFmpeg / 内核
+
+| 现象 | 根因与修法 | 出处 |
+|---|---|---|
+| 链接失败（MSVC 修饰名对不上） | 所有 `libav*`/`libsw*` 头必须包在 `extern "C"` 里；`av_image_fill_arrays` 需显式 `libavutil/imgutils.h`，opt 系列需 `libavutil/opt.h` | `VideoPlayer.h:6-13` |
+| segfault 在 `swr_convert` | planar 格式（fltp）每声道一个平面，**必须传 `aframe->extended_data`**；自建单元素数组会让 swr 读越界的 `in_ptr[1]`（栈垃圾指针） | `VideoPlayer.cpp` handle_audio_frame |
+| 倍速滤镜建不起来：`Option not found` | `avfilter_graph_create_filter` 的 args **只传 `tempo=X`**，再带 `atempo=` 前缀会被当成不存在的选项 | `AudioTempo.cpp:20-22` |
+| 倍速 >2 或 <0.5 失效 | atempo 单级只支持 `[0.5, 2.0]`，越界要**拆成多级串联**（4.0 → 两级 2.0） | `AudioTempo.cpp:23-36` |
+| 倍速下时钟回退一截 | atempo 一次 push 可能吐多块，**只有首块带真实 pts**；`write()` 对无 pts 的续块必须按内容秒累计（否则 `clock()` 缺掉这一块时长）。已有单测 `wp-core-tests` 兜底 | `AudioOutput.cpp:90-99` |
+| seek 必然失败 | `avformat_seek_file` 的 `max_ts` **必须传目标时刻**（传 0 会把允许范围锁死在 ts≤0） | `VideoPlayer.cpp` do_seek |
+| seek 后花屏 / 位置错乱 | 三件套缺一不可：清两个 packet 队列 + `avcodec_flush_buffers` + 音频环形缓冲 `clear`（时钟基准重置）；且必须在 demux 线程内做 | `VideoPlayer.cpp` do_seek |
+| EOF 连播只生效一次 | `eof_fired_` 这类"只触发一次"标志**必须在 `open()` 里复位**，否则同一实例换片后 EOF 被吞，连播止于第 2 集 | `VideoPlayer.cpp:115` |
+| 早期参考代码编译不过 | 网上教程多用已废弃的 `avcodec_decode_video2`；只认 `send_packet`/`receive_frame` 新 API | PLAN §3 |
+| 硬解不可用 | D3D11VA 协商失败要**自动回退软解**，不能直接用；NV12→YUV 转换路径与软解不同 | `VideoPlayer.cpp:98-120,510-530` |
+
+## 2. Qt / QML
+
+| 现象 | 根因与修法 | 出处 |
+|---|---|---|
+| QML 模块加载不到 | QML 文件与 CMakeLists 不同目录时必须 `QT_RESOURCE_ALIAS` 重映射；`loadFromModule` 需 `qt_policy(SET QTP0001 NEW)`（资源放 `/qt/qml` 前缀） | ARCHITECTURE 踩坑表 |
+| 视频区黑屏（拿到 0×0） | QML 取图片真实尺寸要用 `implicitWidth/implicitHeight`；`sourceSize` 是**输入属性**（默认 0×0），拿它自适应会黑屏 | `Main.qml:32-45` |
+| 黑屏（信号接不到） | `main.cpp` 注入的上下文属性必须**裸名**引用；写 `root.controller` 会解析成 `undefined` | `Main.qml:48-53` |
+| 文件夹导入静默失效 | QML 里调 C++ 的 `Q_INVOKABLE` 必须限定宿主对象（`controller.lsDir(...)`），裸名 `lsDir(...)` 解析不到、只报 warning | `Main.qml:884` |
+| 控制栏自定义背景不生效 | 默认 native style（Windows）不支持 `background` 自定义，会刷 "The current style does not support customization" 并回退默认外观（soak 的最大噪音源） | `Main.qml` Slider/Frame |
+| 跨线程 UI 调用崩溃 | 铁律 #2 | SOAK-R23 §3 |
+
+## 3. 构建 / 环境
+
+| 现象 | 根因与修法 |
+|---|---|
+| 满屏语法错误（C2059/C2065，连 STL 头都报错） | 源码是 UTF-8，**不链 Qt 的 target 不会继承 Qt6::Core 的 `/utf-8`**，MSVC 按码页 936 解析中文注释会吃掉行尾换行 → 必须显式 `target_compile_options(... /utf-8)`（`probe`/`wp-core-tests`/`wp-srt-tests` 都有） |
+| `MSB6001: 已添加项。字典中的关键字"Path"所添加的关键字"PATH"` | 进程环境里存在**大小写重复**的变量（`Path`/`PATH`、`HTTP_PROXY`/`http_proxy`…），.NET 用大小写敏感表装载 env 直接抛异常。构建前先去重（见 DEBUGGING 或 shell 里清理） |
+| 单测"改了代码还是绿的" | `EXCLUDE_FROM_ALL` 的 target 不在 ALL 里，`cmake --build build` 不会重建它们 → 必须显式 `--target wp-core-tests` |
+| 命令行看日志中文乱码 | 中文 Windows 控制台码页是 GBK；源码 UTF-8 → MSVC 按 936 存字面量，重定向出来的字节按 UTF-8 读才对。排查只认 ASCII 关键字即可 |
+| 重新构建时 Qt 找不到 | 用 `aqt install-qt windows desktop 6.8.3 win64_msvc2022_64 --archives qtbase qtdeclarative -O third_party/qt`（免登录） |
+
+## 4. 打包 / 分发 / 仓库
+
+| 现象 | 根因与修法 |
+|---|---|
+| 便携包在干净机器上拒绝启动 | 缺 `platforms\qwindows.dll` 平台插件（`package.ps1` 有兜底从 Qt 安装目录补拷）；另需 MSVC 运行时 `vcruntime140*.dll`/`msvcp140.dll` |
+| 打包目录残留 | `dist\windows-player-1.0.0-portable\` 是 `package.ps1` **自己先删再建**的中间产物，可放心清 |
+| `git add -A` 差点提交近 1G 产物 | `.gitignore` 只写了 `build/`，漏了 `build-*/` 与 `dist/` |
+| 忽略规则静默失效 | **`.gitignore` 不支持行尾注释**：`build-*/   # 注释` 会把 `#` 之后全当成模式的一部分 → 规则不生效。必须注释独占一行；改完用 `git check-ignore -v <path>` 逐条验证 |
+| 反解崩溃地址对不上符号 | `player-app.map` 必须与崩溃的 exe **同一次链接产出**；map 比 exe 旧就是错的。已给 player-app 开 `/MAP` |
+
+## 5. 待修清单（2026-09-13 补写文档时体检发现，尚未处理）
+
+> 都是"不影响当前使用但会误导/将来会踩"的小问题，建议按 R41（自动化测试补全）/ R42（文档收官）一并清掉。
+
+| 问题 | 位置 | 影响 | 建议 |
+|---|---|---|---|
+| 控制栏第一个按钮文案是 **"R2验证"**，实际行为=打开文件 | `Main.qml:433-436` | 1.0 界面里像遗留调试按钮（R2 的验证入口没改回来） | 文案改回"打开文件" |
+| 媒体库进度角标恒不显示 | `MediaLibrary::updatePosition`（`MediaLibrary.h:23`/`.cpp:182`）**全项目无调用者**，而 `Main.qml:973-988` 在读它 | 卡片缩略图上的续播进度不出现 | 在播放位置变化时调一次（注意跨线程，见铁律 #5） |
+| 丢帧阈值注释与实现不符 | `VideoPlayer.cpp:445` 注释写"落后超 0.04s 丢帧"，实际 `kDropThreshold = 0.10` | 误导调参 | 改注释 |
+| 硬编码开发机绝对路径 | `MediaLibrary.cpp:57` 的 `C:/Users/ASUS/...` | 换机/发布后行为异常 | 改为配置/相对路径 |
+| AppID 与更新源身份不一致 | `main.cpp:255` 用 `AtomGit.windows-player`，而 `UpdateChecker.cpp:44` 指向 gitee 仓库 | 任务栏/通知显示名不一致 | 统一 |
+| 死代码：重复计算 | `VideoPlayer.cpp:330-333` 算出的 `st/pts` 未被使用（下一行重算） | 冗余 | 删 |
+| 死代码：无调用者 | `VideoRhiItem::setActive`、`PlayerController::perf()`、`AudioOutput::is_open()` | 冗余 | 删或接线 |
+| 空转通配扫描 | `MediaLibrary.cpp:132-137` 先 `entryList` 拿到 `files` 又 `Q_UNUSED` 丢弃 | 多做一次 IO | 删 |
+| 重复 include | `PlayerController.cpp:12-13`（`<algorithm>` 两次）、`main.cpp:22`/`:58`（`<memory>` 两次） | 无 | 清 |
+| 崩溃反解脚本需改源码 | `scripts/resolve_rva.py:36-37` 把待查 RVA 写死在列表里 | 每次排查要编辑脚本 | 改成命令行传参 |
+| soak runner 未入库 | 当时是临时脚本，见 [SOAK-R23.md](SOAK-R23.md) §1 | 下次长跑要重写 | 补 `scripts/soak.ps1`（时长/采样间隔/CSV 参数化） |
+| GPU 路径首帧没有正向日志 | `VideoRhiItem::presentYuv`（`VideoRhiItem.cpp:20`）首次调用不打印，而 `[video] 首帧到达 provider` **只在 RGB 回退路径**出现 | 黑屏排查时无法判断 GPU 路径是否真的收到了帧（两条路径静默切换） | 在首次 `presentYuv` 打一行 `[rhi] 首帧 YUV WxH` |
+| 当前 `settings.json` 里 `volume: 0` | 用户数据目录 | 启动即静音，容易被误判成"没声音" | 非 bug，调回音量即可 |
+
+## 6. 稳定性专项轮次索引
+
+完整的每轮任务与验收标准见 [PLAN.md](PLAN.md) 第 4 节；踩坑密集的几轮：
+
+| 轮次 | 主题 | 根因/结论 |
+|---|---|---|
+| M3 | 音画同步 | 音频主时钟 + 有界队列背压；`drift ≤ 0.054s` |
+| M4 | seek / 倍速 | seek 三件套 + demux 单线程约束；atempo 变速不变调 |
+| R8 | 稳定性 | 坏文件/seek 压力；EOF-seek 修复；ASan 定位 `async_lock` 断言 |
+| R11 | `async_lock` 断言 | `flush` 语义/线程归属（见 ARCHITECTURE R11 节） |
+| R16 | soak 漂移 | **`onEof` 缺 `loopPlaylist` 分支** → soak 其实从未真正循环过；补分支后 drift 闭环 |
+| R22 | 长跑崩溃 | `recentChanged` lambda **悬垂引用捕获** |
+| R23 | 1h soak + 体检 | 解码线程直接 `update()` → 跨线程崩溃；修完警告归零（[SOAK-R23.md](SOAK-R23.md)） |
+| R24 | 1.0 发布 | 更新检查 + 打包收官（[USER-GUIDE.md](USER-GUIDE.md) §2） |

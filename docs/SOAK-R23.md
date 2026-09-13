@@ -10,7 +10,10 @@
 
 ## 1. 1h 循环 soak（WP_LOOP=1，2x 速，3 集循环）
 
-环境：`WP_TEST=1 WP_LOOP=1 WP_SPEED=2.0`，3×1.5s 短片循环，60 分钟后被 runner 强杀收尾。
+环境：`WP_LOOP=1 WP_SPEED=2.0`（配 `WP_PLAYLIST` 指定 3 集），3×1.5s 短片循环，60 分钟后被 runner 强杀收尾。
+
+> 注：早期这行还写了 `WP_TEST=1`，但该环境变量在代码里从未被解析（2026-09-13 核对 `app/main.cpp` 后删除）。
+> 自动化钩子全集见 [DEBUGGING.md](DEBUGGING.md) §3。
 
 | 指标 | 值 | 评价 |
 |---|---|---|

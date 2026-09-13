@@ -1,95 +1,117 @@
 # windows-player
 
-Windows 本地视频播放器，**C++ + Qt(QML) + FFmpeg 自研内核**，学习优先项目——解码、音视频同步、渲染、多线程全部自己写，Qt 只做界面层。
+Windows 本地视频播放器，**C++20 + Qt(QML) + FFmpeg 自研内核**，学习优先项目——解码、音视频同步、渲染、多线程全部自己写，Qt 只做界面层。
 
-> 完整的选型分析与迭代规划见 [docs/PLAN.md](docs/PLAN.md)。
+**当前版本 1.0.0**（2026-09-13 打包发布）：功能已覆盖 硬解 / 字幕 / 弹幕 / 媒体库 / 桌面集成 / 安装包分发，迭代到第 24 轮，后续 20 轮规划见 [docs/PLAN.md](docs/PLAN.md)。
 
-## 当前进度
+## 文档导航
 
-**M0 技术预研阶段** — 工具链搭建 + `probe` 流信息工具。
+| 我想… | 看这份 |
+|---|---|
+| **用这个播放器**（快捷键、设置项、各功能怎么用、故障速查） | [docs/USER-GUIDE.md](docs/USER-GUIDE.md) |
+| **改代码 / 排查问题**（构建、诊断日志、自动化钩子、soak、崩溃定位） | [docs/DEBUGGING.md](docs/DEBUGGING.md) |
+| **避开已知的坑**（线程铁律、FFmpeg/Qt/构建踩坑、待修清单） | [docs/PITFALLS.md](docs/PITFALLS.md) |
+| **理解分层与线程模型** | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) |
+| **看迭代规划与每轮验收标准** | [docs/PLAN.md](docs/PLAN.md) |
+| **看稳定性结论**（1h soak + 泄漏体检） | [docs/SOAK-R23.md](docs/SOAK-R23.md) |
 
-| 里程碑 | 内容 | 状态 |
+## 现在能做什么
+
+| 分类 | 能力 |
+|---|---|
+| 播放 | 本地文件 / 整目录入列 / 网络流（http、m3u8）/ 播放列表连播与循环 / 最近播放 / **续播记忆** |
+| 画面 | **GPU YUV 渲染**（QQuickRhiItem + shader）、**D3D11VA 硬解**（可关、失败自动回退软解）、逐帧前进/后退、控制栏自动隐藏、全屏 |
+| 声音 | SDL2 输出、软件音量 + 静音、**倍速 0.25~4.0（atempo 变速不变调）**、内挂音轨切换 |
+| 字幕 | 内挂多轨切换、外挂 SRT（拖入）、字号 / 延迟 / 垂直位置可调 |
+| 弹幕 | 弹弹play API 匹配（文件前 16MB hash）+ 时间轴叠加 |
+| 列表与库 | 播放列表抽屉、媒体库（目录扫描 + 缩略图网格 + 点击续播） |
+| 桌面集成 | 单实例（第二次启动转发文件）、任务栏缩略图按钮、JumpList 最近播放、安装包温和文件关联 |
+| 工具 | 性能面板（F3）、截图（S）、设置页（Ctrl+,）、启动时更新检查 |
+
+## 快速开始
+
+```powershell
+# 直接用打包好的版本（推荐，自带 Qt/FFmpeg/SDL2 运行时）
+dist\windows-player-1.0.0-portable\player-app.exe "D:\video\某片.mkv"
+# 或装安装包（含"打开方式"关联）
+dist\windows-player-1.0.0-setup.exe
+
+# 从源码跑（exe 旁需已有依赖 DLL，跑一次 scripts\package.ps1 就有）
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+cmake --build build --config Release --target player-app
+build\Release\player-app.exe "D:\video\某片.mkv"
+```
+
+拖文件/文件夹进窗口也能打开；快捷键与设置见 [USER-GUIDE](docs/USER-GUIDE.md)。
+
+## 迭代进度
+
+| 阶段 | 内容 | 状态 |
 |---|---|---|
-| M0 | 环境 + probe 读流信息 + QML 空窗口 | ✅ 完成（2026-09-12） |
-| M1 | FFmpeg 解码出画面（无声） | ✅ 完成（2026-09-12） |
-| M2 | SDL2 音频输出 | ✅ 完成（2026-09-12） |
-| M3 | 音视频同步（音频主时钟 + 线程队列） | ✅ 完成（2026-09-12，drift≤0.054s） |
-| M4 | seek / 暂停 / 倍速 | ✅ 完成（2026-09-12，atempo 变速不变调；实测 2x 内容时钟 2.01×） |
-| M5 | 完整 QML 界面 + 播放列表 | 🚧 播放列表/文件夹导入/EOF 连播完成；交互与持久化在 R1/R2 收尾 |
-| R1 | 交互补全：控制栏自动隐藏/全屏/快捷键 | ✅ |
-| R2 | 状态持久化：续播/音量倍速记忆/拖拽打开 | ✅ |
-| R3/R4 | 字幕：自研 srt 渲染 → 内挂字幕流/多轨切换 | ✅ |
-| R5 | 渲染管线升级：GPU YUV shader（QQuickRhiItem） | ✅ |
-| R6 | 播放细节：无音轨倍速/逐帧/截图 | ✅ |
-| R7 | 硬解 D3D11VA（4K h264 实测） | ✅ |
-| R8 | 稳定性：坏文件/seek 压力/EOF-seek 修复 ✅；ASan 定位 async_lock 断言 ⏳ | 🚧 |
-| R9 | 打包：图标/版本资源/package.ps1/便携包 ✅；安装包挂账 | 🚧 |
-| R10 | 流媒体 http/m3u8 ✅；媒体库/主题/字幕增强可选 | 🚧 |
-| R11~R14 | flush 语义/无音轨/倍速打磨/字幕增强 | ✅ |
-| R15 | 媒体库：扫描/缩略图/网格视图 | ✅ |
-| R16 | 主题美化 + dist 瘦身 + soak 漂移闭环（onEof 循环分支修复） | ✅ |
-| R17/R18 | 字幕样式持久化 + 设置页（硬解/循环/字幕分组） | ✅ |
-| R19/R20 | 弹弹play 弹幕（hash 匹配+overlay）+ 性能面板 F3 | ✅ |
-| R21 | 桌面集成：单实例转发 / 任务栏缩略图按钮 / 跳列表最近播放 | ✅ |
-
-> 后 10 轮（R1~R10）的详细任务与验收标准见 [docs/PLAN.md](docs/PLAN.md) 第 4 节。
+| M0 | 工具链 + `probe` 流信息 + QML 空窗口 | ✅ |
+| M1 / M2 | FFmpeg 解码出画面（无声）/ SDL2 音频输出 | ✅ |
+| M3 | 音画同步（音频主时钟 + 有线队列背压），drift ≤ 0.054s | ✅ |
+| M4 | seek / 暂停 / 音量 / 倍速（atempo 变速不变调） | ✅ |
+| M5 | QML 界面 / 播放列表 / 文件夹导入 / EOF 连播 | ✅ |
+| R1~R2 | 交互补全（控制栏隐藏、全屏、快捷键全家桶）+ 状态持久化 | ✅ |
+| R3~R4 | 字幕：自研 SRT 解析渲染 → 内挂字幕流 + 多轨切换 | ✅ |
+| R5~R7 | GPU YUV 渲染（QQuickRhiItem）→ 播放细节 → D3D11VA 硬解 | ✅ |
+| R8~R10 | 稳定性专项 / 打包分发（便携包 + 安装包）/ 流媒体 http + m3u8 | ✅ |
+| R11~R14 | FFmpeg flush 语义 / 音频管线打磨 / Inno Setup + 文件关联 / 字幕增强 | ✅ |
+| R15~R17 | 媒体库（扫描 + 缩略图）/ 主题美化 + soak 漂移闭环 / 字幕样式持久化 | ✅ |
+| R18~R20 | 设置页 / 弹弹play 弹幕 / 性能面板 F3 | ✅ |
+| R21~R24 | 桌面集成（单实例 / 任务栏 / JumpList）/ 长跑崩溃根因 / 1h soak + 泄漏体检 / 更新检查 + 1.0 发布 | ✅ |
+| R25~R42 | 下一批 20 轮：libass 特效字幕、HDR、A-B 循环、画中画、国际化、测试补全… | ⬜ 见 [PLAN](docs/PLAN.md) §4 |
 
 ## 技术栈
 
-- **C++20 / MSVC (VS2022) / CMake**
-- **Qt 6.8 LTS**（Qt Quick/QML 界面，不使用 QtMultimedia）
-- **FFmpeg**（avformat / avcodec / swscale / swresample）
+- **C++20 / MSVC (VS2022) / CMake 3.24+**
+- **Qt 6.8 LTS**（Qt Quick/QML 界面 + `QQuickRhiItem` GPU 渲染，不使用 QtMultimedia）
+- **FFmpeg**（avformat / avcodec / swscale / swresample / avfilter）
 - **SDL2**（音频输出）
-- **libass**（ASS 字幕，M6）
+- **Inno Setup**（安装包）、**libass**（ASS 特效字幕，R25 规划中）
 
 ## 目录结构
 
 ```
 windows-player/
-├── docs/PLAN.md          # 选型分析与迭代规划（每轮验收标准）
-├── app/                  # QML 界面层（M0 起步为空窗口）
-├── src/tools/probe.cpp   # M0 交付物：打印媒体文件流信息
-├── src/core/             # 播放内核（M1 起逐步成形，与 UI 解耦）
-├── tests/                # 内核单元测试 wp-core-tests（不依赖声卡/Qt）
-└── third_party/          # FFmpeg / Qt 等开发包（gitignore，不入库）
+├── app/                    # 界面层：main.cpp（装配 + Windows 集成）+ qml/Main.qml（全部 UI）
+├── src/core/               # 播放内核（纯 C++，不含 Qt 头，可命令行驱动）
+│   ├── VideoPlayer         # 三线程管线 + 同步策略 + 硬解/字幕流/seek/倍速
+│   ├── AudioOutput         # SDL2 设备 + 环形缓冲 + 音频主时钟
+│   ├── AudioTempo          # atempo 变速链（变速不变调）
+│   ├── PacketQueue         # 有界 packet 队列（背压）
+│   └── SrtParser           # 自研 SRT 解析
+├── src/bridge/             # 桥接层：PlayerController / VideoRhiItem(GPU YUV)
+│                           #   DanmakuClient(弹幕) / MediaLibrary(媒体库) / UpdateChecker
+├── src/tools/probe.cpp     # 流信息查看工具
+├── tests/                  # 单元测试（wp-core-tests / wp-srt-tests）
+├── scripts/                # package.ps1(打包) installer.iss(安装包) + 崩溃排查工具
+├── docs/                   # 本目录：用户手册 / 调试手册 / 踩坑集 / 架构 / 规划 / soak
+└── third_party/            # FFmpeg / Qt / SDL2 开发包 + 复现用测试素材（不入库）
 ```
 
-## 构建（M0 阶段）
-
-前置：Visual Studio 2022 BuildTools（含 C++ 工作负载）、CMake 3.24+。
+## 构建与测试
 
 ```powershell
-# 1. FFmpeg 开发库：从 BtbN/FFmpeg-Builds (GitHub) 下载
-#    ffmpeg-master-latest-win64-lgpl-shared.zip
-#    解压为 third_party/ffmpeg/（内含 bin/ include/ lib/）
-
-# 2. 配置 + 构建 probe
 cmake -S . -B build -G "Visual Studio 17 2022" -A x64
-cmake --build build --config Release --target probe
+cmake --build build --config Release                          # probe + player-app
 
-# 3. 运行（需能找到 FFmpeg 的 dll）
-$env:PATH = "third_party\ffmpeg\bin;$env:PATH"
-build\probe\Release\probe.exe 某个视频.mp4
+# 单元测试（EXCLUDE_FROM_ALL，必须显式指定 target，否则不会重建）
+cmake --build build --config Release --target wp-core-tests   # 倍速时钟契约（SDL dummy，免声卡）
+cmake --build build --config Release --target wp-srt-tests    # SRT 解析
+$env:SDL_AUDIODRIVER="dummy"; build\Release\wp-core-tests.exe
+
+# 打包（→ dist\windows-player-1.0.0-portable + .zip）
+powershell -ExecutionPolicy Bypass -File scripts\package.ps1
 ```
 
-Qt 安装（命令行，免登录）：
+依赖获取（第三方包不入库）：FFmpeg 用 BtbN/FFmpeg-Builds 的 `win64-lgpl-shared` 解压到
+`third_party/ffmpeg/`；Qt 用 `aqt install-qt windows desktop 6.8.3 win64_msvc2022_64 --archives qtbase qtdeclarative -O third_party/qt`；SDL2 解压到 `third_party/sdl2/`。
 
-```powershell
-pip install aqtinstall
-aqt install-qt windows desktop 6.8.3 win64_msvc2022_64 --archives qtbase qtdeclarative -O third_party/qt
-```
-
-## 内核单元测试
-
-```powershell
-cmake --build build --config Release --target wp-core-tests   # EXCLUDE_FROM_ALL，须显式构建
-$env:SDL_AUDIODRIVER = "dummy"
-build\Release\wp-core-tests.exe
-```
-
-当前覆盖 M4 倍速时钟契约（`AudioOutput::write/clock` 的 pts 累计与变速换算）；SDL dummy 音频驱动即可跑，无需声卡。
+> 详细的构建坑（`/utf-8`、`EXCLUDE_FROM_ALL`、MSBuild 环境变量重名）与验证钩子全集见 [DEBUGGING.md](docs/DEBUGGING.md)。
 
 ## 参考
 
-- 迭代规划与验收标准：[docs/PLAN.md](docs/PLAN.md)
-- 学习资料与开源参考项目清单：见 PLAN.md 第 6 节（ffplay.c、Dranger 教程、mpv 源码等）
+- 学习资料与开源参考项目清单（ffplay.c、Dranger 教程、mpv 源码等）：[PLAN.md](docs/PLAN.md) 第 6 节
+- 每轮任务与验收标准：[PLAN.md](docs/PLAN.md) 第 4 节

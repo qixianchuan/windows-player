@@ -104,6 +104,11 @@ if(Qt6_FOUND)
     target_compile_definitions(player-app PRIVATE __STDC_CONSTANT_MACROS __STDC_LIMIT_MACROS)
     # R24：构建期注入版本号，供 UpdateChecker 比较（与 project() 版本联动）
     target_compile_definitions(player-app PRIVATE APP_VERSION="${PROJECT_VERSION}")
+    # 崩溃排查：Release 也产出 player-app.map，供 scripts/resolve_rva.py 把裸 RVA 反解成符号。
+    # 注意 map 必须与"崩溃的那个 exe"同一次链接产出——重建一次即同步，别拿陈旧 map 当依据。
+    if(MSVC)
+        target_link_options(player-app PRIVATE /MAP)
+    endif()
     # QML 文件与 CMakeLists 不同目录时必须重映射资源别名，否则 qmldir 注册的类型路径对不上
     set_source_files_properties(app/qml/Main.qml PROPERTIES QT_RESOURCE_ALIAS "Main.qml")
     qt_add_qml_module(player-app
