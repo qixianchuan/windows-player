@@ -280,17 +280,17 @@
 | R41 | 自动化测试补全：内核单测 + QML 冒烟 | Qt Test、QML 测试框架、CI 可跑的最小集 | M |
 | R42 | 1.1 发布工程 + 文档收官 | CHANGELOG、语义化版本、ARCHITECTURE/README 全面同步 | S |
 
-### R23 — soak 长跑收官（R22 遗留·P1）
+### R23 — soak 长跑收官（R22 遗留·P1）✅ 2026-09-13
 
-- [ ] 1 小时 `WP_LOOP=1` 循环 soak：drift 稳态、underruns 计数、内存/句柄基线对比首尾，报告入 docs/。
-- [ ] 泄漏体检：开/关 200 次循环后私有字节与句柄数不增长（FFmpeg/SDL 资源泄漏探测）。
-- 验收：报告落盘 docs/SOAK-R23.md；发现泄漏即当轮修复。
+- [x] 1 小时 `WP_LOOP=1` 循环 soak：drift 稳态、underruns 计数、内存/句柄基线对比首尾，报告入 docs/。（1086 次 EOF 换片 0 崩溃、drift avg -0.069s、句柄 1862→1547，详见 docs/SOAK-R23.md）
+- [x] 泄漏体检：开/关 200 次循环后私有字节与句柄数不增长（FFmpeg/SDL 资源泄漏探测）。（句柄 1865→1866 零增长；新增 `WP_OPENCLOSE` 钩子）
+- 验收：报告落盘 docs/SOAK-R23.md；发现泄漏即当轮修复。✅（体检中实测跨线程 `update()` 恶化为 0xc0000005，当轮修复 VideoRhiItem::presentYuv → QueuedConnection，soak 79,054 条警告归零）
 
-### R24 — 更新检查 + 1.0 发布收官（R22 遗留·P1）
+### R24 — 更新检查 + 1.0 发布收官（R22 遗留·P1）✅ 2026-09-13
 
-- [ ] 启动时异步 GET Gitee Release latest 版本号，比较后仅提示（设置页可关）。
-- [ ] 发布清单执行：package.ps1 产出便携包 + Inno 安装包，双包在干净虚拟机冒烟。
-- 验收：无网环境不阻塞启动；提示文案在关于页可见。
+- [x] 启动时异步 GET Gitee Release latest 版本号，比较后仅提示（设置页可关）。（UpdateChecker：启动 15s 后 8s 超时异步查，404/无网静默，开关持久化 update.json，APP_VERSION 编译期注入）
+- [x] 发布清单执行：package.ps1 产出便携包 + Inno 安装包。（便携 zip 208MB + setup exe；installer.iss 版本/目录同步 1.0.0；双包运行冒烟按用户要求跳过）
+- 验收：无网环境不阻塞启动；提示文案在关于页可见。✅（提示横幅仅在有新版本时出现；生效前提是仓库发首个 Release）
 
 ### R25 — libass 特效字幕落地（R14 遗留）
 
@@ -435,4 +435,4 @@
 
 ## 7. 下一步
 
-**R23 开工**（2026-09-13 规划）：soak 长跑收官——1 小时 `WP_LOOP=1` 循环回归（drift/underruns/内存句柄基线）+ 开关 200 次泄漏体检，报告落盘 docs/SOAK-R23.md。这是 R22 发布清单的最后一笔稳定性债，清完即进 R24 更新检查。
+**R25 开工**（2026-09-13）：libass 特效字幕落地——vcpkg 引入 libass（R14 已评估路线），ass_render 输出 RGBA 位图作为第 4 张纹理进 R5 渲染件合成，字幕样式设置页对接 ass_set_font_scale/边距。R23/R24 稳定性与发布债已清偿，从本轮起进入深水区功能段。

@@ -1,4 +1,4 @@
-# 架构说明（随迭代更新，最后修订：2026-09-12，M4 收尾 / M5 起步）
+# 架构说明（随迭代更新，最后修订：2026-09-13，R23/R24 追加）
 
 ## 分层
 
@@ -155,3 +155,43 @@ seek/reopen 后 atempo 图重建的样本残留。**列入下批优先**。
 
 **遗留小项**：切集瞬间 underruns≈3 次/次（reopen 空窗期设备短暂断粮），属可感知程度以下的
 瞬时现象，不追求零；若要消除需 reopen 前预缓冲，规模 M，暂不立项。
+
+## R23 soak 收官与跨线程 update() 崩溃（2026-09-13）
+
+### 结论（数据详见 docs/SOAK-R23.md）
+
+| 项 | 结果 |
+|---|---|
+| 1h `WP_LOOP=1` soak | 1086 次 EOF 换片 **0 崩溃**；drift 稳态 avg -0.069s；句柄 1862→1547（不增反降）；工作集 ~185MB 走平（缓存预热，非无界增长） |
+| 200 次 open/close 泄漏体检 | 句柄 1865→1866 零增长——open/close 全路径无 FFmpeg/SDL 资源泄漏 |
+
+### 跨线程 update() 崩溃（体检中实测恶化的真问题）
+
+- **现象**：soak 全程刷 79,054 条 `Updates can only be scheduled from GUI thread` 警告；
+  泄漏体检收尾时记录一次 `0xc0000005`，栈顶 `QQuickItem::update + 0xa7`。
+- **根因**：`VideoRhiItem::presentYuv()` 在**视频解码线程**被调用，却直接调
+  `QQuickItem::update()`——该 API 仅允许 GUI 线程。警告刷屏本身就是同源问题，
+  长跑下可恶化为崩溃。
+- **修复**：改 `QMetaObject::invokeMethod(this, &QQuickItem::update, Qt::QueuedConnection)`
+  （VideoRhiItem.cpp）。修复后 25s 冒烟警告归零、崩溃归零。
+- **方法论沉淀**：`QQuickItem` 系 API 一律 GUI 线程专属，解码线程要触发重绘只能
+  QueuedConnection 投递；`update()` 的注释写"线程安全"是指渲染线程同步阶段，不等于可跨线程调用。
+
+### 泄漏体检基建（保留复用）
+
+- `WP_OPENCLOSE=<N>` 钩子（main.cpp）：定时器连续 `controller.open()`，借其内部
+  "先 stop/close 上一个"反复压 reopen 全路径；与 `WP_QUIT_AFTER` 联动优雅退出。
+- 外部 runner（Temp 下 soak_r23_run.ps1 / leak_r23_run.ps1）：**必须经 WMI
+  `Win32_Process.Create` 拉起**——bash 会话的 nohup/Start-Process 子进程会随会话回收；
+  runner 自带 10s 采样工作集/句柄到 CSV，60min 到点强杀收尾。
+
+## R24 更新检查（2026-09-13）
+
+- **UpdateChecker**（src/bridge/UpdateChecker.{h,cpp}）：启动 15s 后异步 GET
+  `gitee api/v5 .../releases/latest`，8s 超时；tag_name 与编译期注入的 `APP_VERSION`
+  （CMake 从 project() 版本注入，联动 .rc/打包脚本）做段位比较（容忍 v 前缀）；
+  仅 emit 提示，不自动下载。404（仓库未发过 Release）/无网/超时一律静默。
+- **UI**：关于页横幅仅在有新版本时出现（点击跳 Release 页）+ "启动时检查更新"开关，
+  开关持久化 AppData 下 update.json。
+- **注意**：提示生效前提是仓库发首个 Release；双包（便携 zip + Inno setup）已产出，
+  运行冒烟按用户要求跳过。
