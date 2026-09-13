@@ -734,6 +734,33 @@ ApplicationWindow {
                 font.pixelSize: 12
                 text: qsTr("windows-player 1.0.0 — 自研内核(C++/FFmpeg/SDL2) + Qt QML 界面")
             }
+            // R24：更新提示（仅在有新版本时出现，点击打开 Release 页）
+            Label {
+                visible: latestVersion !== ""
+                property string latestVersion: ""
+                color: "#ffd479"
+                font.pixelSize: 12
+                text: latestVersion === "" ? "" :
+                      qsTr("发现新版本 %1，点击前往下载页").arg(latestVersion)
+                MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: if (latestUrl !== "") Qt.openUrlExternally(latestUrl)
+                }
+                property string latestUrl: ""
+                Connections {
+                    target: updater
+                    function onUpdateAvailable(latest, url) {
+                        latestVersion = latest
+                        latestUrl = url
+                    }
+                }
+            }
+            Switch {
+                text: qsTr("启动时检查更新")
+                checked: updater.enabled
+                onToggled: updater.enabled = checked
+            }
 
             Label { text: qsTr("播放"); color: "#7ec3f0"; font.bold: true }
             Switch {

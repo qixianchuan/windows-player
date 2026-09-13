@@ -66,6 +66,7 @@ if(Qt6_FOUND)
         src/bridge/DanmakuClient.cpp      # R19：弹弹play API（Q_OBJECT）
         src/bridge/MediaLibrary.cpp       # R15：媒体库（Q_OBJECT）
         src/bridge/PlayerController.cpp   # Q_OBJECT，AUTOMOC 自动处理
+        src/bridge/UpdateChecker.cpp      # R24：更新检查（Q_OBJECT）
         src/bridge/VideoRhiItem.cpp       # R5：GPU YUV 渲染（QML_ELEMENT 自动注册）
         src/core/AudioOutput.cpp
         src/core/AudioTempo.cpp
@@ -101,6 +102,8 @@ if(Qt6_FOUND)
     endif()
     # FFmpeg 头文件在 C++ 编译单元需要这两个宏（libavutil/common.h 显式 #error 检查）
     target_compile_definitions(player-app PRIVATE __STDC_CONSTANT_MACROS __STDC_LIMIT_MACROS)
+    # R24：构建期注入版本号，供 UpdateChecker 比较（与 project() 版本联动）
+    target_compile_definitions(player-app PRIVATE APP_VERSION="${PROJECT_VERSION}")
     # QML 文件与 CMakeLists 不同目录时必须重映射资源别名，否则 qmldir 注册的类型路径对不上
     set_source_files_properties(app/qml/Main.qml PROPERTIES QT_RESOURCE_ALIAS "Main.qml")
     qt_add_qml_module(player-app

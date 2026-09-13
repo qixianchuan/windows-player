@@ -4,9 +4,9 @@
 ;       （OpenWithProgids 注册到"打开方式"列表，不抢占用户默认选择）
 
 #define AppName "windows-player"
-#define AppVersion "0.9.0"
+#define AppVersion "1.0.0"
 #define AppId "{{8B7E1C42-5D3A-4E8B-9C21-7F0A2E4D6B13}}"
-#define DistDir "..\dist\windows-player-0.9.0-portable"
+#define DistDir "..\dist\windows-player-1.0.0-portable"
 
 [Setup]
 AppId={#AppId}

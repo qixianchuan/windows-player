@@ -7,6 +7,7 @@
 
 #include "bridge/MediaLibrary.h"
 #include "bridge/PlayerController.h"
+#include "bridge/UpdateChecker.h"
 #include "bridge/VideoRhiItem.h"
 
 #ifdef Q_OS_WIN
@@ -441,11 +442,13 @@ int main(int argc, char* argv[])
 
     PlayerController controller;
     MediaLibrary library; // R15：媒体库
+    UpdateChecker updater; // R24：更新检查（生命周期与 app 一致，QML 读开关/收提示）
 
     QQmlApplicationEngine engine;
     engine.addImageProvider(QLatin1String("videoframes"), controller.imageProvider());
     engine.rootContext()->setContextProperty(QLatin1String("controller"), &controller);
     engine.rootContext()->setContextProperty(QLatin1String("library"), &library);
+    engine.rootContext()->setContextProperty(QLatin1String("updater"), &updater);
     // 命令行传视频路径则启动即播放（M1 无人值守验证用；界面仍可 FileDialog 打开）
     engine.rootContext()->setContextProperty(
         QLatin1String("startupFile"),
@@ -453,6 +456,8 @@ int main(int argc, char* argv[])
     engine.loadFromModule("player", "Main");
     if (engine.rootObjects().isEmpty())
         return -1;
+    // R24：启动后 15s 再查更新——避开启动高峰，无网/404 静默
+    QTimer::singleShot(15000, &updater, [&updater] { updater.check(); });
 
 #ifdef Q_OS_WIN
     // R21-1：首实例安装 WM_COPYDATA 接收器（互斥量句柄故意不关，守住进程生命周期）
