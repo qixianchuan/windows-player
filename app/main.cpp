@@ -614,6 +614,40 @@ int main(int argc, char* argv[])
         }
     }
 
+    // WP_OPENCLOSE=<次数>：泄漏体检钩子（R23）——循环执行 open→play→stop，
+    // 用于对比循环前后进程私有字节/句柄数是否增长（FFmpeg/SDL 资源泄漏探测）。
+    // 与 WP_QUIT_AFTER 联用：循环结束后优雅退出，外部脚本收首尾采样。
+    const QString ocStr = qEnvironmentVariable("WP_OPENCLOSE");
+    if (!ocStr.isEmpty() && !engine.rootObjects().isEmpty()) {
+        bool okO = false;
+        const int ocN = ocStr.toInt(&okO);
+        if (okO && ocN > 0 && !playlistStr.isEmpty()) {
+            QStringList files = playlistStr.split(',', Qt::SkipEmptyParts);
+            for (QString& f : files)
+                f = f.trimmed();
+            if (!files.isEmpty()) {
+                auto* timer = new QTimer(&controller);
+                auto* done = new int(0);
+                QObject::connect(timer, &QTimer::timeout, &controller, [&controller, files, timer, ocN, done]() {
+                    if (*done >= ocN) {
+                        fprintf(stderr, "[openclose] 完成 %d 次开/关循环\n", *done);
+                        timer->stop();
+                        timer->deleteLater();
+                        delete done;
+                        return;
+                    }
+                    const QString& f = files[*done % files.size()];
+                    // open 内部会先 stop/close 上一个文件，连续 open 即反复
+                    // 走"关闭→重开"全路径，正是泄漏体检要压的路径
+                    controller.open(f);
+                    ++*done;
+                });
+                timer->start(3500); // 1.5s 播放 + 2s 余量，覆盖 reopen 全路径
+                fprintf(stderr, "[openclose] 开/关循环体检开始：%d 次\n", ocN);
+            }
+        }
+    }
+
     // WP_QUIT_AFTER=<秒>：N 秒后走窗口 close 流程优雅退出（持久化/soak 验证用，
     // 必须经 close() 触发 QML onClosing——直接 quit() 会绕过保存逻辑）
     const QString quitStr = qEnvironmentVariable("WP_QUIT_AFTER");

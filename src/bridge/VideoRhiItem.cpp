@@ -37,7 +37,10 @@ void VideoRhiItem::presentYuv(const uint8_t* const src[3], const int stride[3],
     const bool sizeChanged = frameW_.exchange(w) != w || frameH_.exchange(h) != h;
     if (sizeChanged)
         emit frameSizeChanged();
-    update(); // 安排一次渲染线程重绘（线程安全）
+    // presentYuv 由解码线程调用；QQuickItem::update() 只允许 GUI 线程，
+    // 直接调用会刷 "Updates can only be scheduled from GUI thread" 警告
+    // （长时间运行下实测可恶化为 0xc0000005 崩溃），必须排队投递
+    QMetaObject::invokeMethod(this, &QQuickItem::update, Qt::QueuedConnection);
 }
 
 void VideoRhiItem::setActive(bool on)
