@@ -1,5 +1,7 @@
 # 构建产物
 build/
+# 其它构建树（build-asan 调试 / build-rwdi 带调试信息）
+build-*/
 out/
 .vs/
 *.user
@@ -13,3 +15,9 @@ third_party/
 # 自动化验证截图（WP_SHOT 产物）
 wp_shot.png
 bb_shot*.png
+
+# 打包分发产物（scripts/package.ps1 生成，可再生；体积大不入库）
+dist/
+
+# soak / autotest 残留 pid 文件
+*.pid
