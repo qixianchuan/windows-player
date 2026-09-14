@@ -1,0 +1,12 @@
+# 行尾策略
+#
+# 本仓 core.autocrlf=true：文本文件入库存 LF、检出转 CRLF。
+# 但 shell 脚本必须保持 LF——bash 遇到 CRLF 会把 \r 当命令的一部分，
+# 直接报 "$'\r': command not found"（scripts/soak-analyze.sh 是仓库第一个 .sh）。
+# 这条规则与 autocrlf 无关，保证任何人 clone 出来都是 LF。
+*.sh text eol=lf
+
+# Windows 脚本/资源保持 CRLF（PS 两种都吃，这里只是显式声明，避免每次提交报 LF→CRLF 警告）
+*.ps1 text eol=crlf
+*.iss text eol=crlf
+*.rc  text eol=crlf
