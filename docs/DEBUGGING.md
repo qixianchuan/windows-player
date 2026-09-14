@@ -64,7 +64,7 @@ stderr 被设为**无缓冲**（`main.cpp:404`），所以重定向到文件是�
 | `[crash]` | 未处理异常 | 异常码 + 地址 + 符号栈（见 §7） |
 | `[audio]` | 打开设备 / EOF 退出循环 | `设备已打开: 44100Hz 2ch`；`audio_loop 退出循环 eof=? running=?` 判断是 EOF 还是被 stop |
 | `[video]` | 首帧到达 **RGB provider** | 兜底路径的锚点；**GPU 路径激活时不会打印**（见 `[rhi]`） |
-| `[rhi]` | GPU 渲染件 | 只在异常时打印：attach 失败 / shader 缺失 / shader 无效 → 回退 RGB 路径；**正常走 GPU 时没有正向日志** |
+| `[rhi]` | GPU 渲染件 | **首帧会打 `首帧 YUV WxH -> GPU 直渲路径激活`**（R24 收尾补的正向锚点，只打一次）；异常时另有 attach 失败 / shader 无效 → 回退 RGB 路径 |
 | `[demux]` | 每 1000 包统计 | 各流包数配比，判断某流是否被丢 |
 | `[hw]` | 硬解协商 | `D3D11VA 就绪 (d3d11)` / `不可用，软解` |
 | `[speed]` | 倍速切换 | `atempo 就绪: 2.00x`；EOF 时的尾部冲刷字节数 |
@@ -73,7 +73,7 @@ stderr 被设为**无缓冲**（`main.cpp:404`），所以重定向到文件是�
 | `[danmaku]` | 弹幕匹配 | `match: <文件名> hash=...`、`响应 success=1`、`弹幕 N 条` |
 | `[thumb]` / `[jumplist]` | 桌面集成 | 任务栏按钮/JumpList 注册的 HRESULT（`0x80070005` = 拒绝访问，非致命） |
 | `[playlist]` | EOF 换片 | `EOF -> 下一集 2/3`、`列表播完` |
-| `[library]` / `[rhi]` / `[r2]` | 媒体库 / GPU 渲染 / 状态保存 | 状态落盘内容：`saveAllState: recent=4 volume=0.00 speed=2.00` |
+| `[library]` / `[r2]` | 媒体库 / 状态保存 | `扫描 <目录>`；状态落盘内容：`saveAllState: recent=4 volume=0.00 speed=2.00` |
 
 ## 3. 自动化钩子
 
@@ -88,6 +88,7 @@ stderr 被设为**无缓冲**（`main.cpp:404`），所以重定向到文件是�
 | `WP_LOOP` | `1` | 列表循环（依赖 `WP_PLAYLIST`） |
 | `WP_SHOT` | `秒[,路径]` | N 秒后应用内 `grabWindow` 自截 PNG（外部抓不到 D3D 交换链，只能用同管线截） |
 | `WP_LIBRARY_SCAN` | 目录 | 启动即扫描媒体库目录 |
+| `WP_FFMPEG_DIR` | 目录 | 显式指定 ffmpeg/ffprobe 所在目录（默认：exe 同目录 → 仓库 `third_party/ffmpeg/bin`；第三方包换位置时用） |
 | `WP_SEEK_STRESS` | 次数 | 每 200ms 随机 seek，压 seek 路径 |
 | `WP_OPENCLOSE` | 次数 | 连续 open（反复压 stop/close 全路径），配 `WP_QUIT_AFTER` 收尾 |
 | `WP_QUIT_AFTER` | 秒 | N 秒后正常退出（`close()` 路径，考状态落盘） |
@@ -183,11 +184,22 @@ bash scripts/soak-analyze.sh "$env:TEMP\leak.log" "$env:TEMP\leak_mem.csv"
 ### 7.2 只有裸 RVA 时 → `scripts\resolve_rva.py`
 
 ```powershell
-python scripts\resolve_rva.py build\Release\player-app.map
+# 直接传 RVA（十六进制；崩溃日志里 player-app.exe+0x3624 的 +0x 后面那段）
+python scripts\resolve_rva.py 0x3624 0x4a2e
+
+# 可带标签，方便对着多份崩溃报告看
+python scripts\resolve_rva.py 0x11adc="崩溃#10" 0xf3fc
+
+# 换 map（比如 RelWithDebInfo 构建树）
+python scripts\resolve_rva.py --map build-rwdi\RelWithDebInfo\player-app.map 0x3624
+
+# 不带 RVA：只打印 map 概况（首选基址 / .text RVA / 符号数），用于确认 map 能不能用
+python scripts\resolve_rva.py
 ```
 
-解析 map 的 `section-0001` 符号表、推出 text RVA，把**写死在脚本第 36-37 行列表里**的 RVA
-逐个反解成 `符号 + 偏移 (span)`。要查新地址就先改那几行（当前是一次性脚本，没做成命令行传参）。
+它解析 map 的 `section-0001` 符号表，从 map 头部读"首选基址"、推出 `.text` RVA，
+再把传入的 RVA 逐个反解成 `符号 + 段内偏移 (span)`；符号落在 span 之外会额外警告
+（提示该 RVA 可能不属于本次构建）。
 
 > **⚠️ 铁律：map 必须与崩溃的那个 exe 同一次链接产出。**
 > 反解结果是否可信，先用 `ls -l build\Release\player-app.map player-app.exe` 对时间戳——
@@ -214,7 +226,7 @@ python scripts\poison_check.py build\Release\player-app.exe
 
 | 症状 | 先看 | 常见根因 |
 |---|---|---|
-| 黑屏 | `[rhi]` 有无 attach/shader 报错、`[video] 首帧到达 provider`（**仅 RGB 回退路径**会打）、`[qml] requestImage` | 帧回调没接上、GPU 渲染件未 attach 或被回退、provider 没被 QML 取图 |
+| 黑屏 | `[rhi] 首帧 YUV WxH` 有没有（**GPU 路径的正向锚点**）、`[video] 首帧到达 provider`（**仅 RGB 回退路径**会打）、`[rhi]` 有无 attach/shader 报错 | 帧回调没接上（两条锚点都没有）、GPU 渲染件未 attach 或被回退、provider 没被 QML 取图 |
 | 有画面没声音 | `[audio] 设备已打开`、`underruns`、`[audio] audio_loop 退出循环` | 设备打开失败被静默降级、缓冲clear后没恢复、时钟基准错乱 |
 | seek 后花屏/位置错 | `[seek] -> ... 完成`、`[sync]` | seek 三件套漏做（清两队列 + flush 解码器 + 清音频缓冲） |
 | 崩溃 | `[crash]` 栈 → `resolve_rva.py` | 跨线程 UI 调用、悬垂引用捕获、flush 线程错位（见 PITFALLS） |

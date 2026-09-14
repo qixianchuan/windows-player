@@ -25,7 +25,6 @@ public:
 
     // 视频线程调用：深拷贝一帧（YUV420 系平面），随后安排重绘
     void presentYuv(const uint8_t* const src[3], const int stride[3], int w, int h);
-    void setActive(bool on);
 
     int frameWidth() const { return frameW_; }
     int frameHeight() const { return frameH_; }
@@ -47,6 +46,7 @@ private:
     Frame pending_;        // gui 线程写（mu_），renderer synchronize 读
     QMutex mu_;
     std::atomic<bool> active_{false};
+    std::atomic<bool> firstFrameLogged_{false}; // 首帧日志只打一次（黑屏排查的正向锚点）
     std::atomic<int> frameW_{0}, frameH_{0};
 };
 

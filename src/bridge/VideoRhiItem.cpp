@@ -21,6 +21,11 @@ void VideoRhiItem::presentYuv(const uint8_t* const src[3], const int stride[3],
                               int w, int h)
 {
     active_.store(true); // 有帧到达即进入绘制状态（render() 的 if(active_) 门）
+    // 首帧正向锚点：GPU(YUV→Rhi) 与 RGB(provider) 是两条静默切换的路径，
+    // 而 "[video] 首帧到达 provider" 只在 RGB 回退路径打印。黑屏时靠这行判断
+    // GPU 路径到底有没有收到帧（有它=帧到了渲染端，问题在 QML 层或着色器）
+    if (!firstFrameLogged_.exchange(true))
+        fprintf(stderr, "[rhi] 首帧 YUV %dx%d -> GPU 直渲路径激活\n", w, h);
     {
         QMutexLocker lk(&mu_);
         pending_.valid = true;
@@ -41,12 +46,6 @@ void VideoRhiItem::presentYuv(const uint8_t* const src[3], const int stride[3],
     // 直接调用会刷 "Updates can only be scheduled from GUI thread" 警告
     // （长时间运行下实测可恶化为 0xc0000005 崩溃），必须排队投递
     QMetaObject::invokeMethod(this, &QQuickItem::update, Qt::QueuedConnection);
-}
-
-void VideoRhiItem::setActive(bool on)
-{
-    active_.store(on);
-    update();
 }
 
 QQuickRhiItemRenderer* VideoRhiItem::createRenderer()

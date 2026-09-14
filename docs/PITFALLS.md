@@ -63,24 +63,29 @@
 | 忽略规则静默失效 | **`.gitignore` 不支持行尾注释**：`build-*/   # 注释` 会把 `#` 之后全当成模式的一部分 → 规则不生效。必须注释独占一行；改完用 `git check-ignore -v <path>` 逐条验证 |
 | 反解崩溃地址对不上符号 | `player-app.map` 必须与崩溃的 exe **同一次链接产出**；map 比 exe 旧就是错的。已给 player-app 开 `/MAP` |
 
-## 5. 待修清单（2026-09-13 补写文档时体检发现，尚未处理）
+## 5. 文档体检待修项（2026-09-13 体检发现 → 2026-09-14 已清账）
 
-> 都是"不影响当前使用但会误导/将来会踩"的小问题，建议按 R41（自动化测试补全）/ R42（文档收官）一并清掉。
+> 2026-09-13 补写文档时体检出 12 项"不影响使用但会误导 / 将来会踩"的问题，2026-09-14 一次性清完，
+> 记为 **R24 收尾**（R25 已被 libass 占用）。下表保留体检时的**原始描述**，便于日后回溯
+> "当时为什么这么改"。
 
-| 问题 | 位置 | 影响 | 建议 |
-|---|---|---|---|
-| 控制栏第一个按钮文案是 **"R2验证"**，实际行为=打开文件 | `Main.qml:433-436` | 1.0 界面里像遗留调试按钮（R2 的验证入口没改回来） | 文案改回"打开文件" |
-| 媒体库进度角标恒不显示 | `MediaLibrary::updatePosition`（`MediaLibrary.h:23`/`.cpp:182`）**全项目无调用者**，而 `Main.qml:973-988` 在读它 | 卡片缩略图上的续播进度不出现 | 在播放位置变化时调一次（注意跨线程，见铁律 #5） |
-| 丢帧阈值注释与实现不符 | `VideoPlayer.cpp:445` 注释写"落后超 0.04s 丢帧"，实际 `kDropThreshold = 0.10` | 误导调参 | 改注释 |
-| 硬编码开发机绝对路径 | `MediaLibrary.cpp:57` 的 `C:/Users/ASUS/...` | 换机/发布后行为异常 | 改为配置/相对路径 |
-| AppID 与更新源身份不一致 | `main.cpp:255` 用 `AtomGit.windows-player`，而 `UpdateChecker.cpp:44` 指向 gitee 仓库 | 任务栏/通知显示名不一致 | 统一 |
-| 死代码：重复计算 | `VideoPlayer.cpp:330-333` 算出的 `st/pts` 未被使用（下一行重算） | 冗余 | 删 |
-| 死代码：无调用者 | `VideoRhiItem::setActive`、`PlayerController::perf()`、`AudioOutput::is_open()` | 冗余 | 删或接线 |
-| 空转通配扫描 | `MediaLibrary.cpp:132-137` 先 `entryList` 拿到 `files` 又 `Q_UNUSED` 丢弃 | 多做一次 IO | 删 |
-| 重复 include | `PlayerController.cpp:12-13`（`<algorithm>` 两次）、`main.cpp:22`/`:58`（`<memory>` 两次） | 无 | 清 |
-| 崩溃反解脚本需改源码 | `scripts/resolve_rva.py:36-37` 把待查 RVA 写死在列表里 | 每次排查要编辑脚本 | 改成命令行传参 |
-| GPU 路径首帧没有正向日志 | `VideoRhiItem::presentYuv`（`VideoRhiItem.cpp:20`）首次调用不打印，而 `[video] 首帧到达 provider` **只在 RGB 回退路径**出现 | 黑屏排查时无法判断 GPU 路径是否真的收到了帧（两条路径静默切换） | 在首次 `presentYuv` 打一行 `[rhi] 首帧 YUV WxH` |
-| 当前 `settings.json` 里 `volume: 0` | 用户数据目录 | 启动即静音，容易被误判成"没声音" | 非 bug，调回音量即可 |
+| 问题（体检时的原文） | 位置 | 处理 |
+|---|---|---|
+| 控制栏第一个按钮文案是 **"R2验证"**，实际行为=打开文件 | `Main.qml:433` | ✅ 文案改回"打开文件" |
+| 媒体库进度角标恒不显示：`updatePosition` 全项目无调用者 | `MediaLibrary::updatePosition` ↔ `Main.qml:973` | ✅ 接线（`main.cpp` 起 5s 节流定时器）。**不能**直接接 `positionChanged`——它是**每帧**（且在解码线程）发射的，直连会变成每帧写一次 library.json |
+| 同上：路径口径不一致（体检时未发现，接线时才暴露） | `MediaLibrary::find` | ✅ 新增 `samePath()` 归一比较（`C:/a.mp4` vs `C:\a.mp4`，且 Windows 大小写不敏感）。不修的话，"打开文件"（`QUrl::toString` 给正斜杠）播的片子与库里反斜杠条目永远匹配不上，进度照样挂不上 |
+| 丢帧阈值注释与实现不符（注释写 0.04s，实际 `kDropThreshold = 0.10`） | `VideoPlayer.cpp:445` | ✅ 注释改为与实现一致 |
+| 硬编码开发机绝对路径 | `MediaLibrary::toolPath` | ✅ 删除；只留 exe 同目录 + 相对仓库路径（`build/<cfg>/../../third_party/ffmpeg/bin`），新增 `WP_FFMPEG_DIR` 显式覆盖 |
+| AppID 与仓库身份不一致（`AtomGit.windows-player`，仓库那个时期还在 AtomGit） | `main.cpp` `JumpList::kAppId` | ✅ 统一为 `Qixianchuan.WindowsPlayer`；并给 `ensureShortcut()` 加 AppID 校验——**不一致就重建 .lnk**。只改常量不重建的话，旧 AppID 会留在快捷方式里，`AppendCategory` 静默失败（跳列表直接消失） |
+| 死代码：`st/pts` 重复计算（下一行 `handle_audio_frame` 内部重算） | `VideoPlayer.cpp:330` | ✅ 删 |
+| 死代码：`VideoRhiItem::setActive` / `PlayerController::perf()` / `AudioOutput::is_open()` 无调用者 | 三处 | ✅ 全删。`setActive` 还顺手消掉一个隐患：它是唯一会在**非 GUI 线程**调 `update()` 的函数（违反铁律 #5，参见 §0） |
+| 空转通配扫描（`entryList` 拿到的 `files` 立刻 `Q_UNUSED`） | `MediaLibrary::scan` | ✅ 删 |
+| 重复 include（`<algorithm>`、`<memory>` 各出现两次） | `PlayerController.cpp` / `main.cpp` | ✅ 清 |
+| 崩溃反解脚本把待查 RVA 写死在源码列表里，每次排查都要改脚本 | `scripts/resolve_rva.py` | ✅ 改 argparse：`resolve_rva.py 0x3624 0x4a2e`，可带 `=标签`、可 `--map` 换 map；并从 map 头部解析"首选基址"而非硬编码 `0x140000000` |
+| GPU 路径首帧没有正向日志（黑屏时无法判断 GPU 是否真收到帧） | `VideoRhiItem::presentYuv` | ✅ 首帧打一行 `[rhi] 首帧 YUV WxH -> GPU 直渲路径激活`（原子标志保证只打一次） |
+
+**有意不处理的**：当前 `settings.json` 里 `volume: 0` —— 那是用户自己的音量设置而不是缺陷，
+只是启动即静音容易被误判成"没声音"。
 
 ## 6. 稳定性专项轮次索引
 

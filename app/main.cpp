@@ -54,8 +54,10 @@ LONG WINAPI wpCrashHandler(EXCEPTION_POINTERS* ep)
 namespace {
 constexpr PROPERTYKEY kPKEY_Title = {
     {0xf29f85e0, 0x4ff9, 0x1068, {0xab, 0x91, 0x08, 0x00, 0x2b, 0x27, 0xb3, 0xd9}}, 2};
+// System.AppUserModel.ID（pid 5）：.lnk 与进程靠它关联（跳列表/任务栏分组）
+constexpr PROPERTYKEY kPKEY_AppUserModelId = {
+    {0x9f4c2855, 0x9f79, 0x4b39, {0xa8, 0xd0, 0xe1, 0xd4, 0x2d, 0xe1, 0xd5, 0xf3}}, 5};
 } // namespace
-#include <memory>
 
 #include <QDir>
 #include <QPainter>
@@ -252,11 +254,40 @@ private:
 // 点击条目即以新文件启动进程，再由 R21-1 单实例转发给首实例播放，闭环成立
 class JumpList {
 public:
-    static constexpr wchar_t kAppId[] = L"AtomGit.windows-player";
+    // 稳定身份串：任务栏分组 / 跳列表 / 通知都按它索引。**一旦发布不要再改**
+    // （Windows 按 AppID 把固定项与进程分组，改了等于换身份，会让已固定项另起一个图标）。
+    // 历史值 "AtomGit.windows-player" 是仓库还在 AtomGit 时的遗留，迁到 gitee 后统一如下。
+    static constexpr wchar_t kAppId[] = L"Qixianchuan.WindowsPlayer";
 
     static void setAppId()
     {
         SetCurrentProcessExplicitAppUserModelID(kAppId);
+    }
+
+    // 读回已存在 .lnk 里的 AppUserModelID（读不到返回空串）
+    static QString shortcutAppId(const QString& lnk_path)
+    {
+        Microsoft::WRL::ComPtr<IShellLink> link;
+        if (FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
+                                    IID_PPV_ARGS(link.ReleaseAndGetAddressOf()))))
+            return {};
+        Microsoft::WRL::ComPtr<IPersistFile> pf;
+        if (FAILED(link.As(&pf)))
+            return {};
+        if (FAILED(pf->Load(reinterpret_cast<LPCOLESTR>(lnk_path.utf16()), STGM_READ)))
+            return {};
+
+        Microsoft::WRL::ComPtr<IPropertyStore> store;
+        if (FAILED(link.As(&store)))
+            return {};
+        PROPVARIANT pv;
+        PropVariantInit(&pv);
+        QString out;
+        if (SUCCEEDED(store->GetValue(kPKEY_AppUserModelId, &pv))
+            && pv.vt == VT_LPWSTR && pv.pwszVal)
+            out = QString::fromWCharArray(pv.pwszVal);
+        PropVariantClear(&pv);
+        return out;
     }
 
     // 跳列表要求 AppID 关联到一个"已安装"的快捷方式（.lnk 内写入相同 AppID），
@@ -271,9 +302,14 @@ public:
         const QString lnk_path = QString::fromWCharArray(start_menu)
             + QStringLiteral("\\windows-player.lnk");
 
-        // 快捷方式已存在且 exe 未移动则跳过（AppID 已在内部，无需重写）
-        if (QFileInfo::exists(lnk_path))
-            return;
+        if (QFileInfo::exists(lnk_path)) {
+            if (shortcutAppId(lnk_path) == QString::fromWCharArray(kAppId))
+                return; // 已装且 AppID 一致，无需重写
+            // AppID 变了：必须重建，否则 lnk 里留着旧 AppID，AppendCategory 静默失败
+            QFile::remove(lnk_path);
+            fprintf(stderr, "[jumplist] 快捷方式 AppID 过期，重建 %s\n",
+                    lnk_path.toUtf8().constData());
+        }
 
         Microsoft::WRL::ComPtr<IShellLink> link;
         HRESULT hr = CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
@@ -286,9 +322,7 @@ public:
         if (SUCCEEDED(link->QueryInterface(IID_PPV_ARGS(&props)))) {
             PROPVARIANT pv;
             if (SUCCEEDED(InitPropVariantFromString(kAppId, &pv))) {
-                PROPERTYKEY pk_appid = {
-                    {0x9f4c2855, 0x9f79, 0x4b39, {0xa8, 0xd0, 0xe1, 0xd4, 0x2d, 0xe1, 0xd5, 0xf3}}, 5};
-                props->SetValue(pk_appid, pv);
+                props->SetValue(kPKEY_AppUserModelId, pv);
                 PropVariantClear(&pv);
             }
             props->Commit();
@@ -458,6 +492,27 @@ int main(int argc, char* argv[])
         return -1;
     // R24：启动后 15s 再查更新——避开启动高峰，无网/404 静默
     QTimer::singleShot(15000, &updater, [&updater] { updater.check(); });
+
+    // R24 收尾：媒体库续播进度联动（此前 MediaLibrary::updatePosition 全项目无调用者，
+    // 导致卡片进度角标恒不显示）。positionChanged 是**每帧**（解码线程）发射的，
+    // 直接接会每帧写一次 library.json —— 这里用 5s 主线程节流，且只在位置有效时落盘。
+    // 顺带过滤"刚开播"（<1s）与"已停/EOF"（currentFilePath() 已清空）两种无效态。
+    {
+        auto* posTimer = new QTimer(&controller); // 随 controller 生命周期
+        posTimer->setInterval(5000);
+        QObject::connect(posTimer, &QTimer::timeout, &library,
+                         [&controller, &library] {
+            const QString path = controller.currentFilePath();
+            const double dur = controller.duration();
+            if (path.isEmpty() || dur <= 0)
+                return;
+            const double pos = controller.position();
+            if (pos < 1.0)
+                return;
+            library.updatePosition(path, pos);
+        });
+        posTimer->start();
+    }
 
 #ifdef Q_OS_WIN
     // R21-1：首实例安装 WM_COPYDATA 接收器（互斥量句柄故意不关，守住进程生命周期）

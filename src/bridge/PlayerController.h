@@ -57,20 +57,6 @@ public:
     // 倍速（M4）：0.25~4.0，atempo 变速不变调；R2 起由本类记忆
     Q_INVOKABLE void setSpeed(float s);
     Q_INVOKABLE double audioClock() const { return player_.audio_clock(); } // M3 诊断
-    // R20：性能面板数据（QML 每 500ms 拉一次）
-    Q_INVOKABLE QVariantMap perf() const
-    {
-        return QVariantMap{
-            { "fps", player_.real_fps() },
-            { "decodeMs", player_.decode_ms() },
-            { "dropped", (double)player_.video_dropped() },
-            { "vq", (double)player_.vq_size() },
-            { "aq", (double)player_.aq_size() },
-            { "underruns", (double)player_.audio_underruns() },
-            { "audioBuf", player_.audio_buffered() },
-            { "hw", hwDecode_ },
-        };
-    }
     // R20：性能面板多行文本（等宽字体直接展示）
     Q_INVOKABLE QString perfText() const
     {
@@ -103,6 +89,9 @@ public:
 
     // R2：最近播放
     Q_INVOKABLE void clearRecent();
+    // R24 收尾：媒体库续播进度联动用——当前正在播的文件（EOF/stop 后会清空，空串即无效）。
+    // 返回的路径与媒体库条目同口径（绝对路径 + 反斜杠），可直接喂 MediaLibrary::updatePosition
+    QString currentFilePath() const { return currentPath_; }
     // R2：窗口尺寸由 QML 变化时同步进来（落盘推迟到 saveAllState）
     Q_INVOKABLE void setWindowSize(int w, int h);
 

@@ -431,7 +431,7 @@ ApplicationWindow {
                     spacing: 10
 
                     Button {
-                        text: qsTr("R2验证")
+                        text: qsTr("打开文件")
                         onClicked: fileDialog.open()
                     }
                     // M5：导入整个文件夹（按名称排序入列，自动连播）

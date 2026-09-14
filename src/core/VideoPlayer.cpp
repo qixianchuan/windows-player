@@ -327,10 +327,7 @@ void VideoPlayer::audio_loop()
         av_packet_free(&pkt);
 
         while (avcodec_receive_frame(acodec_, aframe_) == 0) {
-            const AVStream* st = fmt_->streams[audio_stream_];
-            double pts = aframe_->pts == AV_NOPTS_VALUE
-                ? -1.0
-                : av_q2d(st->time_base) * aframe_->pts;
+            // pts 的换算在 handle_audio_frame 内部做（同一算式，别在这里重复算）
             handle_audio_frame(aframe_);
         }
     }
@@ -442,8 +439,8 @@ enum AVPixelFormat VideoPlayer::get_hw_format(AVCodecContext* ctx, const enum AV
 void VideoPlayer::video_loop()
 {
     const double frame_dur = 1.0 / fps_;
-    // 同步阈值（ffplay 同款思路）：落后超 1 帧时长且超过 0.04s 丢帧；超前则等待
-    constexpr double kDropThreshold = 0.10; // 落后超过 100ms 才丢，容忍轻微抖动
+    // 同步阈值（ffplay 同款思路）：落后超过 kDropThreshold 才丢帧，超前则等待
+    constexpr double kDropThreshold = 0.10; // 100ms ≈ 25fps 下 2.5 帧，容忍轻微抖动
 
     while (running_) {
         {

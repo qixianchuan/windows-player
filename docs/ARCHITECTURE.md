@@ -68,6 +68,8 @@ build\Release\player-app.exe <视频文件>
 - `WP_SPEED=<倍率>`：启动即设定倍速（atempo）
 - `WP_PLAYLIST=<路径1,路径2,...>`：启动入列并播第一集（EOF 连播验证）
 - `WP_SHOT=<秒>[,路径]`：N 秒后 grabWindow 自截 PNG（黑屏验证）
+- `WP_LIBRARY_SCAN=<目录>`：启动即扫描媒体库；`WP_FFMPEG_DIR=<目录>`：指定 ffmpeg/ffprobe 位置
+- 全量清单（含 `WP_LOOP` / `WP_OPENCLOSE` / `WP_QUIT_AFTER` / `WP_SEEK_STRESS`）见 [DEBUGGING.md](DEBUGGING.md) §3
 - stderr 诊断：`[sync]` 每 5s 打印 video/audio 时钟与 drift；`[speed]`、`[seek]`、`[playlist]`、`[audio]`、`[video]` 各阶段日志
 
 内核单元测试（不依赖声卡/Qt）：

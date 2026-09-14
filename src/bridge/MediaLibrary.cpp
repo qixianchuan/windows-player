@@ -33,6 +33,19 @@ QStringList videoExts()
     return {".mp4", ".mkv", ".avi", ".mov", ".webm", ".flv", ".ts"};
 }
 
+// 路径比较口径：同一个文件可能以 "C:\a\b.mp4"（扫描/媒体库落盘）与
+// "C:/a/b.mp4"（FileDialog 的 QUrl::toString）两种形态出现，Windows 还大小写不敏感。
+// 显示与存储仍用原生分隔符，只在比较时归一——否则"打开文件"播的片子续播进度挂不上。
+QString normPath(const QString& p)
+{
+    return QDir::toNativeSeparators(p);
+}
+
+bool samePath(const QString& a, const QString& b)
+{
+    return QString::compare(normPath(a), normPath(b), Qt::CaseInsensitive) == 0;
+}
+
 } // namespace
 
 MediaLibrary::MediaLibrary(QObject* parent)
@@ -48,14 +61,17 @@ MediaLibrary::MediaLibrary(QObject* parent)
 
 QString MediaLibrary::toolPath(const char* exe) const
 {
-    // 便携包：exe 同目录；开发环境：third_party
+    // 便携包：exe 同目录；开发环境：exe 在 build/<cfg>/ 下，上跳两级即仓库根。
+    // 可用 WP_FFMPEG_DIR 显式覆盖（第三方包换位置时用）——不再写死开发机绝对路径
     const QString app = QCoreApplication::applicationDirPath();
     const QString name = QString::fromUtf8(exe);
-    const QStringList bases = {
+    QStringList bases = {
         app,
-        app + "/../../third_party/ffmpeg/bin",
-        QStringLiteral("C:/Users/ASUS/Desktop/code/windows-player/third_party/ffmpeg/bin")
+        QDir::cleanPath(app + "/../../third_party/ffmpeg/bin")
     };
+    const QString envDir = qEnvironmentVariable("WP_FFMPEG_DIR");
+    if (!envDir.isEmpty())
+        bases.prepend(envDir);
     for (const QString& base : bases) {
         const QString p = QDir(base).filePath(name);
         if (QFileInfo::exists(p))
@@ -72,7 +88,7 @@ QString MediaLibrary::titleOf(const QString& path)
 QVariantMap* MediaLibrary::find(const QString& path)
 {
     for (auto& e : entries_)
-        if (e.value("path").toString() == path)
+        if (samePath(e.value("path").toString(), path))
             return &e;
     return nullptr;
 }
@@ -129,11 +145,6 @@ void MediaLibrary::setLastDir(const QString& d)
 void MediaLibrary::scan(const QString& dir)
 {
     setLastDir(dir);
-    const QStringList files =
-        QDir(dir).entryList(QStringList() << "*"
-                                          << "*",
-                             QDir::Files);
-    Q_UNUSED(files);
     // 用通配会带出非视频文件，改为枚举后按扩展名过滤
     QStringList added;
     for (const QFileInfo& fi :

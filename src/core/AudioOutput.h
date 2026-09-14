@@ -56,7 +56,6 @@ public:
 
     uint64_t bytes_written() const { return bytes_written_.load(); }
     uint64_t underruns() const { return underruns_.load(); }
-    bool is_open() const { return dev_ != 0; }
 
 private:
     static void sdl_callback(void* userdata, uint8_t* stream, int len);

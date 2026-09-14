@@ -10,7 +10,6 @@
 #include <QStringDecoder>
 #include <QTimer>
 #include <algorithm>
-#include <algorithm>
 
 namespace {
 

@@ -291,6 +291,7 @@
 - [x] 启动时异步 GET Gitee Release latest 版本号，比较后仅提示（设置页可关）。（UpdateChecker：启动 15s 后 8s 超时异步查，404/无网静默，开关持久化 update.json，APP_VERSION 编译期注入）
 - [x] 发布清单执行：package.ps1 产出便携包 + Inno 安装包。（便携 zip 87MB + setup exe 63MB，解包后约 211MB；installer.iss 版本/目录同步 1.0.0；双包运行冒烟按用户要求跳过）
 - 验收：无网环境不阻塞启动；提示文案在关于页可见。✅（提示横幅仅在有新版本时出现；生效前提是仓库发首个 Release）
+- [x] **R24 收尾**（2026-09-14）：清掉 2026-09-13 文档体检出的 12 项待修问题——控制栏"R2验证"文案、媒体库续播未接线（含路径口径归一）、硬编码开发机路径、AppID 身份统一（含 .lnk 迁移）、死代码与重复 include、`resolve_rva.py` 参数化、GPU 首帧正向日志。逐项处理结论见 [PITFALLS.md](PITFALLS.md) §5。
 
 ### R25 — libass 特效字幕落地（R14 遗留）
 
