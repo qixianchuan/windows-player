@@ -47,7 +47,8 @@
 | 现象 | 根因与修法 |
 |---|---|
 | 满屏语法错误（C2059/C2065，连 STL 头都报错） | 源码是 UTF-8，**不链 Qt 的 target 不会继承 Qt6::Core 的 `/utf-8`**，MSVC 按码页 936 解析中文注释会吃掉行尾换行 → 必须显式 `target_compile_options(... /utf-8)`（`probe`/`wp-core-tests`/`wp-srt-tests` 都有） |
-| `MSB6001: 已添加项。字典中的关键字"Path"所添加的关键字"PATH"` | 进程环境里存在**大小写重复**的变量（`Path`/`PATH`、`HTTP_PROXY`/`http_proxy`…），.NET 用大小写敏感表装载 env 直接抛异常。构建前先去重（见 DEBUGGING 或 shell 里清理） |
+| `MSB6001: 已添加项。字典中的关键字"Path"所添加的关键字"PATH"` | 进程环境里存在**大小写重复**的变量（`Path`/`PATH`、`HTTP_PROXY`/`http_proxy`…），.NET 用大小写敏感表装载 env 直接抛异常。构建前先去重（见 DEBUGGING 或 shell 里清理）。**同一个坑还会打中 `Start-Process -RedirectStandard*`**（它内部同样装 env）——表现为启动的进程句柄/工作集读出来是 0 或空、stderr 重定向文件 0 字节，看起来像"程序没跑"，其实是 Start-Process 抛了没被看见的异常 |
+| `.ps1` 改动后报莫名语法错误 | PowerShell 5.1 对**无 BOM 的 UTF-8 脚本按本地码页(936)解析**，中文注释的字节会吃掉行尾换行/引号 → 连带报一堆"表达式无效/缺少终止符"。仓里 `package.ps1` 是带 BOM 的，新写的 `.ps1` 必须同样**存成 UTF-8 with BOM**（脚本类文件与 C++ 的 `/utf-8` 是同一个坑的两副面孔） |
 | 单测"改了代码还是绿的" | `EXCLUDE_FROM_ALL` 的 target 不在 ALL 里，`cmake --build build` 不会重建它们 → 必须显式 `--target wp-core-tests` |
 | 命令行看日志中文乱码 | 中文 Windows 控制台码页是 GBK；源码 UTF-8 → MSVC 按 936 存字面量，重定向出来的字节按 UTF-8 读才对。排查只认 ASCII 关键字即可 |
 | 重新构建时 Qt 找不到 | 用 `aqt install-qt windows desktop 6.8.3 win64_msvc2022_64 --archives qtbase qtdeclarative -O third_party/qt`（免登录） |
@@ -78,7 +79,6 @@
 | 空转通配扫描 | `MediaLibrary.cpp:132-137` 先 `entryList` 拿到 `files` 又 `Q_UNUSED` 丢弃 | 多做一次 IO | 删 |
 | 重复 include | `PlayerController.cpp:12-13`（`<algorithm>` 两次）、`main.cpp:22`/`:58`（`<memory>` 两次） | 无 | 清 |
 | 崩溃反解脚本需改源码 | `scripts/resolve_rva.py:36-37` 把待查 RVA 写死在列表里 | 每次排查要编辑脚本 | 改成命令行传参 |
-| soak runner 未入库 | 当时是临时脚本，见 [SOAK-R23.md](SOAK-R23.md) §1 | 下次长跑要重写 | 补 `scripts/soak.ps1`（时长/采样间隔/CSV 参数化） |
 | GPU 路径首帧没有正向日志 | `VideoRhiItem::presentYuv`（`VideoRhiItem.cpp:20`）首次调用不打印，而 `[video] 首帧到达 provider` **只在 RGB 回退路径**出现 | 黑屏排查时无法判断 GPU 路径是否真的收到了帧（两条路径静默切换） | 在首次 `presentYuv` 打一行 `[rhi] 首帧 YUV WxH` |
 | 当前 `settings.json` 里 `volume: 0` | 用户数据目录 | 启动即静音，容易被误判成"没声音" | 非 bug，调回音量即可 |
 

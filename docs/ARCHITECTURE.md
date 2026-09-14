@@ -1,4 +1,4 @@
-# 架构说明（随迭代更新，最后修订：2026-09-13，R23/R24 追加）
+# 架构说明（随迭代更新，最后修订：2026-09-14，R23/R24 章节 + 验证脚本入库复核）
 
 ## 分层
 
@@ -162,7 +162,7 @@ seek/reopen 后 atempo 图重建的样本残留。**列入下批优先**。
 
 | 项 | 结果 |
 |---|---|
-| 1h `WP_LOOP=1` soak | 1086 次 EOF 换片 **0 崩溃**；drift 稳态 avg -0.069s；句柄 1862→1547（不增反降）；工作集 ~185MB 走平（缓存预热，非无界增长） |
+| 1h `WP_LOOP=1` soak | 1086 次 EOF 换片 **0 崩溃**；drift 稳态 avg -0.063s（718 次采样均值，复算见 `scripts/soak-analyze.sh`）；句柄 1862→1547（不增反降）；工作集 ~185MB 走平（缓存预热，非无界增长） |
 | 200 次 open/close 泄漏体检 | 句柄 1865→1866 零增长——open/close 全路径无 FFmpeg/SDL 资源泄漏 |
 
 ### 跨线程 update() 崩溃（体检中实测恶化的真问题）
@@ -181,9 +181,11 @@ seek/reopen 后 atempo 图重建的样本残留。**列入下批优先**。
 
 - `WP_OPENCLOSE=<N>` 钩子（main.cpp）：定时器连续 `controller.open()`，借其内部
   "先 stop/close 上一个"反复压 reopen 全路径；与 `WP_QUIT_AFTER` 联动优雅退出。
-- 外部 runner（Temp 下 soak_r23_run.ps1 / leak_r23_run.ps1）：**必须经 WMI
-  `Win32_Process.Create` 拉起**——bash 会话的 nohup/Start-Process 子进程会随会话回收；
-  runner 自带 10s 采样工作集/句柄到 CSV，60min 到点强杀收尾。
+- runner 已入库（原在 Temp 下，2026-09-14 抢救 + 参数化 + 短程自检）：
+  `scripts/soak.ps1`（长跑采样）、`scripts/leakcheck.ps1`（open/close 泄漏体检）、
+  `scripts/soak-analyze.sh`（从日志+CSV 出判据，两种 CSV 列数自适应）。
+- **长跑必须经 WMI `Win32_Process.Create` 拉起**——bash 会话的 nohup/Start-Process 子进程
+  会随会话回收；runner 自带采样工作集/句柄到 CSV，到点强杀收尾。
 
 ## R24 更新检查（2026-09-13）
 

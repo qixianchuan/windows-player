@@ -126,14 +126,20 @@ build\Release\wp-srt-tests.exe
 
 ## 5. soak 长跑（1 小时，验收稳定性）
 
-方法（R23 实际用的）：
+方法（runner 已入库，2026-09-14 短程自检通过）：
 
-1. 3 个短片循环 + `WP_LOOP=1 WP_SPEED=2.0`，高频走 reopen / atempo 重建路径
-2. **外部 runner**（PowerShell + WMI，**脱离会话**启动，避免被终端关闭带走）每 10s 采样
-   进程工作集与句柄数
-3. 跑满 60 分钟后强杀收尾，把 stderr 与采样序列一起分析
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\soak.ps1 -Minutes 60                 # 默认 3 集循环 + 2x
+powershell -ExecutionPolicy Bypass -File scripts\soak.ps1 -Minutes 1 -SampleSec 5    # 快速自检
+bash scripts/soak-analyze.sh "$env:TEMP\soak.log" "$env:TEMP\soak_mem.csv"           # 出下面这些判据
+```
 
-判据：
+- 脚本每 `SampleSec` 秒采样工作集/句柄到 `<Tag>_mem.csv`，到点强杀并写 `<Tag>_done.txt`
+- **长跑必须脱离会话拉起**：经 WMI `Invoke-CimMethod -ClassName Win32_Process -MethodName Create`
+  （脚本头部有一行现成示例）——否则 runner 会随终端/会话被回收
+- 默认跑 `third_party\testmedia` 的 t1/t2/t3；换片源用 `-Playlist a.mp4,b.mp4,c.mp4`
+
+判据（`soak-analyze.sh` 直接打印）：
 
 | 指标 | 合格线 |
 |---|---|
@@ -143,19 +149,22 @@ build\Release\wp-srt-tests.exe
 | 工作集 | 前期预热允许上升，后半段**必须走平**（无无界增长） |
 | 句柄数 | 首尾对比**不增长** |
 
-> ⚠️ **soak runner 脚本当时是临时写的，没有入库**。复发这个流程建议补 `scripts\soak.ps1`
-> （参数化：时长/目标 exe/采样间隔/输出 CSV），否则下次还得重写一遍。
-> 已有结果见 [SOAK-R23.md](SOAK-R23.md)。
+> R23 那次的完整数据见 [SOAK-R23.md](SOAK-R23.md)（1086 次换片 / 0 崩溃 / drift avg -0.063s）。
+> 脚本 2026-09-14 从 Temp 抢救入库并短程自检（1 分钟跑出 8 次换片 + 有效采样）。
 
 ## 6. 泄漏体检（open/close 压测）
 
 ```powershell
-$env:WP_PLAYLIST="t1.mp4"; $env:WP_OPENCLOSE=200; $env:WP_QUIT_AFTER=300
-build\Release\player-app.exe 2> leak.log
+powershell -ExecutionPolicy Bypass -File scripts\leakcheck.ps1 -Loops 200
+bash scripts/soak-analyze.sh "$env:TEMP\leak.log" "$env:TEMP\leak_mem.csv"
 ```
 
-连续 open 200 次（每次内部都会 stop/close 上一个文件），外部同样每 10s 采样工作集与句柄，
-**首尾句柄数持平**即判定全路径无资源泄漏（R23 实测 1865 → 1866）。
+脚本把 `WP_OPENCLOSE=<Loops>` 与 `WP_QUIT_AFTER`（按 `Loops × SecPerOpen + MarginSec` 推算）一起设好，
+先采 5 个基线样本再进循环段；连续 open 200 次（每次内部都会 stop/close 上一个文件）压 reopen 全路径。
+
+> **基线口径**：取 **run 段前 5 样本均值**，不取 `base` 段——`base` 那 5 秒还在启动预热
+> （句柄 1145→1854），拿它当基线会假报 +700 增长。判据：**句柄首尾持平**即无资源泄漏
+> （R23 实测 1865 → 1866，Δ+1）。
 
 ## 7. 崩溃定位
 

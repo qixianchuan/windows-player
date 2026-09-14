@@ -86,7 +86,7 @@ windows-player/
 │                           #   DanmakuClient(弹幕) / MediaLibrary(媒体库) / UpdateChecker
 ├── src/tools/probe.cpp     # 流信息查看工具
 ├── tests/                  # 单元测试（wp-core-tests / wp-srt-tests）
-├── scripts/                # package.ps1(打包) installer.iss(安装包) + 崩溃排查工具
+├── scripts/                # package.ps1(打包) installer.iss(安装包) 崩溃排查 + soak/泄漏体检 runner
 ├── docs/                   # 本目录：用户手册 / 调试手册 / 踩坑集 / 架构 / 规划 / soak
 └── third_party/            # FFmpeg / Qt / SDL2 开发包 + 复现用测试素材（不入库）
 ```
