@@ -112,8 +112,17 @@ PlayerController::PlayerController(QObject* parent)
                 --dmIdx_;
         }
         while (dmIdx_ < list.size() && list[dmIdx_].t <= pos) {
-            if (pos - list[dmIdx_].t < 10.0) // 跳过 seek 越过的老弹幕
-                emit danmakuLine(list[dmIdx_].text, list[dmIdx_].color);
+            const auto& d = list[dmIdx_];
+            // 模式分类放在 C++ 侧（QML 不重复实现这套约定）。高级/代码弹幕（7/8）
+            // 需要脚本引擎，本版不渲染，直接丢弃而不是让 QML 猜该怎么画。
+            const auto kind = core::DanmakuFilter::classify(d.mode);
+            // pos - d.t < 10 用于跳过 seek 越过的老弹幕；
+            // R26 起再按屏蔽词过滤 —— 过滤刻意放在**发送侧**而不是拉取侧，
+            // 这样改屏蔽词能立刻生效，不需要重新向弹幕源请求一遍
+            if (kind != core::DanmakuMode::Unsupported
+                && pos - d.t < 10.0
+                && !core::DanmakuFilter::isBlocked(d.text.toStdString(), dmBlockList_))
+                emit danmakuLine(d.text, d.color, (int)kind); // 分类值供 QML 分轨道池
             ++dmIdx_;
         }
     });
@@ -165,6 +174,21 @@ void PlayerController::loadState()
     // R19：弹幕配置（AppId/Secret 不落库文件，仅内存态+settings）
     if (s.contains("danmakuEnabled"))
         danmakuEnabled_ = s.value("danmakuEnabled").toBool();
+    // R26：弹幕体验设置（范围与 setter 保持一致，落盘值被手改过也不会越界）
+    if (s.contains("dmScale"))
+        dmScale_ = std::clamp(s.value("dmScale").toDouble(), 0.5, 2.0);
+    if (s.contains("dmOpacity"))
+        dmOpacity_ = std::clamp(s.value("dmOpacity").toDouble(), 0.1, 1.0);
+    if (s.contains("dmAreaPercent"))
+        dmAreaPercent_ = std::clamp(s.value("dmAreaPercent").toInt(), 10, 100);
+    if (s.contains("dmMaxOnScreen"))
+        dmMaxOnScreen_ = std::clamp(s.value("dmMaxOnScreen").toInt(), 1, 300);
+    if (s.contains("dmAvoidSubtitle"))
+        dmAvoidSubtitle_ = s.value("dmAvoidSubtitle").toBool();
+    if (s.contains("dmBlockWords"))
+        dmBlockWords_ = s.value("dmBlockWords").toString();
+    // 词表在装载时解析一次（与 setDanmakuBlockWords 同口径）
+    dmBlockList_ = core::DanmakuFilter::parseWords(dmBlockWords_.toStdString());
     if (s.contains("dmAppId")) {
         danmaku_.setAppId(s.value("dmAppId").toString());
         danmaku_.setAppSecret(s.value("dmSecret").toString());
@@ -694,6 +718,13 @@ void PlayerController::saveAllState()
     s.insert("hwDecode", hwDecode_);
     s.insert("loopPlaylist", loopPlaylist_);
     s.insert("danmakuEnabled", danmakuEnabled_);
+    // R26：弹幕体验设置
+    s.insert("dmScale", dmScale_);
+    s.insert("dmOpacity", dmOpacity_);
+    s.insert("dmAreaPercent", dmAreaPercent_);
+    s.insert("dmMaxOnScreen", dmMaxOnScreen_);
+    s.insert("dmAvoidSubtitle", dmAvoidSubtitle_);
+    s.insert("dmBlockWords", dmBlockWords_);
     s.insert("dmAppId", danmaku_.appId());
     s.insert("dmSecret", danmaku_.appSecret());
     s.insert("dmBaseUrl", danmaku_.baseUrl());
@@ -723,6 +754,65 @@ void PlayerController::setDanmakuEnabled(bool on)
 {
     danmakuEnabled_ = on;
     emit settingsChanged();
+    saveAllState();
+}
+
+// ---- R26：弹幕体验设置 ----
+// 滑块类（字号/不透明度/区域/密度）拖动中只发信号、不落盘 —— 拖一次会产生几十次调用，
+// 每次都写 settings.json 既浪费也不是用户意图；与 R17 字幕样式同一策略（退出时统一落盘）
+void PlayerController::setDanmakuScale(double v)
+{
+    const double s = std::clamp(v, 0.5, 2.0);
+    if (s == dmScale_)
+        return;
+    dmScale_ = s;
+    emit danmakuSettingsChanged();
+}
+
+void PlayerController::setDanmakuOpacity(double v)
+{
+    const double o = std::clamp(v, 0.1, 1.0);
+    if (o == dmOpacity_)
+        return;
+    dmOpacity_ = o;
+    emit danmakuSettingsChanged();
+}
+
+void PlayerController::setDanmakuAreaPercent(int v)
+{
+    const int p = std::clamp(v, 10, 100);
+    if (p == dmAreaPercent_)
+        return;
+    dmAreaPercent_ = p;
+    emit danmakuSettingsChanged();
+}
+
+void PlayerController::setDanmakuMaxOnScreen(int v)
+{
+    const int m = std::clamp(v, 1, 300);
+    if (m == dmMaxOnScreen_)
+        return;
+    dmMaxOnScreen_ = m;
+    emit danmakuSettingsChanged();
+}
+
+void PlayerController::setDanmakuAvoidSubtitle(bool on)
+{
+    if (on == dmAvoidSubtitle_)
+        return;
+    dmAvoidSubtitle_ = on;
+    emit danmakuSettingsChanged();
+    saveAllState();
+}
+
+void PlayerController::setDanmakuBlockWords(const QString& v)
+{
+    if (v == dmBlockWords_)
+        return;
+    dmBlockWords_ = v;
+    // 词表在这里解析一次：每 100ms 的弹幕推进循环不该反复解析同一份原文
+    dmBlockList_ = core::DanmakuFilter::parseWords(v.toStdString());
+    emit danmakuSettingsChanged();
     saveAllState();
 }
 

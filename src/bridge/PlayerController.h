@@ -17,6 +17,7 @@
 
 #include "core/VideoPlayer.h"
 #include "core/SrtParser.h"
+#include "core/DanmakuFilter.h"
 #include "VideoImageProvider.h"
 #include "DanmakuClient.h"
 #include "VideoRhiItem.h"
@@ -144,6 +145,28 @@ public:
     Q_INVOKABLE void setDanmakuConfig(const QString& id, const QString& secret);
     Q_INVOKABLE QString danmakuAppId() const { return danmaku_.appId(); }
     Q_INVOKABLE QString danmakuSecret() const { return danmaku_.appSecret(); }
+
+    // ---- R26：弹幕体验（字号/不透明度/显示区域/密度/屏蔽词/与字幕避让）----
+    // 统一用一根 danmakuSettingsChanged 通知，QML 侧全部即时生效（不需要重开文件）。
+    // 持久化走 settings.json —— 项目从 R2 起就是 JSON 落盘，没有用 QSettings。
+    Q_PROPERTY(double danmakuScale READ danmakuScale WRITE setDanmakuScale NOTIFY danmakuSettingsChanged)
+    Q_PROPERTY(double danmakuOpacity READ danmakuOpacity WRITE setDanmakuOpacity NOTIFY danmakuSettingsChanged)
+    Q_PROPERTY(int danmakuAreaPercent READ danmakuAreaPercent WRITE setDanmakuAreaPercent NOTIFY danmakuSettingsChanged)
+    Q_PROPERTY(int danmakuMaxOnScreen READ danmakuMaxOnScreen WRITE setDanmakuMaxOnScreen NOTIFY danmakuSettingsChanged)
+    Q_PROPERTY(bool danmakuAvoidSubtitle READ danmakuAvoidSubtitle WRITE setDanmakuAvoidSubtitle NOTIFY danmakuSettingsChanged)
+    Q_PROPERTY(QString danmakuBlockWords READ danmakuBlockWords WRITE setDanmakuBlockWords NOTIFY danmakuSettingsChanged)
+    double danmakuScale() const { return dmScale_; }
+    double danmakuOpacity() const { return dmOpacity_; }
+    int danmakuAreaPercent() const { return dmAreaPercent_; }
+    int danmakuMaxOnScreen() const { return dmMaxOnScreen_; }
+    bool danmakuAvoidSubtitle() const { return dmAvoidSubtitle_; }
+    QString danmakuBlockWords() const { return dmBlockWords_; }
+    void setDanmakuScale(double v);          // 0.5 ~ 2.0
+    void setDanmakuOpacity(double v);        // 0.1 ~ 1.0
+    void setDanmakuAreaPercent(int v);       // 10 ~ 100（占视频区高度百分比）
+    void setDanmakuMaxOnScreen(int v);       // 1 ~ 300（同屏最大条数 = 密度）
+    void setDanmakuAvoidSubtitle(bool on);   // 弹幕区给字幕让位
+    void setDanmakuBlockWords(const QString& v); // 原文；词表在 setter 里解析一次
     QString subtitleText() const { std::lock_guard<std::mutex> lk(subMu_); return subtitleText_; }
     bool subtitleEnabled() const { return subEnabled_; }
     double subtitleDelay() const { return subDelay_; }
@@ -207,8 +230,9 @@ signals:
     void subtitleGpuActiveChanged();
     void tracksChanged();
     void settingsChanged();
-    void danmakuLine(const QString& text, int color); // R19：到期弹幕（主线程发）
+    void danmakuLine(const QString& text, int color, int mode); // R19/R26：到期弹幕（主线程发，带模式）
     void danmakuStatus(const QString& text);
+    void danmakuSettingsChanged(); // R26：弹幕体验设置变更（字号/不透明度/区域/密度/屏蔽词/避让）
     void renderModeChanged();
 
 private slots:
@@ -263,6 +287,15 @@ private:
     bool loopPlaylist_ = false;
     DanmakuClient danmaku_;            // R19
     bool danmakuEnabled_ = true;
+    // R26：弹幕体验设置。dmBlockList_ 是 dmBlockWords_ 的解析结果，只在 setter 里重算一次 ——
+    // 每 100ms 的弹幕推进循环不该反复解析同一份原文（两者都只被主线程访问，无需加锁）
+    double dmScale_ = 1.0;
+    double dmOpacity_ = 0.9;
+    int dmAreaPercent_ = 45;
+    int dmMaxOnScreen_ = 60;
+    bool dmAvoidSubtitle_ = true;
+    QString dmBlockWords_;
+    std::vector<std::string> dmBlockList_;
     QTimer* dmTimer_ = nullptr;        // 弹幕时间轴推进
     int dmIdx_ = 0;
     std::vector<InternalSub> internalSubs_; // R4 内挂字幕（同一把锁保护）

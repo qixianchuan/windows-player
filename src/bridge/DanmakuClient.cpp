@@ -87,6 +87,9 @@ void DanmakuClient::sendRequest(const QString& method, const QString& path,
                 d.t = p[0].toDouble();
                 d.text = c.value("m").toString();
                 d.color = p[2].toInt();
+                // R26：p[1] 是模式（1-3 滚动 / 4 底部 / 5 顶部 / 6 逆向 / 7-8 高级）
+                if (p.size() >= 2)
+                    d.mode = p[1].toInt();
                 if (!d.text.isEmpty())
                     danmaku_.append(d);
             }

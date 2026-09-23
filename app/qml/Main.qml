@@ -271,51 +271,174 @@ ApplicationWindow {
             Timer { id: perfTimer2; interval: 500; repeat: true; running: perfOverlay.visible
                     onTriggered: perfText.text = controller.perfText() }
         }
+        // 弹幕层（R19 起，R26 重写）
+        // 三个轨道池分开管：滚动 / 顶部固定 / 底部固定。模式分类在 C++ 侧完成
+        // （`DanmakuFilter::classify`），信号里传的就是分类值：0=滚动 1=顶部 2=底部，
+        // 与 core::DanmakuMode 一致 —— QML 不重复实现这套约定。
+        // 旧实现只有一个滚动池、固定 4 条轨道、且轨道要占满 9.2 秒才释放，
+        // 实际同屏最多 4 条（这就是它看起来"弹幕很稀"的原因）。
         Item {
             id: danmakuLayer
             anchors.top: parent.top
             anchors.left: parent.left
             anchors.right: parent.right
-            height: 160
-            visible: controller.danmakuEnabled
-            property int trackIdx: 0
-            property var tracks: [false, false, false, false]
 
-            function spawn(text, color) {
-                const slot = tracks.indexOf(false)
-                if (slot < 0) return // 同屏限流
-                tracks[slot] = true
-                danmakuComp.createObject(danmakuLayer, {
-                    dmText: text, dmColor: color, dmTrack: slot
-                })
+            // 字号随设置缩放；行高由字号推导，轨道数再由可用高度算出
+            readonly property int baseFont: Math.max(10, Math.round(20 * controller.danmakuScale))
+            readonly property int lineH: Math.round(baseFont * 1.6)
+            readonly property int scrollDuration: 9000
+
+            // 显示区域：占视频区高度的百分比；勾选"避让字幕"时再给底部字幕留出空间
+            height: {
+                const want = Math.round(parent.height * controller.danmakuAreaPercent / 100)
+                if (!controller.danmakuAvoidSubtitle)
+                    return Math.max(lineH, want)
+                // 字幕在底部：留出"字幕字号 × 2 + 上下留白"（与 subtitleBox 同一口径）
+                const subFont = Math.max(12, root.height * 0.032 * controller.subtitleScale)
+                const reserve = Math.round(subFont * 2 + 40)
+                return Math.max(lineH, Math.min(want, parent.height - reserve))
             }
+            visible: controller.danmakuEnabled
+            clip: true
+
+            readonly property int trackCount: Math.max(1, Math.floor(height / lineH))
+            // 顶部/底部固定弹幕**各占四分之一**轨道数，分别从自己的方向数起。
+            // 若两池都用 trackCount，顶部池（从 y=0 往下数）与底部池（从 y=height 往上数）
+            // 会在中段交叉 —— 表现为"顶部弹幕出现在屏幕下半部"。
+            readonly property int fixedTrackCount: Math.max(1, Math.floor(trackCount / 4))
+
+            // 每个轨道的"可再用时刻"（Date.now() 毫秒时间戳）
+            property var scrollFreeAt: []
+            property var topFreeAt: []
+            property var bottomFreeAt: []
+            property int activeCount: 0
+
+            function rebuildTracks() {
+                const s = []
+                for (let i = 0; i < trackCount; ++i) s.push(0)
+                scrollFreeAt = s
+                const f = []
+                for (let i = 0; i < fixedTrackCount; ++i) f.push(0)
+                topFreeAt = f
+                bottomFreeAt = f.slice()
+            }
+            onTrackCountChanged: rebuildTracks()
+            Component.onCompleted: rebuildTracks()
+
+            function pickFree(pool) {
+                const t = Date.now()
+                for (let i = 0; i < pool.length; ++i)
+                    if (pool[i] <= t) return i
+                return -1
+            }
+
+            // 估算弹幕文本宽度：CJK 按一个全宽、其余按半宽。不能一律用
+            // length * fontSize * 0.6 —— 中文弹幕会被低估 30%+，轨道于是过早复用、
+            // 同一行里相邻弹幕贴在一起甚至压字
+            function estimateWidth(t) {
+                let w = 0
+                for (let i = 0; i < t.length; ++i)
+                    w += (t.charCodeAt(i) > 0x2E80) ? baseFont : baseFont * 0.55
+                return w
+            }
+
+            // mode: 0=滚动 1=顶部 2=底部
+            function spawn(text, color, mode) {
+                if (!controller.danmakuEnabled) return
+                // 密度："同屏最大条数"设置项的直接含义
+                if (activeCount >= controller.danmakuMaxOnScreen) return
+
+                const isScroll = (mode === 0)
+                const isTop = (mode === 1)
+                const pool = isScroll ? scrollFreeAt : (isTop ? topFreeAt : bottomFreeAt)
+                const slot = pickFree(pool)
+                if (slot < 0) return // 该模式轨道全忙：丢弃而不排队，避免高密度下积压
+
+                if (isScroll) {
+                    const item = scrollComp.createObject(danmakuLayer, {
+                        dmText: text, dmColor: color, dmY: 4 + slot * lineH
+                    })
+                    // 轨道占用到"这条完全进入屏幕"为止，而不是等它走完全程：
+                    // 完全进入所需时间 = 自身宽度 / 速度，速度 = (屏宽 + 自身宽) / 时长
+                    //   => 进入时间 = w * 时长 / (屏宽 + w)
+                    // 注意这里必须用**本条自身**的宽度：每条动画的 duration 相同，
+                    // 于是宽弹幕的自然速度更快；只有按各自宽度算，后放的才不会追尾前面的。
+                    // 再留一个安全间距，避免刚好相接时抗锯齿边缘互相压字。
+                    const gap = Math.max(24, baseFont * 1.2)
+                    const w = Math.max(estimateWidth(text),
+                                       (item ? item.implicitWidth : 0), 1) + gap
+                    // 动画改成固定**速度**（v = 屏宽/时长，见 scrollComp 的 duration）后，
+                    // "完全进入"所需时间就是 自身宽度 / v = w * 时长 / 屏宽
+                    pool[slot] = Date.now() + Math.max(150, w * scrollDuration / Math.max(1, width))
+                } else {
+                    const y = isTop ? (4 + slot * lineH)
+                                    : (height - lineH - 4 - slot * lineH)
+                    fixedComp.createObject(danmakuLayer, {
+                        dmText: text, dmColor: color, dmY: y
+                    })
+                    pool[slot] = Date.now() + 4000 // 固定弹幕停留时长
+                }
+                activeCount += 1 // 由各 item 的 Component.onDestruction 减回去
+            }
+
             Component {
-                id: danmakuComp
+                id: scrollComp
                 Text {
                     property string dmText
                     property int dmColor        // H3：必须用 int——声明成 color 时 toString(16) 会自带 '#'
-                    property int dmTrack
+                    property int dmY
                     x: danmakuLayer.width
-                    y: 8 + dmTrack * 36
+                    y: dmY
                     text: dmText
-                    color: "#" + dmColor.toString(16).padStart(6, "0") // int→"#rrggbb"；color 值会拼成非法 "##ffffff"
+                    color: "#" + dmColor.toString(16).padStart(6, "0") // int→"#rrggbb"
                     style: Text.Outline; styleColor: "#000"
-                    font.pixelSize: 20
+                    font.pixelSize: danmakuLayer.baseFont
                     font.bold: true
+                    opacity: controller.danmakuOpacity
+                    // 固定**速度**而不是固定时长：时长固定时路程越宽（屏宽+自身宽）速度越快，
+                    // 于是后放的宽弹幕会追上前面慢的窄弹幕，同轨道出现压字。
+                    // 这里统一按 v = 屏宽/时长 换算各自的实际时长，间距就能一直保持不变。
+                    readonly property int animMs:
+                        Math.max(1000, Math.round(danmakuLayer.scrollDuration
+                                                  * (danmakuLayer.width + width)
+                                                  / Math.max(1, danmakuLayer.width)))
                     NumberAnimation on x {
                         from: danmakuLayer.width
                         to: -width
-                        duration: 9000
+                        duration: animMs
                     }
-                    Timer { interval: 9200; running: true; onTriggered: {
-                        danmakuLayer.tracks[dmTrack] = false
-                        destroy()
-                    } }
+                    Timer { interval: animMs + 200; running: true; onTriggered: destroy() }
+                    Component.onDestruction: danmakuLayer.activeCount -= 1
                 }
             }
+
+            Component {
+                id: fixedComp
+                Text {
+                    property string dmText
+                    property int dmColor
+                    property int dmY
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    y: dmY
+                    // 固定弹幕压在滚动弹幕之上：滚动弹幕会穿过顶部/底部区域，
+                    // 不给 z 的话两者互相遮挡、读不清
+                    z: 2
+                    text: dmText
+                    color: "#" + dmColor.toString(16).padStart(6, "0")
+                    style: Text.Outline; styleColor: "#000"
+                    font.pixelSize: danmakuLayer.baseFont
+                    font.bold: true
+                    opacity: controller.danmakuOpacity
+                    Timer { interval: 4000; running: true; onTriggered: destroy() }
+                    Component.onDestruction: danmakuLayer.activeCount -= 1
+                }
+            }
+
             Connections {
                 target: controller
-                function onDanmakuLine(text, color) { danmakuLayer.spawn(text, color) }
+                function onDanmakuLine(text, color, mode) {
+                    danmakuLayer.spawn(text, color, mode)
+                }
             }
         }
 
@@ -833,6 +956,65 @@ ApplicationWindow {
                     value: controller.subtitleOffsetY
                     onMoved: controller.setSubtitleOffsetY(value)
                 }
+            }
+
+            Label { text: qsTr("弹幕显示"); color: "#7ec3f0"; font.bold: true }
+            RowLayout {
+                width: parent.width
+                Label { text: qsTr("字号"); Layout.preferredWidth: 60 }
+                Slider {
+                    Layout.fillWidth: true
+                    from: 0.5; to: 2.0; stepSize: 0.1
+                    value: controller.danmakuScale
+                    onMoved: controller.setDanmakuScale(value)   // R26：即时生效
+                }
+                Label { text: controller.danmakuScale.toFixed(1) + "x"; color: "#888"; Layout.preferredWidth: 44 }
+            }
+            RowLayout {
+                width: parent.width
+                Label { text: qsTr("不透明度"); Layout.preferredWidth: 60 }
+                Slider {
+                    Layout.fillWidth: true
+                    from: 0.1; to: 1.0; stepSize: 0.05
+                    value: controller.danmakuOpacity
+                    onMoved: controller.setDanmakuOpacity(value)
+                }
+                Label { text: Math.round(controller.danmakuOpacity * 100) + "%"; color: "#888"; Layout.preferredWidth: 44 }
+            }
+            RowLayout {
+                width: parent.width
+                Label { text: qsTr("显示区域"); Layout.preferredWidth: 60 }
+                Slider {
+                    Layout.fillWidth: true
+                    from: 10; to: 100; stepSize: 5
+                    value: controller.danmakuAreaPercent
+                    onMoved: controller.setDanmakuAreaPercent(value)
+                }
+                Label { text: controller.danmakuAreaPercent + "%"; color: "#888"; Layout.preferredWidth: 44 }
+            }
+            RowLayout {
+                width: parent.width
+                Label { text: qsTr("密度"); Layout.preferredWidth: 60 }
+                Slider {
+                    Layout.fillWidth: true
+                    from: 5; to: 200; stepSize: 5
+                    value: controller.danmakuMaxOnScreen
+                    onMoved: controller.setDanmakuMaxOnScreen(value)
+                }
+                Label { text: qsTr("%1 条").arg(controller.danmakuMaxOnScreen); color: "#888"; Layout.preferredWidth: 44 }
+            }
+            CheckBox {
+                text: qsTr("弹幕避让字幕")
+                checked: controller.danmakuAvoidSubtitle
+                onToggled: controller.setDanmakuAvoidSubtitle(checked)
+            }
+            Label { text: qsTr("屏蔽词（逗号/分号/换行分隔）"); color: "#aaa"; font.pixelSize: 11 }
+            TextField {
+                id: dmBlockField
+                Layout.fillWidth: true
+                placeholderText: qsTr("例如：广告，剧透，前方高能")
+                text: controller.danmakuBlockWords
+                onEditingFinished: controller.setDanmakuBlockWords(text)
             }
 
             Label { text: qsTr("弹弹play（弹幕匹配）"); color: "#7ec3f0"; font.bold: true }

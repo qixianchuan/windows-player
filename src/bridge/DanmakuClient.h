@@ -20,6 +20,9 @@ public:
         double t = 0;     // 秒
         QString text;
         int color = 0xFFFFFF; // RGB
+        // R26：弹幕模式（bilibili / 弹弹play 的 p 字段第 2 段）。此前解析时被丢弃，
+        // 导致顶部/底部固定弹幕没法分流，全部被当成滚动弹幕画出来
+        int mode = 1;
     };
 
     explicit DanmakuClient(QObject* parent = nullptr);

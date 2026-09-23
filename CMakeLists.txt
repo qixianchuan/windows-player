@@ -88,6 +88,7 @@ if(Qt6_FOUND AND HAVE_FFMPEG)
         src/core/AudioOutput.cpp
         src/core/AudioTempo.cpp
         src/core/AssCompose.cpp          # R25：ASS 时间码/位图合成（纯逻辑，无 libass 依赖）
+        src/core/DanmakuFilter.cpp       # R26：弹幕屏蔽词与模式分类（纯逻辑）
         src/core/SrtParser.cpp
         src/core/VideoPlayer.cpp
     )
@@ -208,3 +209,11 @@ add_executable(wp-ass-tests EXCLUDE_FROM_ALL
 )
 target_include_directories(wp-ass-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_compile_options(wp-ass-tests PRIVATE /utf-8)
+
+# ---------- wp-danmaku-tests：弹幕屏蔽词与模式分类单测（R26）——零依赖 ----------
+add_executable(wp-danmaku-tests EXCLUDE_FROM_ALL
+    tests/test_danmaku.cpp
+    src/core/DanmakuFilter.cpp
+)
+target_include_directories(wp-danmaku-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_options(wp-danmaku-tests PRIVATE /utf-8)

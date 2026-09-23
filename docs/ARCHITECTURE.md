@@ -243,3 +243,38 @@ seek/reopen 后 atempo 图重建的样本残留。**列入下批优先**。
   该标志只在 GPU(YUV) 路径生效；RGB 回退路径下 QML 文本层继续兜底。
 - **运行时分发**：libass 是 MSYS2 构建，导入链 30+ 个 DLL，CMake POST_BUILD **整目录拷贝**
   （缺一个就启动失败且不报是哪个）。重建方式见 `scripts/fetch-libass-runtime.ps1`。
+
+## R26 弹幕体验（2026-09-23）
+
+**数据流**（全部在主线程 —— `DanmakuClient::nam_` 与 `dmTimer_` 都归属主线程，
+QML 弹幕层也跑在 GUI 线程，所以这条链上没有跨线程共享）：
+
+```
+DanmakuClient::matchAndFetch(path)          文件前 16MB hash -> /api/v2/match
+  └─ GET /api/v2/comment/{epId}             解析 p:"时间,模式,颜色,用户" + m:"文本"
+       └─ danmaku_（QList<Danmaku>{t,text,color,mode}）
+dmTimer_ 每 100ms 对照 player_.position() 推进 dmIdx_
+  └─ 逐条：classify(mode) 丢弃高级弹幕 → 屏蔽词过滤 → emit danmakuLine(text, color, modeClass)
+       └─ QML danmakuLayer.spawn(text, color, mode)
+            ├─ mode 0 滚动：scrollFreeAt 池，找"可再用时刻 <= now"的轨道
+            ├─ mode 1 顶部：topFreeAt 池，y 从顶部数
+            └─ mode 2 底部：bottomFreeAt 池，y 从底部数
+```
+
+**关键决策**：
+
+- **模式分类放在 C++ 侧**（`core::DanmakuFilter::classify`），信号里传的就是分类值
+  （0/1/2）。QML 不重复实现这套约定，高级/代码弹幕（7/8）在 C++ 直接丢弃 ——
+  宁可少画一条，也不要让渲染层去猜该怎么画。
+- **屏蔽词过滤放在发送侧**：改词立刻生效，不必重新请求弹幕源（放拉取侧就要重拉）。
+  词表在 `setDanmakuBlockWords` / `loadState` 里解析一次，不在 100ms 循环里反复解析。
+- **轨道释放按"完全进入屏幕"而不是固定时长**：旧实现轨道占满 9.2 秒才释放，
+  4 条轨道实际同屏上限就是 4 条（"弹幕很稀"的真正原因）。
+  正确条件是"后放的弹幕进入屏幕时，前一条已完全进入"，时间 = `自身宽 / v`。
+- **动画固定速度而不是固定时长**：路程是"屏宽 + 自身宽"，若 `duration` 固定则宽弹幕更快、
+  会追尾前面的窄弹幕。改为 `v = 屏宽/基准时长`，各自按路程等比算时长 ——
+  同轨道间距恒定（见 PITFALLS §7.3）。
+- **三个池的区间**：滚动池占满整个区域；顶部/底部各占 `trackCount/4`，从各自方向数起，
+  否则两池在中段交叉（PITFALLS §7.2）。固定弹幕 `z=2` 压在滚动弹幕之上定层。
+- **弹幕与字幕避让**：`danmakuAvoidSubtitle` 为真时，弹幕层高度减去
+  "字幕字号 × 2 + 留白"（与 `subtitleBox` 同一口径），弹幕不会压住字幕。
