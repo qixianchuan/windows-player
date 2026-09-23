@@ -116,6 +116,14 @@ public:
     Q_INVOKABLE QString hotkeyDefault(const QString& action) const;
     // R35：QML Keys.onPressed 转发；返回 true=捕获态已消费。完成后发 hotkeyCaptured
     Q_INVOKABLE bool hotkeyKeyEvent(int key, bool ctrl, bool shift, bool alt);
+    // ---- R36：进度条悬停缩略图预览 ----
+    // 请求某时间点的预览帧（5s 桶粒度磁盘缓存；命中立即返回路径，未命中异步抽帧后发 previewReady）
+    Q_INVOKABLE QString requestPreview(const QString& path, double sec);
+    Q_PROPERTY(int previewTick READ previewTick NOTIFY previewTickChanged) // 预览完成信号的时间戳
+    int previewTick() const { return previewTick_; }
+    // R36 内部：缓存路径与抽帧泵
+    QString previewCachePath(const QString& path, int bucket) const;
+    void pumpPreview();
     // 目录枚举：返回按名称排序的视频文件（QML FolderDialog 回调用）
     Q_INVOKABLE QStringList lsDir(const QString& dir, const QStringList& exts) const;
 
@@ -297,6 +305,7 @@ public:
 signals:
     void clipChanged(); // R30：片段起止点变化
     void hotkeyCaptured(const QString& action, const QString& conflict); // R35：捕获完成（conflict 空=成功）
+    void previewTickChanged(); // R36：一张预览图抽好了（QML 重查 previewTick）
     void stateChanged();
     void positionChanged();
     void errorOccurred(const QString& message);
@@ -378,6 +387,13 @@ private:
     // R35：键位表（action→sequence；空 = 用默认）与捕获态
     QHash<QString, QString> hotkeys_;
     QString captureAction_; // 非空 = 正在为该 action 捕获下一个按键
+    // R36：预览抽帧（ffmpeg 子进程串行；最后请求优先，悬停快速划过不排队旧请求）
+    QProcess* previewProc_ = nullptr;
+    QString previewCurKey_;   // 正在抽的桶 key（"path|bucket"）
+    QString previewLastPath_; // 抽好后写回的图片路径
+    int previewTick_ = 0;
+    QStringList previewQueue_; // 待抽桶 key
+    QSet<QString> previewPending_; // 已入队/在抽的桶（去重）
     // R32：文件夹监视（目录变更 → 新视频文件自动追加）
     QFileSystemWatcher* watcher_ = nullptr;
     int subOffsetY_ = 0;

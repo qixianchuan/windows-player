@@ -539,6 +539,62 @@ ApplicationWindow {
                     // 被停用，且松手后按尚未生效的异步 seek 旧位置回跳）。改用外部 Binding + 短暂保持
                     value: 0
                     property bool holding: false
+                    // R36：悬停预览——悬停/拖动位置的时间点与缩略图
+                    property real hoverFrac: -1 // -1 = 无悬停
+                    onHoverFracChanged: {
+                        if (hoverFrac >= 0 && controller.playlist.length > 0 && controller.currentFilePath !== "")
+                            previewImage.source = controller.requestPreview(controller.currentFilePath, hoverFrac * controller.duration) || ""
+                    }
+                    HoverHandler {
+                        id: seekHover
+                        onPointChanged: seekBar.hoverFrac = point.position.x / seekBar.width
+                        onHoveredChanged: if (!hovered) seekBar.hoverFrac = -1
+                    }
+                    // R36：悬停弹层——缩略图 + 时间，跟随悬停点（越界自动翻转）
+                    Rectangle {
+                        id: previewPopup
+                        visible: seekBar.hoverFrac >= 0 && (previewImage.status === Image.Ready || previewTip.visible)
+                        width: 176; height: 132
+                        x: Math.max(0, Math.min(seekBar.width - width,
+                             seekBar.hoverFrac * seekBar.width - width / 2))
+                        y: -height - 8
+                        color: "#181818"
+                        border.color: "#3a5a78"
+                        radius: 4
+                        Image {
+                            id: previewImage
+                            anchors.fill: parent
+                            anchors.margins: 2
+                            fillMode: Image.PreserveAspectFit
+                            cache: false
+                            asynchronous: true
+                        }
+                        Label {
+                            id: previewTip
+                            visible: previewImage.status !== Image.Ready
+                            anchors.centerIn: parent
+                            color: "#888"; font.pixelSize: 11
+                            text: seekBar.hoverFrac >= 0 ? resumeTip.fmtTime(seekBar.hoverFrac * controller.duration) : ""
+                        }
+                        // 时间戳常驻底部
+                        Label {
+                            visible: previewImage.status === Image.Ready
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            anchors.bottom: parent.bottom
+                            anchors.bottomMargin: 2
+                            color: "#eee"; font.pixelSize: 11
+                            text: seekBar.hoverFrac >= 0 ? resumeTip.fmtTime(seekBar.hoverFrac * controller.duration) : ""
+                        }
+                    }
+                    // 预览抽好时刷新图（tick 变化 → 重查缓存路径）
+                    Connections {
+                        target: controller
+                        function onPreviewTickChanged() {
+                            if (seekBar.hoverFrac >= 0 && controller.currentFilePath !== "")
+                                previewImage.source = controller.requestPreview(
+                                    controller.currentFilePath, seekBar.hoverFrac * controller.duration) || ""
+                        }
+                    }
                     onMoved: if (!pressed) controller.seek(value * controller.duration)
                     onPressedChanged: {
                         if (pressed) {

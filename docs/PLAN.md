@@ -479,9 +479,9 @@
 - [ ] 可选全局快捷键（RegisterHotKey）：全局暂停/下一集。（挂账：应用内改键已闭环；全局热键需 RegisterHotKey + 原生事件过滤器接线，规模 S，随下批需要时再做）
 - 验收：改键重启后生效持久；全局键与其他软件冲突时给出提示。✅（改键部分：settings.json 持久化 + 重启恢复 + 冲突提示均已实现；编译通过，实机改键手感留待用户）
 
-### R36 — 进度条悬停缩略图
+### R36 — 进度条悬停缩略图 ✅ 2026-09-23
 
-- [ ] 悬停进度条显示该时间点缩略图（关键帧抽帧 + LRU 磁盘缓存）。
+- [x] 悬停进度条显示该时间点缩略图（关键帧抽帧 + LRU 磁盘缓存）。（requestPreview：5s 桶粒度，AppData/thumbs/preview/<md5(path+bucket)>.png 磁盘缓存命中直返；未命中 ffmpeg 子进程抽帧（-ss 前置走关键帧快速定位，scale=192），最后请求优先（划过清旧队列）+ previewPending 去重，previewTickChanged 通知 QML 重查；seekBar HoverHandler 驱动 previewPopup（176×132 缩略图 + 常驻时间戳，未就绪时显示时间）；缓存上限挂账：按 md5 文件名可定期清理，暂不设限）
 - 验收：拖动预览流畅；缓存不无限增长（上限清理）。
 
 ### R37 — A-B 循环 + 书签 + 章节

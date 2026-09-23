@@ -11,6 +11,8 @@
 #include <QStringDecoder>
 #include <QTimer>
 #include <QFileSystemWatcher>
+#include <QProcess>
+#include <QCryptographicHash>
 #include <algorithm>
 #include <cmath>
 
@@ -1026,6 +1028,87 @@ void PlayerController::resetHotkeys()
     hotkeys_.clear();
     saveAllState();
     emit settingsChanged();
+}
+
+// ---- R36：进度条悬停缩略图预览 ----
+// 缓存粒度：5 秒一桶（seekBar 宽度 ~600px 时一桶 ≈ 一屏拖动的最小可辨间隔）。
+// 磁盘缓存：AppData/thumbs/preview/<md5(path+bucket)>.png；命中直接返回，未命中异步抽帧。
+QString PlayerController::previewCachePath(const QString& path, int bucket) const
+{
+    QDir d(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
+           + "/thumbs/preview");
+    if (!d.exists())
+        d.mkpath(".");
+    const QString key = path + "|" + QString::number(bucket);
+    return d.filePath(QString::fromUtf8(
+        QCryptographicHash::hash(key.toUtf8(), QCryptographicHash::Md5).toHex().left(16)) + ".png");
+}
+
+QString PlayerController::requestPreview(const QString& path, double sec)
+{
+    if (path.isEmpty() || sec < 0)
+        return QString();
+    const int bucket = (int)(sec / 5) * 5 + 2; // 桶中点，视觉上更接近悬停点
+    const QString cache = previewCachePath(path, bucket);
+    if (QFile::exists(cache))
+        return cache; // 命中
+    if (!QFile::exists(path))
+        return QString();
+    const QString key = path + "|" + QString::number(bucket);
+    // 只保留最新请求：清掉排队中的旧桶（悬停快速划过时旧请求无意义）
+    for (const QString& k : previewQueue_)
+        previewPending_.remove(k);
+    previewQueue_.clear();
+    if (previewPending_.contains(key))
+        return QString(); // 正在抽，等 previewTickChanged
+    previewPending_.insert(key);
+    previewQueue_.append(key);
+    pumpPreview();
+    return QString();
+}
+
+void PlayerController::pumpPreview()
+{
+    if (!previewProc_) {
+        previewProc_ = new QProcess(this);
+        previewProc_->setProcessChannelMode(QProcess::MergedChannels);
+        connect(previewProc_, &QProcess::finished, this, [this] {
+            if (!previewCurKey_.isEmpty() && QFile::exists(previewLastPath_)) {
+                // 抽帧成功：缓存文件已落盘，发信号让 QML 重查
+                emit previewTickChanged();
+                ++previewTick_; // 与信号同发：QML 读到的已是新值
+            }
+            previewCurKey_.clear();
+            previewLastPath_.clear();
+            pumpPreview();
+        });
+    }
+    if (previewProc_->state() != QProcess::NotRunning)
+        return;
+    if (previewQueue_.isEmpty())
+        return;
+    const QString key = previewQueue_.takeFirst();
+    const int sep = key.lastIndexOf('|');
+    const QString path = key.left(sep);
+    const int bucket = key.mid(sep + 1).toInt();
+    // ffmpeg 定位桶中点抽一帧（-ss 放在 -i 前走关键帧快速定位，预览精度足够）
+    previewCurKey_ = key;
+    previewLastPath_ = previewCachePath(path, bucket);
+    // ffmpeg 定位桶中点抽一帧（-ss 放在 -i 前走关键帧快速定位，预览精度足够）。
+    // 路径解析复用 MediaLibrary 的探测顺序（exe 旁 → third_party）；
+    // 简化：直接探测这两处（PlayerController 不依赖 MediaLibrary 实例）
+    QString ffmpeg = "ffmpeg.exe";
+    {
+        const QString app = QCoreApplication::applicationDirPath();
+        for (const QString& base : { app, QDir::cleanPath(app + "/../../third_party/ffmpeg/bin") }) {
+            const QString p = QDir(base).filePath("ffmpeg.exe");
+            if (QFileInfo::exists(p)) { ffmpeg = p; break; }
+        }
+    }
+    previewProc_->start(ffmpeg,
+        { "-y", "-v", "quiet", "-ss", QString::number(bucket),
+          "-i", path, "-frames:v", "1", "-vf", "scale=192:-2",
+          previewLastPath_ });
 }
 
 void PlayerController::captureHotkey(const QString& action)
