@@ -267,16 +267,50 @@ bool PlayerController::open(const QString& path)
     clearInternalSubs(); // 新文件的内挂字幕缓存从零开始（含 libass 侧）
     danmaku_.matchAndFetch(path); // R19：自动匹配弹幕
     dmIdx_ = 0;
-    // R3：同名字幕自动加载（不存在则静默清空当前字幕）
-    // R25：优先 .ass/.ssa（特效字幕），其次 .srt
-    const QFileInfo fi(path);
-    const QString base = fi.dir().filePath(fi.completeBaseName());
-    if (QFile::exists(base + ".ass"))
-        loadSubtitle(base + ".ass");
-    else if (QFile::exists(base + ".ssa"))
-        loadSubtitle(base + ".ssa");
-    else
-        loadSubtitle(base + ".srt");
+    // R3：字幕自动加载；R31 升级为同目录扫描——
+    // 1) 完全同名（Video.ass/.ssa/.srt，ass 优先） 2) 近似名（Video.chs.srt 等带语言后缀）
+    // 近似名按语言优先级排序：简中 > 繁中 > 双语 > 英文 > 其他
+    {
+        const QFileInfo fi(path);
+        QDir dir = fi.dir();
+        const QString base = fi.completeBaseName();
+        const QStringList exts = { "ass", "ssa", "srt" };
+        QString best;
+        int bestScore = -1;
+        // 语言后缀评分（越大越优先）
+        auto langScore = [](const QString& nameLower) {
+            if (nameLower.contains(".chs") || nameLower.contains(".sc") || nameLower.contains(".gb"))
+                return 5; // 简中
+            if (nameLower.contains(".cht") || nameLower.contains(".tc") || nameLower.contains(".big5"))
+                return 4; // 繁中
+            if (nameLower.contains(".chs&eng") || nameLower.contains(".双语"))
+                return 6; // 双语最优
+            if (nameLower.contains(".zh") || nameLower.contains(".chi"))
+                return 3;
+            if (nameLower.contains(".eng") || nameLower.contains(".en."))
+                return 2;
+            return 1; // 无标注：兜底
+        };
+        for (const QFileInfo& sub : dir.entryInfoList(QDir::Files)) {
+            const QString n = sub.fileName();
+            if (!n.startsWith(base + ".", Qt::CaseInsensitive))
+                continue; // 只看 Video.* 前缀（同名或同名.语言后缀）
+            const QString ext = sub.suffix().toLower();
+            if (!exts.contains(ext))
+                continue;
+            // 同名直接最高分；近似名按语言评分（同分时 ass > ssa > srt，靠 exts 顺序保底）
+            int score = (n.compare(base + "." + ext, Qt::CaseInsensitive) == 0)
+                ? 100 : langScore(n.toLower());
+            if (score > bestScore) {
+                bestScore = score;
+                best = sub.absoluteFilePath();
+            }
+        }
+        if (!best.isEmpty())
+            loadSubtitle(best);
+        else
+            loadSubtitle(QString()); // 无外挂字幕：清空当前字幕（原同名逻辑兜底行为）
+    }
     // R2：续播——上次位置在有效区间内就接着播
     const double rp = resumePosition(path);
     if (rp > 5.0 && player_.duration() > 0 && rp < player_.duration() - 5.0) {

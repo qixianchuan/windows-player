@@ -114,8 +114,9 @@ ApplicationWindow {
             const paths = drop.urls.map(u => u.toString().replace(/^file:\/\/\//, ""))
             const exts = [".mp4", ".mkv", ".avi", ".mov", ".webm", ".flv", ".ts"]
             if (paths.length === 1) {
-                // R3：拖入 .srt 手动加载字幕
-                if (paths[0].toLowerCase().endsWith(".srt")) {
+                // R3：拖入手动加载字幕；R31：扩展到 ass/ssa（特效字幕）
+                const subExts = [".srt", ".ass", ".ssa"]
+                if (subExts.some(e => paths[0].toLowerCase().endsWith(e))) {
                     if (controller.loadSubtitle(paths[0]))
                         resumeTip.show(qsTr("字幕已加载"))
                     return
