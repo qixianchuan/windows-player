@@ -18,7 +18,7 @@ VideoRhiItem::VideoRhiItem(QQuickItem* parent)
 }
 
 void VideoRhiItem::presentYuv(const uint8_t* const src[3], const int stride[3],
-                              int w, int h)
+                              int w, int h, int hdrMode)
 {
     active_.store(true); // 有帧到达即进入绘制状态（render() 的 if(active_) 门）
     // 首帧正向锚点：GPU(YUV→Rhi) 与 RGB(provider) 是两条静默切换的路径，
@@ -31,6 +31,7 @@ void VideoRhiItem::presentYuv(const uint8_t* const src[3], const int stride[3],
         pending_.valid = true;
         pending_.w = w;
         pending_.h = h;
+        pending_.hdrMode = hdrMode;
         for (int p = 0; p < 3; ++p) {
             pending_.stride[p] = stride[p];
             const size_t bytes = size_t(stride[p]) * size_t(p == 0 ? h : (h + 1) / 2);
@@ -259,8 +260,10 @@ void VideoRhiRenderer::render(QRhiCommandBuffer* cb)
                 { QRhiTextureUploadEntry(0, 0, desc) }));
         }
         // range/matrix：HDTV(>=720p) 判 709 否则 601；按 limited range（8bit 消费内容事实标准）
+        // R28：第 4 分量 hdrMode（0=SDR 1=PQ 2=HLG），随帧携带，换片自动生效
         const float is709 = texSize_.height() >= 720 ? 1.f : 0.f;
-        const float range[8] = { 16.f / 255.f, 255.f / 219.f, is709, 0.f, 0, 0, 0, 0 };
+        const float range[8] = { 16.f / 255.f, 255.f / 219.f, is709,
+                                 (float)frame_.hdrMode, 0.f, 0, 0, 0 };
         batch->updateDynamicBuffer(ubuf_, 0, sizeof(range), range);
         framesUploaded_ = true;
     }

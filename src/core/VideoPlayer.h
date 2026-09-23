@@ -126,6 +126,8 @@ public:
     std::vector<TrackInfo> subtitleTracks() const;
     int audioStream() const { return audio_stream_; }
     int subtitleStream() const { return sub_stream_; }
+    // R28：视频传递函数（0=SDR，1=PQ，2=HLG）——open 时从 color_trc 判定，渲染端选 tone mapping
+    int hdrMode() const { return hdr_mode_; }
 
 private:
     void demux_loop();      // 读包线程：av_read_frame → 分发到两个 packet 队列
@@ -157,6 +159,8 @@ private:
     bool hw_decode_ = true; // R18：默认自动尝试硬解
     AVFrame* hw_sw_frame_ = nullptr;   // 下载目标（NV12 系统内存）
     SwsContext* hw_sws_ = nullptr;     // NV12 → YUV420P（UV 解交错，开销很小）
+    SwsContext* yuv_sws_ = nullptr;    // 高位深/422/444 源 → YUV420P 归一化（R28，10bit 等）
+    AVFrame* yuv_norm_frame_ = nullptr; // 归一化输出（复用给 YUV 回调）
     AVFrame* hw_yuv_frame_ = nullptr;  // 解交错输出（复用给 YUV 回调）
     static enum AVPixelFormat get_hw_format(AVCodecContext* ctx, const enum AVPixelFormat* fmts);
     // H3：AVIO 中断回调——stop() 置 io_abort_ 后打断阻塞中的 av_read_frame/open（网络断流不冻结 GUI）
@@ -167,6 +171,7 @@ private:
     int video_stream_ = -1;
     int audio_stream_ = -1;
     int sub_stream_ = -1;      // 内挂字幕流（R4，可选）
+    int hdr_mode_ = 0;         // R28：0=SDR 1=PQ(HDR10) 2=HLG（open 时从 color_trc 判定）
     int width_ = 0, height_ = 0;
     double fps_ = 25.0;
     double duration_sec_ = 0.0;

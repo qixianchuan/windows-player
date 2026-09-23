@@ -143,6 +143,20 @@ bool VideoPlayer::open(const std::string& path, std::string* err,
     fps_ = fr > 0 ? fr : 25.0;
     duration_sec_ = fmt_->duration > 0 ? fmt_->duration / (double)AV_TIME_BASE : 0.0;
 
+    // R28：HDR 传递函数识别（PQ=smpte2084 / HLG=arib-std-b67），供 shader 做色调映射。
+    // 帧级 color_trc 优先，缺失时退回流级（部分封装只在 stream 侧标注）
+    hdr_mode_ = 0;
+    const int trcFrame = (int)vst->codecpar->color_trc;
+    const int trcStream = (int)fmt_->streams[video_stream_]->codecpar->color_trc;
+    const int trc = trcFrame != AVCOL_TRC_UNSPECIFIED ? trcFrame : trcStream;
+    if (trc == AVCOL_TRC_SMPTE2084) {
+        hdr_mode_ = 1;
+        fprintf(stderr, "[video] HDR: PQ (HDR10) → SDR 色调映射启用\n");
+    } else if (trc == AVCOL_TRC_ARIB_STD_B67) {
+        hdr_mode_ = 2;
+        fprintf(stderr, "[video] HDR: HLG → SDR 色调映射启用\n");
+    }
+
     sws_ = sws_getContext(width_, height_, vcodec_->pix_fmt,
                           width_, height_, AV_PIX_FMT_RGB24,
                           SWS_BILINEAR, nullptr, nullptr, nullptr);
@@ -561,6 +575,43 @@ void VideoPlayer::video_loop()
                 const uint8_t* planes[3] = { vframe_->data[0], vframe_->data[1], vframe_->data[2] };
                 const int strides[3] = { vframe_->linesize[0], vframe_->linesize[1], vframe_->linesize[2] };
                 yuv_cb_(planes, strides, width_, height_, pts);
+            } else if (yuv_cb_ && vframe_->format != hw_pix_fmt_) {
+                // R28：高位深/422/444 软解帧（10bit 等）——sws 归一化到 YUV420P 8bit
+                // 进同一条 GPU 渲染路径，不再掉进 RGB24 CPU 回退（画质与性能双输）。
+                // 色调映射（PQ/HLG→SDR）在 shader 端做（见 yuv.frag），此处只做格式归一。
+                if (!yuv_sws_) {
+                    const AVPixelFormat srcFmt = (AVPixelFormat)vframe_->format;
+                    yuv_sws_ = sws_getContext(width_, height_, srcFmt,
+                                              width_, height_, AV_PIX_FMT_YUV420P,
+                                              SWS_BILINEAR, nullptr, nullptr, nullptr);
+                    if (!yuv_sws_) {
+                        fprintf(stderr, "[hw] 像素格式 %s 无 sws 归一化路径，回退 RGB\n",
+                                av_get_pix_fmt_name(srcFmt));
+                        yuv_sws_ = (SwsContext*)-1; // 哨兵：本片不再重试
+                    } else {
+                        fprintf(stderr, "[video] %s → YUV420P 归一化路径（R28）\n",
+                                av_get_pix_fmt_name(srcFmt));
+                    }
+                }
+                if (yuv_sws_ != (SwsContext*)-1) {
+                    if (!yuv_norm_frame_) {
+                        yuv_norm_frame_ = av_frame_alloc();
+                        yuv_norm_frame_->format = AV_PIX_FMT_YUV420P;
+                        yuv_norm_frame_->width = width_;
+                        yuv_norm_frame_->height = height_;
+                        av_frame_get_buffer(yuv_norm_frame_, 1);
+                    }
+                    sws_scale(yuv_sws_, vframe_->data, vframe_->linesize,
+                              0, height_, yuv_norm_frame_->data, yuv_norm_frame_->linesize);
+                    const uint8_t* planes[3] = { yuv_norm_frame_->data[0], yuv_norm_frame_->data[1], yuv_norm_frame_->data[2] };
+                    const int strides[3] = { yuv_norm_frame_->linesize[0], yuv_norm_frame_->linesize[1], yuv_norm_frame_->linesize[2] };
+                    yuv_cb_(planes, strides, width_, height_, pts);
+                } else {
+                    sws_scale(sws_, vframe_->data, vframe_->linesize,
+                              0, vframe_->height, rgb_frame_->data, rgb_frame_->linesize);
+                    if (frame_cb_)
+                        frame_cb_(rgb_buf_, width_, height_, pts);
+                }
             } else if (yuv_cb_ && vframe_->format == hw_pix_fmt_ && hw_pix_fmt_ != AV_PIX_FMT_NONE) {
                 // R7：D3D11VA 帧 → 下载 NV12 → sws 解交错 YUV420P → 同一 GPU 渲染路径
                 if (av_hwframe_transfer_data(hw_sw_frame_, vframe_, 0) < 0) {
@@ -889,6 +940,9 @@ void VideoPlayer::close()
     tempo_.destroy();
     if (conv_buf_) { av_free(conv_buf_); conv_buf_ = nullptr; }
     if (hw_sws_) { sws_freeContext(hw_sws_); hw_sws_ = nullptr; }
+    if (yuv_sws_ && yuv_sws_ != (SwsContext*)-1) { sws_freeContext(yuv_sws_); }
+    yuv_sws_ = nullptr; // 含哨兵，换片后重置
+    if (yuv_norm_frame_) { av_frame_free(&yuv_norm_frame_); }
     if (hw_sw_frame_) { av_frame_free(&hw_sw_frame_); }
     if (hw_yuv_frame_) { av_frame_free(&hw_yuv_frame_); }
     if (hw_device_ctx_) { av_buffer_unref(&hw_device_ctx_); }

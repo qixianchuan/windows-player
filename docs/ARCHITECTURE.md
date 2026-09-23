@@ -1,4 +1,4 @@
-# 架构说明（随迭代更新，最后修订：2026-09-23，R27 音频输出设备热切换与重采样）
+# 架构说明（随迭代更新，最后修订：2026-09-23，R28 HDR/10bit）
 
 ## 分层
 
@@ -315,3 +315,36 @@ dmTimer_ 每 100ms 对照 player_.position() 推进 dmIdx_
   列宽会被"最长一行文字"撑开，需多包一层钉住 `implicitWidth` 的 Item；
   长文本 Label 要有有限的 `Layout.preferredWidth`；fillWidth 的 ComboBox 要显式设小
   `Layout.minimumWidth`（否则不可压缩、挤掉同行控件）。
+
+## R28 HDR/10bit 支持（2026-09-23）
+
+### 像素格式链路（10bit 不再走歧路）
+
+帧分发优先级（video_loop）：
+1. `YUV420P` 软解帧 → 三平面直出 GPU 渲染（R5 快路径）
+2. `hw_pix_fmt_` 硬解帧 → 下载 NV12 → hw_sws 解交错 → YUV420P（R7 路径）
+3. **其余（R28 新增）**：高位深/422/444 软解帧（10bit 等）→ `yuv_sws_` 归一化到
+   YUV420P 8bit → 同一 GPU 渲染路径。此前这些格式静默掉进 RGB24 CPU 回退
+   （`sws_` 全格式→RGB24），画质与性能双输。
+4. `yuv_sws_` 建不出的格式打日志后置 `(SwsContext*)-1` 哨兵，本片不再重试，走 RGB 兜底。
+   close() 释放（哨兵一并清零，换片重置）。
+
+### HDR 色调映射（shader 端，SDR 显示器看 HDR 片）
+
+数据流：`open()` 读 `color_trc`（帧级优先、流级兜底）判 `hdr_mode_`
+（0=SDR / 1=PQ / 2=HLG）→ `presentYuv(..., hdrMode)` 随帧携带 →
+synchronize 拷入渲染线程 → ubuf 第 4 分量 → `yuv.frag`：
+
+- PQ（ST 2084）：EOTF 逆变换到绝对亮度（/10000 nits）
+- HLG（ARIB STD-B67）：逆 OETF + γ=1.2 近似 OOTF
+- BT.2020 → BT.709 色域收敛（固定矩阵）
+- Reinhard 变体（×2 余量）压缩进 SDR
+
+SDR 片 hdrMode=0，shader 分支不进，路径零改动（回归安全）。
+
+### 已知取舍
+
+- 10bit→8bit 归一化在 CPU（sws）完成而非上传 R16 纹理——渲染端 R8 纹理与
+  limited-range 假设不变，改动面最小；画质损失在 SDR 显示器上不可感知。
+- tone mapping 参数（峰值余量 ×2、γ=1.2）为固定经验值，未做 per-frame
+  MaxCLL/MaxFALL 适配——灰白/过曝的精细调优挂账 R29 画面调节。

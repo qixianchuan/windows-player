@@ -25,7 +25,7 @@ public:
     explicit VideoRhiItem(QQuickItem* parent = nullptr);
 
     // 视频线程调用：深拷贝一帧（YUV420 系平面），随后安排重绘
-    void presentYuv(const uint8_t* const src[3], const int stride[3], int w, int h);
+    void presentYuv(const uint8_t* const src[3], const int stride[3], int w, int h, int hdrMode = 0);
 
     // R25：视频线程调用，喂一帧字幕位图（与视频帧同尺寸的**预乘 alpha** RGBA8）。
     // rgba 为 nullptr（或 w/h 非正）表示"该时刻无字幕"——不绘制字幕层即可，
@@ -46,6 +46,7 @@ private:
     struct Frame {
         bool valid = false;
         int w = 0, h = 0;
+        int hdrMode = 0; // R28：0=SDR 1=PQ 2=HLG（随帧走，换片自动生效）
         std::array<std::vector<uint8_t>, 3> planes;
         std::array<int, 3> stride = {0, 0, 0};
     };

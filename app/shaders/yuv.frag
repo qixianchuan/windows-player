@@ -10,7 +10,51 @@ layout(std140, binding = 3) uniform ColorInfo
 {
     vec2 rangeScale;   // y 通道 limited→full：x = 偏移，y = 缩放
     float isBt709;     // 1 = BT.709（HD），0 = BT.601（SD）
+    float hdrMode;     // R28：0=SDR，1=PQ(HDR10)，2=HLG
+    float maxLum;      // HDR 源参考亮度（nits），PQ 解码用
 } ci;
+
+// R28：PQ（SMPTE ST 2084）EOTF 逆变换——HDR10 传递函数，归一化到绝对亮度/10000
+vec3 pqToLinear(vec3 c)
+{
+    const float m1 = 0.1593017578125;
+    const float m2 = 78.84375;
+    const float c1 = 0.8359375;
+    const float c2 = 18.8515625;
+    const float c3 = 18.6875;
+    vec3 p = pow(max(c, 0.0), vec3(1.0 / m2));
+    vec3 d = max(c1 - p, 1e-6);
+    vec3 num = max(p - c1, 0.0) * c2; // p < c1 时为 0（黑）
+    return pow(num / (c3 * d), vec3(1.0 / m1));
+}
+
+// R28：HLG（ARIB STD-B67）OOTF——先逆 OETF，再按场景光近似 OOTF（γ=1.2 常规值）
+vec3 hlgToLinear(vec3 x)
+{
+    const float a = 0.17883277;
+    const float b = 0.28466892;
+    const float g = 0.55991073;
+    vec3 lo = g * g * max(x, vec3(0.0)) + b * g;
+    vec3 hi = (exp((x - b) / a) + vec3(-1.0)) * a * a / 12.0;
+    vec3 lin = mix(lo, hi, step(vec3(0.5), x));
+    return pow(lin, vec3(1.2)); // 近似 OOTF（参考显示器 γ）
+}
+
+// BT.2020 → BT.709（HDR 源的色域多为 2020）
+vec3 bt2020To709(vec3 rgb)
+{
+    return mat3(
+        1.6605, -0.1246, -0.0182,
+       -0.5876,  1.1329, -0.1006,
+       -0.0728, -0.0083,  1.1187) * rgb;
+}
+
+// 简单 Reinhard 变体压缩到 SDR（0~1），保肤色亮度层次
+vec3 tonemapSDR(vec3 lin)
+{
+    lin *= 2.0; // 峰值余量：默认按 ~200nit 显示目标压缩
+    return lin / (1.0 + lin);
+}
 
 void main()
 {
@@ -30,5 +74,18 @@ void main()
         rgb.g = y - 0.344136 * u - 0.714136 * v;
         rgb.b = y + 1.772 * u;
     }
+
+    // R28：HDR 传递函数 → 线性光 → 色域收敛 → 压缩回 SDR
+    if (ci.hdrMode > 0.5) {
+        vec3 lin;
+        if (ci.hdrMode > 1.5) {
+            lin = hlgToLinear(rgb);          // HLG：OETF 逆 + OOTF 近似
+        } else {
+            lin = pqToLinear(rgb);           // PQ：直接到绝对亮度（/10000 nits）
+        }
+        rgb = bt2020To709(lin);              // 色域 2020 → 709
+        rgb = tonemapSDR(rgb);               // 亮度压缩进 SDR
+    }
+
     fragColor = vec4(clamp(rgb, 0.0, 1.0), 1.0);
 }

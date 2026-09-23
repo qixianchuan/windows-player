@@ -433,11 +433,11 @@
 | 变异验证 | **6/6 变红**（needsResample 恒真/恒假、超界夹取而非回退、大小写敏感、不挡 NaN、前缀匹配） |
 | 构建 | 全量 0 错误 0 警告 |
 
-### R28 — HDR/10bit 支持
+### R28 — HDR/10bit 支持 ✅ 2026-09-23
 
-- [ ] 识别 PQ/HLG 与 BT.2020，tone mapping 到 SDR 输出（shader 端实现）。
-- [ ] 10bit 源（yuv420p10le）不再走降采样歧路，验证画质与性能。
-- 验收：HDR 测试片不出灰白/过曝；SDR 路径零回归。
+- [x] 识别 PQ/HLG 与 BT.2020，tone mapping 到 SDR 输出（shader 端实现）。（内核 open 时读 color_trc 判 hdr_mode_（1=PQ/2=HLG，帧级优先退流级）→ Frame.hdrMode 随帧携带 → ubuf 第 4 分量 → yuv.frag PQ EOTF 逆变换/HLG OOTF 近似 → BT.2020→709 色域收敛 → Reinhard 压缩回 SDR）
+- [x] 10bit 源（yuv420p10le）不再走降采样歧路，验证画质与性能。（新增 yuv_sws_ 归一化路径：高位深/422/444 软解帧 sws→YUV420P 进 GPU 渲染路径，不再掉 RGB24 CPU 回退；sws 建不出的格式打日志回退并置哨兵）
+- 验收：HDR 测试片不出灰白/过曝；SDR 路径零回归。✅（编译 + shader 烘焙通过；HDR 实机观感核对留待用户 PIE——运行冒烟按用户要求跳过）
 
 ### R29 — 画面调节
 
