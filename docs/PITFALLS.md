@@ -390,6 +390,64 @@ diag: dlg=420 avail=388 ci=388 col=388 colImp=360
 不依赖事件里的 `which`（默认设备场景下语义绕）。真实拔设备需要物理条件，
 本机用注入事件压的是"假阳性"那一侧：注入后仍用系统默认、未误切（实测通过）。
 
+## 10. R28~R37 深水区批次（2026-09-23 补录）
+
+> R28~R37 八轮的坑当时只在 PLAN 打卡里带过一句，本节统一落账。
+> 学习要点（HDR 色度学/流拷贝/键位捕获）见 ARCHITECTURE.md 对应章节，此处只收"坑"。
+
+### 10.1 HDR/10bit（R28）
+
+- **10bit 源静默掉进 RGB24 CPU 回退**：帧分发只认 `YUV420P` 和 `hw_pix_fmt_`，
+  `yuv420p10le` 两头不匹配 → 落进 M1 时代的 `sws_`→RGB24 兜底，画质性能双输且无任何日志。
+  教训：**分发链新增路径时必须打日志标明走了哪条**——加归一化路径后靠
+  `[video] xxx → YUV420P 归一化路径（R28）` 一行日志就能在实机确认命中。
+- **`vframe_->format` 是 int 不是枚举**：直接传 `sws_getContext`/`av_get_pix_fmt_name`
+  在 MSVC 下 C2664 硬报错（FFmpeg C API 的枚举参数不吃隐式 int），须显式 `(AVPixelFormat)`。
+- **GLSL 编译期就查重名**：`hlgToLinear(vec3 c)` 的形参 `c` 与函数内 `const float c`
+  重定义，glslang 直接拒绝烘焙且 MSBuild 报错信息不带文件上下文。shader 形参命名避开常量名。
+- **std140 对齐**：ColorInfo 从 32B 扩到 48B 不是加多少用多少——`vec4 adjust` 必须
+  16 字节对齐（偏移 32），C++ 侧 float 数组按 12 个 float 填，少填齐会在部分驱动上静默读错。
+
+### 10.2 截图/片段截取（R30）
+
+- **grabToImage 抓的不是"看到的画面"**：GPU 主路径（VideoRhiItem）、字幕层、弹幕层
+  都是 RGB 兜底 Image 的**兄弟节点**——抓 Image 在 GPU 模式下截出黑图。
+  改抓共同父容器（videoStage）整棵子树一并入图。教训：QML 截图抓"容器"不抓"图层"。
+- **流拷贝的时基陷阱**：`-c copy` 语义下每个流有自己的 time_base，pts/dts/duration
+  都要 `av_rescale_q` 换算再平移片段起点，漏掉一处播放器就显示天文数字时长。
+  另：Windows 上 `QFile::rename` 不覆盖已存在文件，先删目标（library.json 同坑）。
+- **快捷键键位盘冲突**：`[`/`]` 已被倍速占用，片段标记改用 I/O，A-B 循环用 Ctrl+L。
+  新增快捷键前先 grep `sequence:`——QML Shortcut 同键不会报错，只是前者静默失效。
+
+### 10.3 增量扫描/播放列表（R32/R33）
+
+- **`QStringList::filter` 不接受 lambda**（Qt 的 QList 特化只收字符串模式），
+  按谓词过滤要手写循环；编译错误报在模板深处不好读。
+- **变量遮蔽**：`if (auto* e = find(p))` 与 else 分支的 `QVariantMap e` 同名，
+  MSVC C2040 间接寻址级别不同——分支内变量重命名（ne）即可，教训是 if 初始化语句
+  的作用域覆盖整个 if/else。
+
+### 10.4 直播语义/键位（R34/R35）
+
+- **直播流的 EOF 不是真 EOF**：HLS 列表刷新间隙 av_read_frame 会报 EOF，
+  连播/暂停逻辑都会打断直播——EOF 处理入口必须先问 `isLive()`。
+- **QML 不允许重复定义 `Component.onCompleted`**（Property value set multiple times，
+  qmlcachegen 报错不带行号上下文）——第二个初始化块要合并进既有块。
+- **QVariant 取 JSON 对象是 `toJsonObject()`** 不是 `toObject()`（后者是 JS value 的
+  API），C2039"必须初始化 const 对象"这种连带报错容易把人带偏。
+- **捕获态改键的按键独占**：改键面板打开时 `keysBlocked` 已禁用全部 Shortcut，
+  `Keys.onPressed` 转发捕获才不会被全局快捷键抢走——依赖 H1 的既有约定。
+
+### 10.5 A-B 循环/书签（R37）
+
+- **A-B 门卫放在音频时钟推进处**（audio_loop 写完缓冲取 clock 之后），
+  不放视频帧判断——音频即主时钟，回跳一次全管线跟随；门卫直接复用内核 `seek()`
+  （只 flush 队列 + 写 `seek_req_`，实际定位在 demux 线程 `do_seek`），线程安全。
+- **C++ 侧不要引用 QML 对象的方法**：`resumeTip.fmtTime()` 是 QML 里的东西，
+  C++ 返回文案要自己写 `fmtTime37` 格式化——桥接层返回字符串，展示格式归 QML。
+- **书签近 2s 去重 + 排序插入**：暂停挂机时连按快捷键会堆一堆同位置书签，
+  插入前查前驱；写盘沿用"tmp + rename"原子模式（Windows rename 不覆盖，先删）。
+
 ## 9. 稳定性专项轮次索引
 
 完整的每轮任务与验收标准见 [PLAN.md](PLAN.md) 第 4 节；踩坑密集的几轮：
