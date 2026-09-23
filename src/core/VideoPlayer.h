@@ -67,6 +67,10 @@ public:
     // R8：播放是否已自然结束（解码线程已退出；此后 seek 需重开文件）
     bool finished() const { return demux_done_.load(); }
     double duration() const { return duration_sec_; }
+    // R34：直播流（HLS live 等）——无时长且输入不可 seek；UI 据此禁拖动，EOF 不触发连播
+    bool isLive() const { return is_live_; }
+    // R34：容器级总码率（bit_rate；本地封装常为 0，网络流/MP4/MKV 多有标注）
+    int64_t streamBitRate() const { return fmt_ ? fmt_->bit_rate : 0; }
     double position() const { return position_sec_.load(); }
     int width() const { return width_; }
     int height() const { return height_; }
@@ -172,6 +176,7 @@ private:
     int audio_stream_ = -1;
     int sub_stream_ = -1;      // 内挂字幕流（R4，可选）
     int hdr_mode_ = 0;         // R28：0=SDR 1=PQ(HDR10) 2=HLG（open 时从 color_trc 判定）
+    bool is_live_ = false;     // R34：直播流（无时长且输入不可 seek）
     int width_ = 0, height_ = 0;
     double fps_ = 25.0;
     double duration_sec_ = 0.0;

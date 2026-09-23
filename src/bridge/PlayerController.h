@@ -65,21 +65,29 @@ public:
     // R20：性能面板多行文本（等宽字体直接展示）
     Q_INVOKABLE QString perfText() const
     {
+        // R34：网络流附加码率/直播标记（fmt bit_rate；本地文件该项通常为 0 不展示）
+        const int64_t br = player_.streamBitRate();
+        QString net;
+        if (br > 0)
+            net += QString("码率      %1 kbps\n").arg(br / 1000);
+        if (player_.isLive())
+            net += "直播      是（拖动已禁用）\n";
         return QString("FPS       %1\n"
                        "解码    %2 ms/帧\n"
                        "丢帧      %3\n"
                        "视频队列  %4   音频队列 %5\n"
                        "音频缓冲  %6 s\n"
                        "underrun  %7\n"
-                       "解码      %8")
-            .arg(player_.real_fps(), 0, 'f', 1)
-            .arg(player_.decode_ms(), 0, 'f', 1)
-            .arg(player_.video_dropped())
-            .arg(player_.vq_size())
-            .arg(player_.aq_size())
-            .arg(player_.audio_buffered(), 0, 'f', 2)
-            .arg(player_.audio_underruns())
-            .arg(hwDecode_ ? "硬解 D3D11VA" : "软解");
+                       "解码      %8\n")
+                   .arg(player_.real_fps(), 0, 'f', 1)
+                   .arg(player_.decode_ms(), 0, 'f', 1)
+                   .arg(player_.video_dropped())
+                   .arg(player_.vq_size())
+                   .arg(player_.aq_size())
+                   .arg(player_.audio_buffered(), 0, 'f', 2)
+                   .arg(player_.audio_underruns())
+                   .arg(hwDecode_ ? "硬解 D3D11VA" : "软解")
+             + net;
     }
     // M3 诊断统计（给 main 的定时打印用）
     uint64_t audioUnderruns() const { return player_.audio_underruns(); }

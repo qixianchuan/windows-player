@@ -157,6 +157,13 @@ bool VideoPlayer::open(const std::string& path, std::string* err,
         fprintf(stderr, "[video] HDR: HLG → SDR 色调映射启用\n");
     }
 
+    // R34：直播流判定——无时长且输入不可 seek（HLS live/直播推流）。
+    // 点播网络流有 duration>0，不误伤；本地文件恒可 seek，也不误伤。
+    is_live_ = fmt_->duration <= 0 &&
+               (!fmt_->pb || !(fmt_->pb->seekable & AVIO_SEEKABLE_NORMAL));
+    if (is_live_)
+        fprintf(stderr, "[video] 直播流：拖动禁用，EOF 不触发连播\n");
+
     sws_ = sws_getContext(width_, height_, vcodec_->pix_fmt,
                           width_, height_, AV_PIX_FMT_RGB24,
                           SWS_BILINEAR, nullptr, nullptr, nullptr);
@@ -927,6 +934,7 @@ std::vector<VideoPlayer::TrackInfo> VideoPlayer::subtitleTracks() const
 
 void VideoPlayer::close()
 {
+    is_live_ = false; // R34：换片重置直播态
     if (sws_) { sws_freeContext(sws_); sws_ = nullptr; }
     if (vframe_) { av_frame_free(&vframe_); }
     if (rgb_frame_) { av_frame_free(&rgb_frame_); }

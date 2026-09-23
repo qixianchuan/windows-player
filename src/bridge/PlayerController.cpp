@@ -338,6 +338,9 @@ void PlayerController::notifyAudioStateAfterOpen()
 
 void PlayerController::seek(double sec)
 {
+    // R34：直播流不可拖动（无时长无起点，seek 语义不存在）
+    if (player_.isLive())
+        return;
     // R8：EOF 后内核解码线程已退出（finished()），直接 seek 无人消费——
     // 用"重开文件再跳"复用经过验证的 open 管线（线程重启的 join/竞态不碰）
     if (player_.finished() && !currentPath_.isEmpty()) {
@@ -1167,6 +1170,11 @@ void PlayerController::setDanmakuConfig(const QString& id, const QString& secret
 
 void PlayerController::onEof()
 {
+    // R34：直播流没有"播完"语义——HLS 列表刷新间隙会报 EOF，连播/暂停都会打断直播
+    if (player_.isLive()) {
+        fprintf(stderr, "[playlist] EOF（直播流）——忽略\n");
+        return;
+    }
     if (current_ + 1 < playlist_.size()) {
         fprintf(stderr, "[playlist] EOF -> 下一集 %d/%d\n",
                 current_ + 2, (int)playlist_.size());
