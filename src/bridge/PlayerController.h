@@ -20,6 +20,10 @@
 #include "VideoImageProvider.h"
 #include "DanmakuClient.h"
 #include "VideoRhiItem.h"
+#ifdef HAVE_LIBASS
+#include "AssRenderer.h"
+#include <memory>
+#endif
 
 class PlayerController : public QObject {
     Q_OBJECT
@@ -121,6 +125,11 @@ public:
     Q_INVOKABLE void setSubtitleDelay(double sec); // 秒，可负
     Q_INVOKABLE void setSubtitleScale(double s);   // R17：字号缩放 0.5~3.0
     Q_INVOKABLE void setSubtitleOffsetY(int px);   // R17：垂直位置偏移（±，px）
+    // R25：特效字幕（libass）是否接管了字幕绘制。为 true 时 QML 必须隐藏纯文本字幕层，
+    // 否则同一句话会被画两遍（QML Text 一层 + GPU 字幕一层）。
+    // 只有 GPU(YUV) 渲染路径 + libass 可用时才为 true；RGB 回退路径下仍走 QML 文本层。
+    Q_PROPERTY(bool subtitleGpuActive READ subtitleGpuActive NOTIFY subtitleGpuActiveChanged)
+    bool subtitleGpuActive() const { return subtitleGpuActive_.load(); }
     // R18：设置页
     Q_PROPERTY(bool hwDecode READ hwDecode WRITE setHwDecode NOTIFY settingsChanged)
     Q_PROPERTY(bool loopPlaylist READ loopPlaylist WRITE setLoopPlaylist NOTIFY settingsChanged)
@@ -195,6 +204,7 @@ signals:
     void resumedAt(double sec); // R2：从续播位置接着播（QML 显示提示）
     void subtitleTextChanged();
     void subtitleChanged();
+    void subtitleGpuActiveChanged();
     void tracksChanged();
     void settingsChanged();
     void danmakuLine(const QString& text, int color); // R19：到期弹幕（主线程发）
@@ -214,6 +224,10 @@ private:
     void rememberPosition(const QString& path, double pos, double duration);
     // 视频线程每帧调用：按 pos+delay 换当前字幕行（subs_ 与主线程互斥）
     void updateSubtitle(double pos);
+#ifdef HAVE_LIBASS
+    // R25：视频线程每帧调用——驱动 libass 渲染并把位图喂给渲染件（assMu_ 保护 AssRenderer）
+    void updateAssSubtitle(double pos);
+#endif
     // R4：换轨重开（绕过 open() 的续播/最近列表逻辑），pos 为回跳位置
     void reopenAt(double pos, int audioPref, int subPref);
 
@@ -254,4 +268,14 @@ private:
     // R5 GPU 渲染接线
     VideoRhiItem* rhiItem_ = nullptr;
     std::atomic<int> renderMode_{0};
+    // R25：字幕是否走 GPU 叠加层。声明在无条件区，因为 subtitleGpuActive() 的
+    // inline getter 在任何编译配置下都要能编过（没有 libass 时恒为 false）
+    std::atomic<bool> subtitleGpuActive_{false};
+#ifdef HAVE_LIBASS
+    // R25 特效字幕：assRen_ 由视频线程 render、主线程装载与改样式，assMu_ 保护
+    std::unique_ptr<AssRenderer> assRen_;
+    std::mutex assMu_;
+    // 已经向渲染件下发过"无字幕"，避免每帧重复下发（关闭字幕/离开字幕区时用）
+    bool assSubSuppressed_ = false;
+#endif
 };

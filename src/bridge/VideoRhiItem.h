@@ -1,6 +1,6 @@
-// VideoRhiItem.h — GPU YUV 渲染（R5）：QQuickRhiItem 子类（Qt 6.8 renderer 对象模式）
-// 数据流：视频线程 presentYuv() 深拷贝 → item 缓冲（gui 线程锁）→
-//        renderer::synchronize() 渲染线程同步点取走 → render() 上传 R8 纹理 + shader 上色
+// VideoRhiItem.h — GPU YUV 渲染（R5）+ libass 字幕叠加（R25）：QQuickRhiItem 子类
+// 数据流：视频线程 presentYuv()/presentSubtitle() 深拷贝 → item 缓冲（gui 线程锁）→
+//        renderer::synchronize() 渲染线程同步点取走 → render() 上传纹理 + shader 合成
 #pragma once
 
 #include <QQuickRhiItem>
@@ -9,6 +9,7 @@
 
 #include <atomic>
 #include <array>
+#include <cstdint>
 #include <vector>
 
 class VideoRhiRenderer;
@@ -25,6 +26,11 @@ public:
 
     // 视频线程调用：深拷贝一帧（YUV420 系平面），随后安排重绘
     void presentYuv(const uint8_t* const src[3], const int stride[3], int w, int h);
+
+    // R25：视频线程调用，喂一帧字幕位图（与视频帧同尺寸的**预乘 alpha** RGBA8）。
+    // rgba 为 nullptr（或 w/h 非正）表示"该时刻无字幕"——不绘制字幕层即可，
+    // 视频层每帧整体重绘，上一帧的字幕自然被覆盖，不需要额外的擦除操作。
+    void presentSubtitle(int w, int h, const uint8_t* rgba);
 
     int frameWidth() const { return frameW_; }
     int frameHeight() const { return frameH_; }
@@ -43,7 +49,14 @@ private:
         std::array<std::vector<uint8_t>, 3> planes;
         std::array<int, 3> stride = {0, 0, 0};
     };
-    Frame pending_;        // gui 线程写（mu_），renderer synchronize 读
+    // R25 字幕帧：valid 与 w/h 分离，因为"无字幕"也是一个需要同步给渲染线程的状态
+    struct SubFrame {
+        bool valid = false;
+        int w = 0, h = 0;
+        std::vector<uint8_t> rgba; // w*h*4，预乘 alpha
+    };
+    Frame pending_;     // gui 线程写（mu_），renderer synchronize 读
+    SubFrame subPending_;
     QMutex mu_;
     std::atomic<bool> active_{false};
     std::atomic<bool> firstFrameLogged_{false}; // 首帧日志只打一次（黑屏排查的正向锚点）
@@ -62,6 +75,7 @@ private:
     void rebuildPipeline(QRhiRenderTarget* rt);
     // synchronize 阶段从 item 拷来的最新帧（渲染线程私有）
     VideoRhiItem::Frame frame_; // 借用 item 的 Frame 定义（同型结构）
+    VideoRhiItem::SubFrame sub_;
     bool active_ = false;
 
     QRhi* rhi_ = nullptr;
@@ -73,4 +87,12 @@ private:
     QRhiBuffer* ubuf_ = nullptr;
     QRhiShaderResourceBindings* srb_ = nullptr;
     QRhiGraphicsPipeline* pipeline_ = nullptr;
+
+    // ---- R25 字幕层：与视频帧同尺寸的第 4 张纹理 + 预乘 alpha 混合管线 ----
+    QRhiTexture* texSub_ = nullptr;
+    QSize texSubSize_;
+    QRhiShaderResourceBindings* srbSub_ = nullptr;
+    QRhiGraphicsPipeline* pipelineSub_ = nullptr;
+    bool subUploaded_ = false;
+    bool subLogged_ = false; // 首个字幕上传的正向锚点，只打一次
 };

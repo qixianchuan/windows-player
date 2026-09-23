@@ -61,7 +61,8 @@ build\Release\player-app.exe "D:\video\某片.mkv"
 | R15~R17 | 媒体库（扫描 + 缩略图）/ 主题美化 + soak 漂移闭环 / 字幕样式持久化 | ✅ |
 | R18~R20 | 设置页 / 弹弹play 弹幕 / 性能面板 F3 | ✅ |
 | R21~R24 | 桌面集成（单实例 / 任务栏 / JumpList）/ 长跑崩溃根因 / 1h soak + 泄漏体检 / 更新检查 + 1.0 发布 | ✅ |
-| R25~R42 | 下一批 20 轮：libass 特效字幕、HDR、A-B 循环、画中画、国际化、测试补全… | ⬜ 见 [PLAN](docs/PLAN.md) §4 |
+| R25 | libass 特效字幕（原生 `.ass`/`.ssa` + srt 兼容路径，GPU 字幕叠加层） | ✅ |
+| R26~R42 | 下一批 18 轮：HDR、A-B 循环、画中画、国际化、测试补全… | ⬜ 见 [PLAN](docs/PLAN.md) §4 |
 
 ## 技术栈
 
@@ -69,7 +70,10 @@ build\Release\player-app.exe "D:\video\某片.mkv"
 - **Qt 6.8 LTS**（Qt Quick/QML 界面 + `QQuickRhiItem` GPU 渲染，不使用 QtMultimedia）
 - **FFmpeg**（avformat / avcodec / swscale / swresample / avfilter）
 - **SDL2**（音频输出）
-- **Inno Setup**（安装包）、**libass**（ASS 特效字幕，R25 规划中）
+- **Inno Setup**（安装包）、**libass 0.17.5**（`.ass`/`.ssa` 特效字幕 + srt 兼容路径，
+  R25 已落地；运行时依赖链的获取与导入库重建见
+  [scripts/fetch-libass-runtime.ps1](scripts/fetch-libass-runtime.ps1)，坑位见
+  [PITFALLS](docs/PITFALLS.md) §6）
 
 ## 目录结构
 

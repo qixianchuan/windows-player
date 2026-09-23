@@ -48,6 +48,26 @@ void VideoRhiItem::presentYuv(const uint8_t* const src[3], const int stride[3],
     QMetaObject::invokeMethod(this, &QQuickItem::update, Qt::QueuedConnection);
 }
 
+// R25：字幕位图入口。valid 与 w/h 分离，"无字幕"同样要同步给渲染线程，
+// 否则渲染线程无法区分"这帧没喂字幕"与"这帧确定没有字幕"。
+void VideoRhiItem::presentSubtitle(int w, int h, const uint8_t* rgba)
+{
+    {
+        QMutexLocker lk(&mu_);
+        subPending_.valid = true;
+        if (rgba && w > 0 && h > 0) {
+            subPending_.w = w;
+            subPending_.h = h;
+            subPending_.rgba.assign(rgba, rgba + size_t(w) * size_t(h) * 4u);
+        } else {
+            subPending_.w = 0;
+            subPending_.h = 0;
+            subPending_.rgba.clear();
+        }
+    }
+    QMetaObject::invokeMethod(this, &QQuickItem::update, Qt::QueuedConnection);
+}
+
 QQuickRhiItemRenderer* VideoRhiItem::createRenderer()
 {
     return new VideoRhiRenderer;
@@ -65,6 +85,11 @@ void VideoRhiRenderer::synchronize(QQuickRhiItem* item)
         src->pending_ = {};
         framesUploaded_ = false; // 新帧待上传
     }
+    if (src->subPending_.valid) {
+        sub_ = std::move(src->subPending_);
+        src->subPending_ = {};
+        subUploaded_ = false; // 新字幕待上传
+    }
 }
 
 void VideoRhiRenderer::rebuildPipeline(QRhiRenderTarget* rt)
@@ -78,6 +103,12 @@ void VideoRhiRenderer::rebuildPipeline(QRhiRenderTarget* rt)
         tex_[p] = rhi_->newTexture(QRhiTexture::R8, sz, 1, QRhiTexture::UsedAsTransferSource);
         tex_[p]->create();
     }
+    // R25：字幕层纹理 —— 与视频帧同尺寸的 RGBA8（预乘 alpha）
+    if (texSub_) { texSub_->destroy(); delete texSub_; texSub_ = nullptr; }
+    texSubSize_ = texSize_;
+    texSub_ = rhi_->newTexture(QRhiTexture::RGBA8, texSubSize_, 1, QRhiTexture::UsedAsTransferSource);
+    texSub_->create();
+    subUploaded_ = false; // 新纹理内容是未定义的，必须等下一帧字幕重新上传
     if (!sampler_) {
         sampler_ = rhi_->newSampler(QRhiSampler::Linear, QRhiSampler::Linear,
                                     QRhiSampler::None, QRhiSampler::ClampToEdge,
@@ -93,9 +124,17 @@ void VideoRhiRenderer::rebuildPipeline(QRhiRenderTarget* rt)
         QRhiShaderResourceBinding::uniformBuffer(3, QRhiShaderResourceBinding::FragmentStage, ubuf_),
     });
     srb_->create();
+    // 字幕 srb：单张纹理 + 同一个采样器（边缘 clamp，避免字幕贴边被拉伸出杂色）
+    if (srbSub_) srbSub_->destroy();
+    else srbSub_ = rhi_->newShaderResourceBindings();
+    srbSub_->setBindings({
+        QRhiShaderResourceBinding::sampledTexture(0, QRhiShaderResourceBinding::FragmentStage, texSub_, sampler_),
+    });
+    srbSub_->create();
 
     // delete 后立即置空：若下方 shader 校验失败提前 return，避免 pipeline_ 成为悬垂非空指针（UAF）
     if (pipeline_) { pipeline_->destroy(); delete pipeline_; pipeline_ = nullptr; }
+    if (pipelineSub_) { pipelineSub_->destroy(); delete pipelineSub_; pipelineSub_ = nullptr; }
     auto loadQsb = [](const QString& path) -> QShader {
         QFile f(path);
         if (!f.open(QIODevice::ReadOnly))
@@ -108,23 +147,51 @@ void VideoRhiRenderer::rebuildPipeline(QRhiRenderTarget* rt)
         fprintf(stderr, "[rhi] shader 无效，回退 RGB 路径\n");
         return;
     }
-    pipeline_ = rhi_->newGraphicsPipeline();
-    pipeline_->setShaderStages({
-        QRhiShaderStage(QRhiShaderStage::Vertex, vs),
-        QRhiShaderStage(QRhiShaderStage::Fragment, fs),
-    });
-    pipeline_->setShaderResourceBindings(srb_);
     QRhiVertexInputLayout inputLayout;
     inputLayout.setBindings({ { 4 * sizeof(float) } });
     inputLayout.setAttributes({
         { 0, 0, QRhiVertexInputAttribute::Float2, 0 },
         { 0, 1, QRhiVertexInputAttribute::Float2, 8 },
     });
+
+    pipeline_ = rhi_->newGraphicsPipeline();
+    pipeline_->setShaderStages({
+        QRhiShaderStage(QRhiShaderStage::Vertex, vs),
+        QRhiShaderStage(QRhiShaderStage::Fragment, fs),
+    });
+    pipeline_->setShaderResourceBindings(srb_);
     pipeline_->setVertexInputLayout(inputLayout);
     pipeline_->setTopology(QRhiGraphicsPipeline::TriangleStrip);
     pipeline_->setCullMode(QRhiGraphicsPipeline::None);
     pipeline_->setRenderPassDescriptor(rt->renderPassDescriptor());
     pipeline_->create();
+
+    // R25 字幕管线：顶点阶段复用 yuv.vert（同一套 quad 与 UV 约定），只换片元阶段。
+    // 混合公式必须是预乘 alpha 的 One / OneMinusSrcAlpha —— CPU 侧合成时已把 rgb 乘过
+    // 覆盖度与不透明度，若这里再用 SrcAlpha 会乘第二次，字幕会整体发暗。
+    const QShader fsSub = loadQsb(":/shaders/app/shaders/sub.frag.qsb");
+    if (fsSub.isValid()) {
+        pipelineSub_ = rhi_->newGraphicsPipeline();
+        pipelineSub_->setShaderStages({
+            QRhiShaderStage(QRhiShaderStage::Vertex, vs),
+            QRhiShaderStage(QRhiShaderStage::Fragment, fsSub),
+        });
+        pipelineSub_->setShaderResourceBindings(srbSub_);
+        pipelineSub_->setVertexInputLayout(inputLayout);
+        pipelineSub_->setTopology(QRhiGraphicsPipeline::TriangleStrip);
+        pipelineSub_->setCullMode(QRhiGraphicsPipeline::None);
+        pipelineSub_->setRenderPassDescriptor(rt->renderPassDescriptor());
+        QRhiGraphicsPipeline::TargetBlend sb;
+        sb.enable = true;
+        sb.srcColor = QRhiGraphicsPipeline::One;
+        sb.dstColor = QRhiGraphicsPipeline::OneMinusSrcAlpha;
+        sb.srcAlpha = QRhiGraphicsPipeline::One;
+        sb.dstAlpha = QRhiGraphicsPipeline::OneMinusSrcAlpha;
+        pipelineSub_->setTargetBlends({ sb });
+        pipelineSub_->create();
+    } else {
+        fprintf(stderr, "[rhi] sub.frag.qsb 无效，特效字幕层不可用（视频路径不受影响）\n");
+    }
 }
 
 void VideoRhiRenderer::initialize(QRhiCommandBuffer* cb)
@@ -138,8 +205,13 @@ void VideoRhiRenderer::initialize(QRhiCommandBuffer* cb)
         if (srb_)      { delete srb_;      srb_      = nullptr; }
         if (vbuf_)     { delete vbuf_;     vbuf_     = nullptr; }
         if (ubuf_)     { delete ubuf_;     ubuf_     = nullptr; }
+        if (texSub_)   { delete texSub_;   texSub_   = nullptr; }
+        if (srbSub_)   { delete srbSub_;   srbSub_   = nullptr; }
+        if (pipelineSub_) { delete pipelineSub_; pipelineSub_ = nullptr; }
         for (auto& t : tex_) { if (t) { t->destroy(); delete t; } t = nullptr; }
         texSize_ = {};
+        texSubSize_ = {};
+        subLogged_ = false;
     }
     if (!vbuf_) {
         vbuf_ = rhi_->newBuffer(QRhiBuffer::Immutable, QRhiBuffer::VertexBuffer, sizeof(kQuad));
@@ -193,6 +265,24 @@ void VideoRhiRenderer::render(QRhiCommandBuffer* cb)
         framesUploaded_ = true;
     }
 
+    // R25：字幕位图上传（只在内容/位置变化时才会被调用方喂新数据）
+    if (!subUploaded_) {
+        const bool sizeOk = sub_.valid && sub_.w > 0 && sub_.h > 0 && texSub_
+            && sub_.w == texSubSize_.width() && sub_.h == texSubSize_.height()
+            && sub_.rgba.size() == size_t(sub_.w) * size_t(sub_.h) * 4u;
+        if (sizeOk) {
+            QRhiTextureSubresourceUploadDescription desc(sub_.rgba.data(), quint32(sub_.rgba.size()));
+            desc.setDataStride(quint32(sub_.w * 4));
+            batch->uploadTexture(texSub_, QRhiTextureUploadDescription(
+                { QRhiTextureUploadEntry(0, 0, desc) }));
+            if (!subLogged_) {
+                subLogged_ = true;
+                fprintf(stderr, "[rhi] 首帧字幕 %dx%d -> 字幕叠加层激活\n", sub_.w, sub_.h);
+            }
+        }
+        subUploaded_ = true;
+    }
+
     cb->beginPass(renderTarget(), QColor(0.f, 0.f, 0.f, 1.f),
                   QRhiDepthStencilClearValue(1.f, 0), batch);
     if (active_) {
@@ -203,6 +293,14 @@ void VideoRhiRenderer::render(QRhiCommandBuffer* cb)
         QRhiCommandBuffer::VertexInput binding(vbuf_, 0);
         cb->setVertexInput(0, 1, &binding);
         cb->draw(4);
+        // R25：字幕层叠在视频之上（同一 pass 内第二次 draw，预乘 alpha 混合）
+        // 只在"这一帧确实有字幕"时画；无字幕时不画，视频层已把上一帧整幅覆盖掉
+        if (pipelineSub_ && sub_.valid && sub_.w > 0 && sub_.h > 0) {
+            cb->setGraphicsPipeline(pipelineSub_);
+            cb->setShaderResources();
+            cb->setVertexInput(0, 1, &binding);
+            cb->draw(4);
+        }
     }
     cb->endPass();
 }

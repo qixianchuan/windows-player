@@ -293,12 +293,42 @@
 - 验收：无网环境不阻塞启动；提示文案在关于页可见。✅（提示横幅仅在有新版本时出现；生效前提是仓库发首个 Release）
 - [x] **R24 收尾**（2026-09-14）：清掉 2026-09-13 文档体检出的 12 项待修问题——控制栏"R2验证"文案、媒体库续播未接线（含路径口径归一）、硬编码开发机路径、AppID 身份统一（含 .lnk 迁移）、死代码与重复 include、`resolve_rva.py` 参数化、GPU 首帧正向日志。逐项处理结论见 [PITFALLS.md](PITFALLS.md) §5。
 
-### R25 — libass 特效字幕落地（R14 遗留）
+### R25 — libass 特效字幕落地（R14 遗留）✅ 2026-09-23
 
-- [ ] vcpkg 引入 libass（R14 已评估路线），ass_render 拿 RGBA 位图。
-- [ ] 位图上传为第 4 张纹理进 R5 渲染件合成（复用 qsb shader 加 alpha blend）。
-- [ ] 字幕样式设置页对接 ass_set_font_scale/边距（替换 R17 的简易缩放/偏移）。
-- 验收：ASS 特效样例（卡拉OK/定位）正确渲染；srt 走 ass 兼容路径。
+- [x] libass 引入（MSYS2 包 + 自建导入库），`ass_render_frame` 拿位图。（
+      `third_party/libass`：0.17.5 头文件 + `libass-9.dll` 及完整 mingw64 依赖链，
+      导入库从 DLL 导出表重建 —— 半成品原来的 `ass.lib` 指向不存在的 `ass.dll`，
+      exe 启动即 127。获取步骤见 [scripts/fetch-libass-runtime.ps1](../scripts/fetch-libass-runtime.ps1)）
+- [x] 全帧 RGBA 位图作为第 4 张纹理进 R5 渲染件，预乘 alpha 的 `One/OneMinusSrcAlpha`
+      混合，与视频同一 pass 内二次 draw。（`AssCompose` 纯逻辑合成 + `sub.frag` + 
+      `VideoRhiItem::presentSubtitle`）
+- [x] 字幕样式设置页对接 libass。（R17 的 `subtitleScale` → `ass_set_font_scale`；
+      `subtitleOffsetY` → 合成阶段垂直平移，注意与 QML `bottomMargin` 方向相反）
+- 验收：ASS 特效样例渲染正确；srt 走 ass 兼容路径。✅
+      （原生 `.ass`：`libass 装载成功` + 字幕叠加层激活；`.srt`：`1 条（ass 兼容路径:启用）`；
+      三色样例白/红/绿逐像素取色正确；见下方"R25 完工"）
+
+**R25 完工**（2026-09-23，接手半成品）：用户给到的 `src/bridge/AssRenderer.{h,cpp}` 已是
+完整骨架但**全仓零引用**（`HAVE_LIBASS` 宏在源码里也没有任何消费点），CMake 已接好。
+补的是"最后一跳"及骨架里若干与 libass 实际语义不符的硬伤：
+
+| 缺陷 | 形态 | 证据 |
+|---|---|---|
+| `AssRenderer` 零引用 | 编译绿、测试绿、功能空转；连链接器都把它的 import 丢弃了（exe 导入表里没有 libass） | `strings player-app.exe \| grep libass` 为空 |
+| `color` 多做一次转置 | 红字变**黑**、绿字变**蓝**，不报错 | 截图像素：字幕蓝是纯 `(0,0,255)`，视频彩条的蓝是 `(5,3,228)` |
+| `bitmap` 当 RGBA 4B/px | 事实错误 + `stride*h` 越界读（保证分配只有 `stride*(h-1)+w`） | `ass.h:62-86` |
+| alpha 未反向 | `color & 0xFF == 0` 实为**不透明**，当透明用则整块不出 | 实测 `&H00A1B2C3` → `A=0x00` |
+| `ass_read_memory` 传 `"ass"/"srt"` | 那是 **codepage** 参数，不是格式名 | `ass.h:791` |
+| `set_fonts_dir` 晚于 `set_fonts` | 字体目录永远只对下一次生效 | libass 扫描时机 |
+| 逐条 `ass_process_data` | 每条重解析一次样式表（O(n²)） | 千条 srt 卡顿 |
+| `fonts_dir` 全目录扫描噪音 | 实测刷 39100 字节日志（过滤后 987） | 冒烟日志字节数 |
+| srt 时间码截断 | `12.34` → `.33`，整行早 10ms | 单测锚点 |
+| `ass.lib` ↔ DLL 名不匹配 | exe `EXIT=127`，只报"找不到模块" | pefile 导入表：`ass.dll` vs `libass-9.dll` |
+
+验证：`wp-ass-tests` **42 条断言**全绿（新增目标，基线 0 → 42；全仓测试 18 → 60），**6 项变异验证全部变红**
+（时间码截断 / 颜色转置 / alpha 不反向 / 去掉预乘 / 去掉 stride 校验 / 覆盖度二值化）；
+真实产物冒烟：603 行日志干净、双路径（`.ass` / `.srt`）均激活字幕叠加层、截图取色正确。
+详见 [PITFALLS.md](PITFALLS.md) §6。
 
 ### R26 — 弹幕体验打磨
 

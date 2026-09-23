@@ -320,12 +320,15 @@ ApplicationWindow {
         }
 
         // 字幕层（R3）：半透明底 + 描边，位于视频区下部、控制栏上方
+        // R25：GPU 特效字幕（libass）接管时隐藏本层。两层同时可见会把同一句话画两遍，
+        // 且 libass 的字号/位置与这里的 QML 排版口径不同，看起来像重影。
         Rectangle {
             id: subtitleBox
             anchors.horizontalCenter: parent.horizontalCenter
             anchors.bottom: parent.bottom
             anchors.bottomMargin: 80 + controller.subtitleOffsetY
             visible: controller.subtitleEnabled && controller.subtitleText !== ""
+                     && !controller.subtitleGpuActive
             color: "#7a000000"
             radius: 4
             width: subtitleLabel.implicitWidth + 20

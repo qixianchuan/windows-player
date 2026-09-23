@@ -113,6 +113,19 @@ PlayerController::PlayerController(QObject* parent)
     dmTimer_->start(100);
 
     loadState(); // R2：启动恢复设置
+#ifdef HAVE_LIBASS
+    // R25：libass 渲染器。放在 loadState() 之后才能把持久化的 subScale_/subOffsetY_ 一并应用。
+    // 字体走 Windows 字体目录 + 自动挑一个中文可用的兜底字体（provider=NONE 时兜底字体必填）。
+    assRen_ = std::make_unique<AssRenderer>();
+    if (assRen_->ready()) {
+        assRen_->setFonts("C:\\Windows\\Fonts", std::string(), std::string());
+        assRen_->setScale(subScale_);
+        assRen_->setOffsetY(-subOffsetY_); // QML 与 libass 的偏移方向相反，见 setSubtitleOffsetY
+        fprintf(stderr, "[ass] libass %d 就绪，特效字幕走 GPU 叠加层\n", ass_library_version());
+    } else {
+        fprintf(stderr, "[ass] libass 初始化失败，字幕回退纯文本路径\n");
+    }
+#endif
 }
 
 void PlayerController::loadState()
@@ -171,9 +184,16 @@ bool PlayerController::open(const QString& path)
     }
     danmaku_.matchAndFetch(path); // R19：自动匹配弹幕
     dmIdx_ = 0;
-    // R3：同名 .srt 自动加载（不存在则静默清空当前字幕）
+    // R3：同名字幕自动加载（不存在则静默清空当前字幕）
+    // R25：优先 .ass/.ssa（特效字幕），其次 .srt
     const QFileInfo fi(path);
-    loadSubtitle(fi.dir().filePath(fi.completeBaseName() + ".srt"));
+    const QString base = fi.dir().filePath(fi.completeBaseName());
+    if (QFile::exists(base + ".ass"))
+        loadSubtitle(base + ".ass");
+    else if (QFile::exists(base + ".ssa"))
+        loadSubtitle(base + ".ssa");
+    else
+        loadSubtitle(base + ".srt");
     // R2：续播——上次位置在有效区间内就接着播
     const double rp = resumePosition(path);
     if (rp > 5.0 && player_.duration() > 0 && rp < player_.duration() - 5.0) {
@@ -326,8 +346,17 @@ bool PlayerController::loadSubtitle(const QString& path)
     emit subtitleTextChanged();
 
     QFile f(path);
-    if (!f.open(QIODevice::ReadOnly))
+    if (!f.open(QIODevice::ReadOnly)) {
+        // 打不开（含"同名文件不存在"）：把 libass 也一起清空，否则上一部片的字幕会留在画面上
+#ifdef HAVE_LIBASS
+        if (assRen_) {
+            std::lock_guard<std::mutex> lk(assMu_);
+            assRen_->clear();
+        }
+#endif
+        emit subtitleChanged();
         return false;
+    }
     QByteArray raw = f.readAll();
     if (raw.startsWith("\xEF\xBB\xBF"))
         raw.remove(0, 3);
@@ -338,15 +367,39 @@ bool PlayerController::loadSubtitle(const QString& path)
         txt = dec.decode(raw);
     }
 
-    auto parsed = core::SrtParser::parse(txt.toStdString());
+    const QString suffix = QFileInfo(path).suffix().toLower();
+    const bool isAssFile = (suffix == "ass" || suffix == "ssa");
+    // 纯文本层只对 srt 有意义：.ass/.ssa 的定位与特效无法用 QML Text 表达，
+    // 且 GPU 路径下 QML 文本层会被 subtitleGpuActive 整体隐藏
+    auto parsed = isAssFile ? std::vector<core::SubtitleEntry>{}
+                            : core::SrtParser::parse(txt.toStdString());
+    const int srtCount = (int)parsed.size();
     {
         std::lock_guard<std::mutex> lk(subMu_);
-        subs_ = std::move(parsed);
+        subs_ = parsed;
     }
-    fprintf(stderr, "[subtitle] %s -> %d 条\n",
-            QFileInfo(path).fileName().toUtf8().constData(), (int)subs_.size());
+
+    bool assOk = false;
+#ifdef HAVE_LIBASS
+    // R25：同一份内容喂给 libass。srt 走"转成 ASS 事件"的兼容路径，
+    // .ass/.ssa 直接装原文（保留卡拉OK/定位/特效标签）
+    if (assRen_) {
+        std::lock_guard<std::mutex> lk(assMu_);
+        assOk = isAssFile ? assRen_->loadAss(txt.toStdString()) : assRen_->loadFromSrt(parsed);
+    }
+#endif
+
+    const QString name = QFileInfo(path).fileName();
+    if (isAssFile) {
+        fprintf(stderr, "[subtitle] %s -> 原生 ASS/SSA，libass 装载%s\n",
+                name.toUtf8().constData(), assOk ? "成功" : "失败/未启用");
+        emit subtitleChanged();
+        return assOk;
+    }
+    fprintf(stderr, "[subtitle] %s -> %d 条（ass 兼容路径:%s）\n",
+            name.toUtf8().constData(), srtCount, assOk ? "启用" : "未启用");
     emit subtitleChanged();
-    return !subs_.empty();
+    return srtCount > 0;
 }
 
 void PlayerController::setSubtitleEnabled(bool on)
@@ -366,17 +419,88 @@ void PlayerController::setSubtitleDelay(double sec)
 }
 
 // R17：字号/位置样式，随 settings 持久化（saveAllState 时落盘）
+// R25 起同时转给 libass —— 这两个值此前在 C++ 侧只被 QML Text 消费，
+// 走 GPU 字幕路径时若不转下去，设置页的滑块会完全没有效果
 void PlayerController::setSubtitleScale(double s)
 {
     subScale_ = std::clamp(s, 0.5, 3.0);
+#ifdef HAVE_LIBASS
+    if (assRen_) {
+        std::lock_guard<std::mutex> lk(assMu_);
+        assRen_->setScale(subScale_);
+    }
+#endif
     emit subtitleChanged();
 }
 
 void PlayerController::setSubtitleOffsetY(int px)
 {
     subOffsetY_ = std::clamp(px, -200, 400);
+#ifdef HAVE_LIBASS
+    if (assRen_) {
+        std::lock_guard<std::mutex> lk(assMu_);
+        // 口径换算：QML 侧是 bottomMargin = 80 + offsetY，offsetY 越大字幕越靠上；
+        // libass 侧是"位图向下平移的像素数"。不取反的话设置页的"上移"会把字幕往下推
+        // （两端口径不匹配的典型形态：不报错，只是方向相反，靠肉眼才发现）
+        assRen_->setOffsetY(-subOffsetY_);
+    }
+#endif
     emit subtitleChanged();
 }
+
+#ifdef HAVE_LIBASS
+// R25：视频线程驱动 libass 并喂给渲染件。
+// 锁顺序恒为 assMu_ ->(presentSubtitle 内部)-> VideoRhiItem::mu_；
+// 主线程侧只在装载字幕/改样式时短暂持 assMu_，不存在反向获取，故无死锁。
+void PlayerController::updateAssSubtitle(double pos)
+{
+    if (!assRen_)
+        return;
+    // 没有 GPU 消费方（RGB 回退路径 / 渲染件还没挂上）时不必渲染：
+    // 一次 libass 合成是 w*h*4 的逐像素操作加一次整幅纹理上传，白做代价不低。
+    // 此时把接管标志置 false，让 QML 的纯文本字幕层继续兜底显示。
+    if (!rhiItem_ || renderMode_.load() != 1) {
+        if (subtitleGpuActive_.exchange(false))
+            emit subtitleGpuActiveChanged();
+        return;
+    }
+    const int vw = player_.width();
+    const int vh = player_.height();
+    if (vw <= 0 || vh <= 0)
+        return;
+    if (!subtitleGpuActive_.exchange(true))
+        emit subtitleGpuActiveChanged();
+
+    std::lock_guard<std::mutex> lk(assMu_);
+    assRen_->setFrameSize(vw, vh);
+
+    // 字幕总开关关闭 / libass 报告没有内容：下发一次"无字幕"把上一帧擦掉后就不再重复下发
+    auto suppress = [this] {
+        if (!assSubSuppressed_) {
+            assSubSuppressed_ = true;
+            rhiItem_->presentSubtitle(0, 0, nullptr);
+        }
+    };
+    if (!subEnabled_) {
+        assRen_->render(pos + subDelay_, nullptr); // 仍推进时间轴，重新打开时不会跳帧
+        suppress();
+        return;
+    }
+    int changed = 0;
+    const AssFrame* f = assRen_->render(pos + subDelay_, &changed);
+    if (!f || !f->valid()) {
+        suppress();
+        return;
+    }
+    const bool resumed = assSubSuppressed_;
+    assSubSuppressed_ = false;
+    // changed==0 = libass 报告与上次完全相同，渲染件里已经有同一份位图；
+    // 但刚从抑制态恢复时渲染件里是空的，必须强制重发一次
+    if (changed == 0 && !resumed)
+        return;
+    rhiItem_->presentSubtitle(f->w, f->h, f->rgba.data());
+}
+#endif
 
 void PlayerController::updateSubtitle(double pos)
 {
@@ -411,6 +535,11 @@ void PlayerController::updateSubtitle(double pos)
     }
     if (changed)
         emit subtitleTextChanged(); // 视频线程发，QML 跨线程连接自动排队
+
+#ifdef HAVE_LIBASS
+    // R25：GPU 字幕叠加层（与上面的纯文本层互斥，谁生效由 subtitleGpuActive 决定）
+    updateAssSubtitle(pos);
+#endif
 }
 
 // ---- 轨道（R4）----

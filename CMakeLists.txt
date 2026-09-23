@@ -45,6 +45,20 @@ else()
     message(STATUS "SDL2 未找到（解压 VC 包到 third_party/sdl2 后重新配置）")
 endif()
 
+# libass 开发包（R25 特效字幕；include/ lib/ass.lib bin/*.dll，MSYS2 包 + lib.exe 导入库）
+set(LIBASS_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/third_party/libass" CACHE PATH "libass 包路径")
+if(EXISTS "${LIBASS_ROOT}/lib/ass.lib")
+    set(HAVE_LIBASS ON)
+    add_library(libass::libass INTERFACE IMPORTED)
+    set_target_properties(libass::libass PROPERTIES
+        INTERFACE_INCLUDE_DIRECTORIES "${LIBASS_ROOT}/include"
+        INTERFACE_LINK_LIBRARIES "${LIBASS_ROOT}/lib/ass.lib"
+    )
+else()
+    set(HAVE_LIBASS OFF)
+    message(STATUS "libass 未找到（R25 特效字幕不可用，纯文本字幕路径不受影响）")
+endif()
+
 # ---------- probe：流信息查看工具（M0 交付物） ----------
 add_executable(probe src/tools/probe.cpp)
 target_compile_options(probe PRIVATE /utf-8)  # 源码是 UTF-8，MSVC 默认按本地码页解析会乱码
@@ -66,12 +80,14 @@ if(Qt6_FOUND AND HAVE_FFMPEG)
         app/main.cpp
         app/app.rc                        # R9：图标与版本信息资源
         src/bridge/DanmakuClient.cpp      # R19：弹弹play API（Q_OBJECT）
+        src/bridge/AssRenderer.cpp        # R25：libass 字幕位图渲染（无 Q_OBJECT）
         src/bridge/MediaLibrary.cpp       # R15：媒体库（Q_OBJECT）
         src/bridge/PlayerController.cpp   # Q_OBJECT，AUTOMOC 自动处理
         src/bridge/UpdateChecker.cpp      # R24：更新检查（Q_OBJECT）
         src/bridge/VideoRhiItem.cpp       # R5：GPU YUV 渲染（QML_ELEMENT 自动注册）
         src/core/AudioOutput.cpp
         src/core/AudioTempo.cpp
+        src/core/AssCompose.cpp          # R25：ASS 时间码/位图合成（纯逻辑，无 libass 依赖）
         src/core/SrtParser.cpp
         src/core/VideoPlayer.cpp
     )
@@ -102,6 +118,19 @@ if(Qt6_FOUND AND HAVE_FFMPEG)
                         "$<TARGET_FILE_DIR:player-app>")
         endforeach()
     endif()
+    # R25：libass 依赖整链拷贝。libass 是 MSYS2(mingw64) 构建，静态导入 fontconfig /
+    # freetype / harfbuzz / fribidi / glib / iconv / unibreak 等 30+ 个 DLL；
+    # Windows 在进程启动时就要解析完整个导入链，缺任何一个都会直接启动失败
+    # （而且只报"找不到模块"，不会说是哪一个）。所以整目录拷，不做逐个挑选。
+    # 运行时的获取/重建方式见 docs/PITFALLS.md 的 R25 条目。
+    if(HAVE_LIBASS)
+        file(GLOB LIBASS_DLLS "${LIBASS_ROOT}/bin/*.dll")
+        foreach(dll ${LIBASS_DLLS})
+            add_custom_command(TARGET player-app POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different "${dll}"
+                        "$<TARGET_FILE_DIR:player-app>")
+        endforeach()
+    endif()
     # FFmpeg 头文件在 C++ 编译单元需要这两个宏（libavutil/common.h 显式 #error 检查）
     target_compile_definitions(player-app PRIVATE __STDC_CONSTANT_MACROS __STDC_LIMIT_MACROS)
     # R24：构建期注入版本号，供 UpdateChecker 比较（与 project() 版本联动）
@@ -123,6 +152,10 @@ if(Qt6_FOUND AND HAVE_FFMPEG)
         target_link_libraries(player-app PRIVATE SDL2::SDL2)
     endif()
     target_link_libraries(player-app PRIVATE Qt6::Quick Qt6::QuickPrivate Qt6::Network ffmpeg::ffmpeg)
+    if(HAVE_LIBASS)
+        target_link_libraries(player-app PRIVATE libass::libass)
+        target_compile_definitions(player-app PRIVATE HAVE_LIBASS=1)
+    endif()
 
     # R5：YUV→RGB shader 预编译（Vulkan 风格 GLSL → 各后端 .qsb，资源前缀 /shaders）
     if(TARGET Qt6::ShaderTools)
@@ -131,6 +164,7 @@ if(Qt6_FOUND AND HAVE_FFMPEG)
             FILES
                 app/shaders/yuv.vert
                 app/shaders/yuv.frag
+                app/shaders/sub.frag      # R25：字幕叠加片元阶段（顶点复用 yuv.vert）
         )
     else()
         message(STATUS "Qt6::ShaderTools 未安装，GPU YUV 渲染不可用（回退 RGB 路径）")
@@ -164,3 +198,13 @@ add_executable(wp-srt-tests EXCLUDE_FROM_ALL
 )
 target_include_directories(wp-srt-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_compile_options(wp-srt-tests PRIVATE /utf-8)
+
+# ---------- wp-ass-tests：ASS 时间码与位图合成单测（R25）——零依赖，无需 libass/Qt/FFmpeg ----------
+# 被测的是 AssCompose 的纯逻辑。libass 本体是外部二进制，它的正确性由 docs 里的
+# 实测探针（scripts/ass-probe.py）负责，不进本单测。
+add_executable(wp-ass-tests EXCLUDE_FROM_ALL
+    tests/test_ass.cpp
+    src/core/AssCompose.cpp
+)
+target_include_directories(wp-ass-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_options(wp-ass-tests PRIVATE /utf-8)

@@ -87,7 +87,97 @@
 **有意不处理的**：当前 `settings.json` 里 `volume: 0` —— 那是用户自己的音量设置而不是缺陷，
 只是启动即静音容易被误判成"没声音"。
 
-## 6. 稳定性专项轮次索引
+## 6. R25 libass 特效字幕（2026-09-23 补完）
+
+接手时的状态：`src/bridge/AssRenderer.{h,cpp}` 已落地但**全仓零引用**，CMake 也已接入
+`third_party/libass`（`HAVE_LIBASS`），却没有任何调用方 —— 典型的"最后一跳没接"
+（`git status` 里只有这两个 `??` 文件 + `CMakeLists.txt` 的 `M`）。补完过程中实测出的坑：
+
+### 6.1 `ASS_Image::color` 不需要任何转置（本轮最坑的一条）
+
+libass 头文件只写 "Bitmap color and alpha, RGBA"，实际布局是 **`0xRRGGBBAA`**
+（R 在**最高**字节、A 在最低字节），与 ASS 文本里的 `&HAABBGGRR`（RR 在最低字节）**相反**。
+
+实测锚点：ASS 样式 `PrimaryColour=&H00A1B2C3` 渲染出的 `color == 0xC3B2A100`。
+
+坑的形态：补完时按"输入是 ASS 原始整数"又转了一次，等价于把颜色再旋 8 位 ——
+红字（`0xFF000000`）被解成 `(0,0,0,255)` 显示**黑**，绿字（`0x00FF0000`）被解成
+`(0,0,255)` 显示**蓝**。**不报错、不崩、单测还全绿**（单测跟着同一个错误假设写），
+只有截图像素取色才能发现：视频彩条里的蓝是 `(5,3,228)`，而字幕的蓝是纯 `(0,0,255)`。
+
+### 6.2 `bitmap` 是 1 字节/像素的覆盖度，不是 RGBA 像素
+
+- 保证分配长度只有 `stride*(h-1)+w`，**最后一行不 padding 到 stride**，
+  按 `stride*h` 拷贝会越界读（半成品正是这么写的）
+- 逐像素读 `mask[dy*stride + dx]`（`dx < w`）的最大下标是 `(h-1)*stride + w - 1`，
+  正好落在保证范围内 —— 所以"不缓存 mask、当场合成"天然安全
+- alpha 沿用 ASS 的**反向**语义：`color & 0xFF == 0x00` 是**不透明**，`0xFF` 才是全透明
+  → 真实不透明度 `= 255 - (color & 0xFF)`
+
+### 6.3 `ass_read_memory` 的第 4 个参数是 **codepage**，不是格式名
+
+把它当 `"ass"`/`"srt"` 传，等于让 libass 去做一次无意义的码页转换。
+输入已是 UTF-8 时应当传 `nullptr`。
+
+### 6.4 `ass_set_fonts_dir` 必须在 `ass_set_fonts` **之前**
+
+`ass_set_fonts_dir` 只写 library 的字段，真正的字体扫描发生在 `ass_set_fonts` 里。
+顺序写反会让 `fonts_dir` 永远只对"下一次 provider 初始化"生效。
+
+### 6.5 `provider=NONE` 时 `default_font` 是必填的
+
+文档原话：*Must be supplied if all system fontproviders are disabled or unavailable*。
+传 `nullptr` 会退化成"整个 fonts_dir 全目录扫描"，实测每次装载要去打开 Windows\Fonts 下
+**数百个**老式 `.fon` 位图字体，并刷出 **≈39KB** 的 `Error getting metadata for embedded font`
+噪音（几千行），把真正的报错淹没。修法：给 `default_font`（并按优先级挑中文可用的
+`msyh.ttc` → `simhei.ttf` → `simsun.ttc` → `arial.ttf`）+ 在 message callback 里
+**定向过滤**这几条已知噪音（逐条注明原因，不是一刀切静音；实测日志 39100 → 987 字节）。
+
+### 6.6 逐条 `ass_process_data` 是 O(n²)
+
+每条事件都会重新解析一遍 `[Script Info]` / `[V4+ Styles]` 段。srt→ASS 应当**拼好整份
+文本后一次性 `ass_read_memory`**。半成品按条喂，千条 srt 会明显卡顿。
+
+### 6.7 srt 转 ASS 的时间码要四舍五入
+
+`12.34` 的 double 是 `12.3399999999999999`，`(int)(f*100)` 得到 `1233`
+→ 整行字幕早出现 10ms。必须先 `llround` 到百分秒整数再拆分。
+
+### 6.8 `ass.lib` 与 `bin/` 里的 DLL 名不匹配（构建期不报，运行期直接起不来）
+
+半成品准备的导入库是从 `ass.dll` 生成的（exe 导入表里写死 `ass.dll`），而
+`third_party/libass/bin/` 放的是 MSYS2 的 **`libass-9.dll`** → exe **启动即失败**
+（`EXIT=127`，且 Windows 只报"找不到指定模块"，不说是哪一个）。
+此外该包的依赖链还缺约 10 个传递依赖（`libiconv-2` / `libunibreak-7` / `zlib1` /
+`libgcc_s_seh-1` / `libgraphite2` / `libexpat-1` …），必须整链补齐。
+**跨快照混用 MSYS2 的 DLL 不行**：freetype ↔ harfbuzz 互相依赖，版本不齐就双双加载失败
+（实测拿 Tesseract-OCR 自带的 mingw64 DLL 去配作者的 libass 就加载不了）。
+
+修法与可复现步骤见 [`scripts/fetch-libass-runtime.ps1`](../scripts/fetch-libass-runtime.ps1)：
+1. 从 MSYS2 **同一个快照**取 libass / fontconfig / freetype / fribidi / harfbuzz /
+   glib2 / pcre2 / libffi / libunibreak / gcc-libs 等包
+2. 用 `pefile` 递归解析导入表，补齐到"缺失的非系统依赖 = 0"
+3. 用 `lib.exe /def:ass.def /machine:x64 /out:ass.lib` 从 DLL 导出表重建导入库
+   （`.def` 首行必须写 `LIBRARY libass-9.dll`，否则 lib.exe 会用 def 文件名推测出 `ass.dll`）
+
+### 6.9 垂直偏移的口径两端相反
+
+QML 侧是 `bottomMargin = 80 + offsetY`（offsetY 越大字幕越靠上），
+libass 侧是"位图**向下**平移的像素数"，必须取反 ——
+否则设置页的"上移"按钮会把字幕往下推（不报错，只是方向相反）。
+
+连带效应：srt 转换的字幕 `MarginV` 太贴底时，用户只要往下调一点偏移就整行出画，
+看起来像"字幕功能失效"。实测 `MarginV=12` + 持久化的 `subOffsetY=-60` 即触发
+（srt 字幕整行不见、而 .ass 素材因为字号大位置高不受影响，很容易误判成 srt 路径有 bug）。
+默认值已改为 `MarginV=25`（对齐 QML 文本层的视觉位置）。
+
+### 6.10 本机构建：代理环境变量会让 MSBuild 直接崩
+
+同时存在 `HTTPS_PROXY` 与 `https_proxy` 时，MSBuild 的 `TrackedVCToolTask` 会抛
+`MSB6001 已添加项。字典中的关键字:"HTTPS_PROXY"所添加的关键字:"https_proxy"` ——
+看起来像编译错误，其实与代码无关。构建前先 `env -u https_proxy -u http_proxy -u all_proxy`。
+
+## 7. 稳定性专项轮次索引
 
 完整的每轮任务与验收标准见 [PLAN.md](PLAN.md) 第 4 节；踩坑密集的几轮：
 
@@ -101,3 +191,4 @@
 | R22 | 长跑崩溃 | `recentChanged` lambda **悬垂引用捕获** |
 | R23 | 1h soak + 体检 | 解码线程直接 `update()` → 跨线程崩溃；修完警告归零（[SOAK-R23.md](SOAK-R23.md)） |
 | R24 | 1.0 发布 | 更新检查 + 打包收官（[USER-GUIDE.md](USER-GUIDE.md) §2） |
+| R25 | libass 特效字幕 | 接手半成品（AssRenderer 全仓零引用）；颜色转置 / alpha 反向 / codepage / 字体顺序 / DLL 名不匹配等 10 条（见上方 §6） |
