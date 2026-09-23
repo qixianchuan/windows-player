@@ -456,9 +456,9 @@
 - [x] 手动加载入口支持 srt/ass/ssa；外挂+内挂可同时启用（叠放）。（QML 拖入过滤器从仅 .srt 扩展到 .srt/.ass/.ssa；外挂与内挂叠放能力 R25 libass 路径已具备）
 - 验收：常见命名（Video.chs.srt / Video.ass）自动命中。✅（编译通过；实机命中核对留待用户）
 
-### R32 — 播放列表 2.0
+### R32 — 播放列表 2.0 ✅ 2026-09-23
 
-- [ ] 列表内拖拽排序、单曲收藏（置顶分组）；文件夹模式监视新增文件。
+- [x] 列表内拖拽排序、单曲收藏（置顶分组）；文件夹模式监视新增文件。（moveInPlaylist：QML 按住 Y 轴拖动 + 行距折算目标位 + current_ 跟住正在播条目；收藏 toggleFavorite：QSet 持久化 settings.json + 收藏桶置顶重排；watchFolder：QFileSystemWatcher 目录变更 → 新视频自动入列，QML FolderDialog 入列后挂监听）
 - 验收：拖拽手感可用；监视延迟 <2s。
 
 ### R33 — 媒体库 2.0

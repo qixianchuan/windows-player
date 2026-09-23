@@ -1298,6 +1298,7 @@ ApplicationWindow {
             if (files.length > 0) {
                 controller.clearPlaylist()
                 controller.addToPlaylist(files)
+                controller.watchFolder(dir) // R32：文件夹模式——新增视频自动入列
                 playlistDrawer.visible = true
             }
         }
@@ -1475,23 +1476,62 @@ ApplicationWindow {
                     model: controller.playlist
                     spacing: 2
                     delegate: Rectangle {
+                        id: plItem
                         width: listView.width
                         height: 36
                         radius: 4
                         color: index === controller.currentIndex ? "#2d4a63" : "#242424"
+                        // R32：拖拽中高亮插放位置
+                        opacity: plDrag.active ? 0.4 : 1.0
                         Label {
                             anchors.left: parent.left
                             anchors.leftMargin: 8
                             anchors.verticalCenter: parent.verticalCenter
-                            width: parent.width - 16
+                            width: parent.width - 60
                             elide: Text.ElideMiddle
                             color: index === controller.currentIndex ? "#7ec3f0" : "#bbb"
                             text: modelData.substring(modelData.lastIndexOf("/") + 1)
                         }
+                        // R32：收藏星标（收藏条目置顶分组）
+                        Button {
+                            anchors.right: parent.right
+                            anchors.rightMargin: 8
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 28; height: 28
+                            flat: true
+                            text: controller.isFavorite(modelData) ? "★" : "☆"
+                            font.pixelSize: 14
+                            onClicked: controller.toggleFavorite(modelData)
+                        }
                         MouseArea {
+                            id: plMouse
                             anchors.fill: parent
                             onClicked: controller.playAt(index)
+                            // R32：按住拖动换位（超过 8px 才算拖，免得点击误触）
+                            drag.target: plItem
+                            drag.axis: Drag.YAxis
+                            drag.minimumX: 0; drag.maximumX: 0
+                            drag.minimumY: 0; drag.maximumY: 0
+                            onPressed: plDrag.y0 = mouseY
+                            onMouseYChanged: if (plMouse.drag.active) plDrag.dy = mouseY - plDrag.y0
+                            onReleased: {
+                                if (Math.abs(plDrag.dy) > 24) {
+                                    const rowH = 38 // 36 高 + 2 间距
+                                    const steps = Math.round(plDrag.dy / rowH)
+                                    const to = Math.max(0, Math.min(controller.playlist.length, index + steps + (steps > 0 ? 1 : 0)))
+                                    if (to !== index) controller.moveInPlaylist(index, to)
+                                }
+                                plDrag.dy = 0
+                            }
                         }
+                        QtObject {
+                            id: plDrag
+                            property bool active: plMouse.drag.active
+                            property real y0: 0
+                            property real dy: 0
+                        }
+                        // 拖动视觉反馈：整体平移（松手回弹由 move 后模型刷新兜底）
+                        transform: Translate { y: plDrag.active ? plDrag.dy : 0 }
                     }
                 }
             }

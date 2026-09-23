@@ -10,6 +10,7 @@
 #include <QFile>
 #include <QStringDecoder>
 #include <QTimer>
+#include <QFileSystemWatcher>
 #include <algorithm>
 #include <cmath>
 
@@ -211,6 +212,12 @@ void PlayerController::loadState()
     // R19：弹幕配置（AppId/Secret 不落库文件，仅内存态+settings）
     if (s.contains("danmakuEnabled"))
         danmakuEnabled_ = s.value("danmakuEnabled").toBool();
+    // R32：恢复收藏集合
+    if (s.contains("favorites")) {
+        favorites_.clear();
+        for (const auto& v : s.value("favorites").toJsonArray())
+            favorites_.insert(v.toString());
+    }
     // R26：弹幕体验设置（范围与 setter 保持一致，落盘值被手改过也不会越界）
     if (s.contains("dmScale"))
         dmScale_ = std::clamp(s.value("dmScale").toDouble(), 0.5, 2.0);
@@ -384,6 +391,77 @@ void PlayerController::addToPlaylist(const QStringList& paths)
     // 尚未在播：列表来文件就直接开第一集
     if (current_ < 0 && !playlist_.isEmpty())
         playAt(0);
+}
+
+// R32：拖拽排序——条目从 from 移到 to（QML ListView 的 DropArea 语义：to 是插入位置）。
+// 正在播的条目被移动时同步修正 current_，保证"下一集"语义跟随条目而不是索引位置。
+bool PlayerController::moveInPlaylist(int from, int to)
+{
+    if (from < 0 || from >= playlist_.size() || to < 0 || to > playlist_.size() || from == to)
+        return false;
+    if (to > from)
+        --to; // 抽出元素后，后半段的插入索引要左移一位
+    const QString item = playlist_.takeAt(from);
+    playlist_.insert(to, item);
+    // 修正当前播放指针：正在播的条目还在列表里就跟它走（条目被拖走时"下一集"语义跟随）
+    const QString playingPath = currentFilePath();
+    if (!playingPath.isEmpty())
+        current_ = playlist_.indexOf(playingPath);
+    else if (current_ == from)
+        current_ = to;
+    emit playlistChanged();
+    return true;
+}
+
+// R32：收藏切换——收藏的条目在列表中置顶分组（收藏区在前，组内按原顺序）。
+// 置顶通过重排 playlist_ 实现，current_ 跟住正在播的条目。
+bool PlayerController::toggleFavorite(const QString& path)
+{
+    const QString p = path.startsWith("file://") ? QUrl(path).toLocalFile() : path;
+    if (p.isEmpty())
+        return false;
+    const bool nowFav = !favorites_.contains(p);
+    if (nowFav)
+        favorites_.insert(p);
+    else
+        favorites_.remove(p);
+    // 收藏 → 置顶重排：先按"是否收藏"分两桶，各桶保持原相对顺序
+    QStringList favs, rest;
+    for (const QString& it : playlist_)
+        (favorites_.contains(it) ? favs : rest).append(it);
+    if (favs.size() != playlist_.size()) { // 有变化才重排
+        const QString playingPath = currentFilePath();
+        playlist_ = favs + rest;
+        if (!playingPath.isEmpty())
+            current_ = playlist_.indexOf(playingPath);
+        emit playlistChanged();
+    }
+    return nowFav;
+}
+
+// R32：文件夹监视——整目录入列后调用；目录里新增视频文件时自动追加进列表。
+// watcher 生命周期随 controller；重复调用切目录（先移除旧监听）。
+void PlayerController::watchFolder(const QString& dir)
+{
+    if (!watcher_) {
+        watcher_ = new QFileSystemWatcher(this);
+        connect(watcher_, &QFileSystemWatcher::directoryChanged, this,
+                [this](const QString& d) {
+                    const auto files = lsDir(d,
+                        { ".mp4", ".mkv", ".avi", ".mov", ".webm", ".flv", ".ts" });
+                    QStringList fresh;
+                    for (const QString& f : files)
+                        if (!playlist_.contains(f))
+                            fresh.append(f);
+                    if (!fresh.isEmpty())
+                        addToPlaylist(fresh); // 内部会 emit playlistChanged
+                });
+    }
+    const QString local = dir.startsWith("file://") ? QUrl(dir).toLocalFile() : dir;
+    if (!watcher_->directories().isEmpty())
+        watcher_->removePaths(watcher_->directories());
+    if (!local.isEmpty() && QDir(local).exists())
+        watcher_->addPath(local); // 目录删除时 QFileSystemWatcher 自行失效，不崩溃
 }
 
 void PlayerController::playAt(int index)
@@ -857,6 +935,11 @@ void PlayerController::saveAllState()
     s.insert("videoSaturation", videoSaturation_);
     s.insert("videoTemp", videoTemp_);
     s.insert("danmakuEnabled", danmakuEnabled_);
+    // R32：收藏集合（JSON 数组）
+    QJsonArray favArr;
+    for (const QString& f : favorites_)
+        favArr.append(f);
+    s.insert("favorites", favArr);
     // R26：弹幕体验设置
     s.insert("dmScale", dmScale_);
     s.insert("dmOpacity", dmOpacity_);

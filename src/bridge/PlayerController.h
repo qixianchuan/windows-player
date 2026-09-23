@@ -89,6 +89,13 @@ public:
     Q_INVOKABLE void addToPlaylist(const QStringList& paths);
     Q_INVOKABLE void playAt(int index);
     Q_INVOKABLE void clearPlaylist();
+    // R32：列表内拖拽排序——把 from 位置的条目移到 to；返回是否成功
+    Q_INVOKABLE bool moveInPlaylist(int from, int to);
+    // R32：收藏——置顶分组（QSet 持久化到 settings.json）；返回切换后的收藏状态
+    Q_INVOKABLE bool toggleFavorite(const QString& path);
+    Q_INVOKABLE bool isFavorite(const QString& path) const { return favorites_.contains(path); }
+    // R32：文件夹模式监视——整目录入列时调用；新视频文件落盘自动追加进列表
+    Q_INVOKABLE void watchFolder(const QString& dir);
     // 目录枚举：返回按名称排序的视频文件（QML FolderDialog 回调用）
     Q_INVOKABLE QStringList lsDir(const QString& dir, const QStringList& exts) const;
 
@@ -345,6 +352,10 @@ private:
     double subScale_ = 1.0;
     // R30：片段截取起止点（<0 = 未标记）
     double clipStart_ = -1.0, clipEnd_ = -1.0;
+    // R32：收藏集合（置顶分组；settings.json 持久化）
+    QSet<QString> favorites_;
+    // R32：文件夹监视（目录变更 → 新视频文件自动追加）
+    QFileSystemWatcher* watcher_ = nullptr;
     int subOffsetY_ = 0;
     bool hwDecode_ = true;
     bool loopPlaylist_ = false;
