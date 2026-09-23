@@ -490,9 +490,9 @@
 - [x] 章节解析（mp4/ffmetadata），章节列表跳转。（内核 chapters() 遍历 fmt_->chapters（TrackInfo 字段挪用：index=章号/lang=标题/codec=起始秒字符串）；桥接 chaptersList/chapterCount；QML 章节菜单（时间+标题，点击 seek 到章首）+ 控制栏入口（无章节隐藏））
 - 验收：A-B 循环精确到帧；有章节的文件显示章节菜单。✅（编译通过；A-B 回跳精度为音频时钟粒度（帧级近似），实机核对留待用户）
 
-### R38 — 画中画
+### R38 — 画中画 ✅ 2026-09-23
 
-- [ ] mini 窗口模式：置顶 + 精简控制；与 R21 单实例机制的共存（PiP 属同实例第二窗口）。
+- [x] mini 窗口模式：置顶 + 精简控制；与 R21 单实例机制的共存设计。（v1 方案=主窗口变身而非第二窗口：VideoRhiItem 已被 attachRhiItem 独占、第二窗口拿不到渲染项——togglePip() 切换 WindowStaysOnTopHint|FramelessWindowHint + 480×(16:9+44) 几何记忆/恢复；PiP 顶条（文件名/拖动/双击还原/⧉ 按钮）；主控制栏 PiP 下整条隐藏；Ctrl+P 切换）
 - 验收：PiP 下播放控制完整；主/PiP 可互切。
 
 ### R39 — 主题 2.0

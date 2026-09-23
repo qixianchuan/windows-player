@@ -18,6 +18,31 @@ ApplicationWindow {
     property int savedWidth: 960
     property int savedHeight: 600
     property real lastVolume: 0.5 // 静音恢复点
+    // ---- R38：画中画（mini 模式）——主窗口变身：置顶 + 缩小 16:9 + 精简控制。
+    // 与 R21 单实例兼容：同实例内变换主窗口 flags，不开第二窗口（VideoRhiItem
+    // 已被 attachRhiItem 独占，第二窗口拿不到渲染项）
+    property bool pipMode: false
+    property int pipSavedX: 0
+    property int pipSavedY: 0
+    property int pipSavedW: 960
+    property int pipSavedH: 600
+
+    function togglePip() {
+        if (!pipMode) {
+            pipSavedX = x; pipSavedY = y; pipSavedW = width; pipSavedH = height
+            pipMode = true
+            flags = flags | Qt.WindowStaysOnTopHint | Qt.FramelessWindowHint
+            const w = 480
+            width = w
+            height = Math.round(w * 9 / 16) + 44 // 视频区 + 精简控制条
+            x = Screen.width - width - 24
+            y = Screen.height - height - 48
+        } else {
+            pipMode = false
+            flags = flags & ~(Qt.WindowStaysOnTopHint | Qt.FramelessWindowHint)
+            x = pipSavedX; y = pipSavedY; width = pipSavedW; height = pipSavedH
+        }
+    }
 
     function toggleFullscreen() {
         if (visibility === Window.FullScreen) {
@@ -178,6 +203,43 @@ ApplicationWindow {
         id: hideTimer
         interval: 3000
         onTriggered: if (controller.playing && !controller.paused) root.controlsVisible = false
+    }
+
+    // ---- R38：PiP 顶条（mini 模式专属）：无边框窗口的标题/拖动/还原 ----
+    Rectangle {
+        visible: root.pipMode
+        width: parent.width; height: 32
+        color: "#aa181818"
+        z: 50
+        MouseArea {
+            anchors.fill: parent
+            property point pressPos
+            onPressed: (m) => pressPos = Qt.point(m.x, m.y)
+            onPositionChanged: (m) => {
+                if (pressed) {
+                    root.x += m.x - pressPos.x
+                    root.y += m.y - pressPos.y
+                }
+            }
+            onDoubleClicked: root.togglePip()
+        }
+        Label {
+            anchors.left: parent.left; anchors.leftMargin: 8
+            anchors.verticalCenter: parent.verticalCenter
+            width: parent.width - 60
+            color: "#bbb"; font.pixelSize: 11
+            elide: Text.ElideMiddle
+            text: controller.currentFileName
+        }
+        Button {
+            anchors.right: parent.right; anchors.rightMargin: 4
+            anchors.verticalCenter: parent.verticalCenter
+            flat: true; width: 36; height: 26
+            text: qsTr("⧉")
+            ToolTip.visible: hovered
+            ToolTip.text: qsTr("还原窗口")
+            onClicked: root.togglePip()
+        }
     }
 
     Connections {
@@ -505,8 +567,9 @@ ApplicationWindow {
             width: parent.width
             padding: 8
             anchors.bottom: parent.bottom
-            enabled: root.controlsVisible // 隐藏时不拦事件，避免鼠标死区
-            opacity: root.controlsVisible ? 1 : 0
+            enabled: root.controlsVisible && !root.pipMode // R38：PiP 下整条隐藏（顶条接管）
+            opacity: root.controlsVisible && !root.pipMode ? 1 : 0
+            visible: opacity > 0 // 隐藏时不参与命中测试
             Behavior on opacity { NumberAnimation { duration: 180 } }
 
             background: Rectangle {
@@ -894,6 +957,8 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+L";       enabled: !root.keysBlocked; onActivated: resumeTip.show(controller.markABLoop()) }
     // R37：书签——Ctrl+B 标记当前位置（跳转入口在播放列表抽屉的书签区，下一节补 UI）
     Shortcut { sequence: "Ctrl+B";       enabled: !root.keysBlocked; onActivated: { controller.bookmarkAdd(); resumeTip.show(qsTr("书签已添加（共 %1 个）").arg(controller.bookmarkCount)) } }
+    // R38：画中画切换（Ctrl+P；PiP 顶条双击也可还原）
+    Shortcut { sequence: "Ctrl+P";       enabled: !root.keysBlocked; onActivated: root.togglePip() }
     Shortcut { sequence: root.hk.clipOut !== undefined ? root.hk.clipOut : "O";            enabled: !root.keysBlocked; onActivated: { controller.clipMarkEnd(); resumeTip.show(qsTr("出点 %1").arg(resumeTip.fmtTime(controller.clipEnd))) } }
     Shortcut { sequence: root.hk.clipExport !== undefined ? root.hk.clipExport : "Ctrl+E";       enabled: !root.keysBlocked; onActivated: resumeTip.show(controller.clipExport()) }
     Shortcut { sequence: root.hk.open !== undefined ? root.hk.open : "Ctrl+O";       onActivated: fileDialog.open() }
