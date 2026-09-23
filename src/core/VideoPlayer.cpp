@@ -51,6 +51,7 @@ bool VideoPlayer::open(const std::string& path, std::string* err,
                        int audioPref, int subPref)
 {
     stop(); // 可复用：先清掉上一次的解码资源
+    io_abort_.store(false); // 复位停机中断标志，允许本次 open/读包阻塞推进
 
     auto fail = [&](const std::string& msg) {
         if (err) *err = msg;
@@ -58,7 +59,18 @@ bool VideoPlayer::open(const std::string& path, std::string* err,
         return false;
     };
 
-    int ret = avformat_open_input(&fmt_, path.c_str(), nullptr, nullptr);
+    // H3：预分配 AVFormatContext 以安装中断回调（avformat_open_input 允许传入已分配 ctx），
+    // 配合 rw_timeout：网络/慢盘断流时 stop() 能打断阻塞中的 open/read，不再冻住 GUI
+    if (!fmt_)
+        fmt_ = avformat_alloc_context();
+    if (!fmt_)
+        return fail("avformat_alloc_context 失败");
+    fmt_->interrupt_callback.callback = &VideoPlayer::io_interrupt;
+    fmt_->interrupt_callback.opaque = this;
+    AVDictionary* opts = nullptr;
+    av_dict_set(&opts, "rw_timeout", "15000000", 0); // 15s，网络流兜底（微秒）
+    int ret = avformat_open_input(&fmt_, path.c_str(), nullptr, &opts);
+    av_dict_free(&opts);
     if (ret < 0)
         return fail("avformat_open_input: " + err_str(ret));
 
@@ -230,10 +242,15 @@ bool VideoPlayer::start()
 
 void VideoPlayer::setPaused(bool paused)
 {
-    if (paused_.exchange(paused) != paused) {
-        audio_.setPaused(paused);
-        pause_cv_.notify_all();
+    {
+        // 改谓词与 notify 分离会丢唤醒：持 pause_mu_ 改状态，确保等待端要么已排队要么能看到新值
+        std::lock_guard<std::mutex> lk(pause_mu_);
+        if (paused_.load() == paused)
+            return;
+        paused_.store(paused);
     }
+    audio_.setPaused(paused);
+    pause_cv_.notify_all();
 }
 
 // R6：暂停态前进一步——唤醒 video_loop 消费一帧后重新挂起
@@ -241,15 +258,26 @@ bool VideoPlayer::stepForward()
 {
     if (!is_open_ || !paused_.load())
         return false;
-    step_req_.store(true);
+    {
+        std::lock_guard<std::mutex> lk(pause_mu_);
+        step_req_.store(true);
+    }
     pause_cv_.notify_all();
     return true;
 }
 
 void VideoPlayer::stop()
 {
-    running_ = false;
-    paused_ = false;
+    io_abort_.store(true); // H3：先立中断标志，打断可能阻塞在 av_read_frame 的 demux 线程（网络/慢盘）
+    {
+        // 与等待端同一把锁改谓词，杜绝 stop 丢唤醒→ join 卡死
+        std::lock_guard<std::mutex> lk(pause_mu_);
+        running_ = false;
+        paused_ = false;
+    }
+    // 关键：暂停中音频线程可能冻结在 audio_.write() 的背压等待上，
+    // 必须在 join 前唤醒它，否则 audio_th_.join() 永久卡死（close() 在 join 之后够不到）
+    audio_.requestAbort();
     pause_cv_.notify_all();
     vq_.close();
     aq_.close();
@@ -314,6 +342,10 @@ void VideoPlayer::audio_loop()
             pause_cv_.wait(lk, [&] { return !paused_.load() || !running_.load(); });
         }
         if (!running_) break;
+
+        // H2：在循环头（此处必然不在 write() 内，拿 speed_mu_ 安全）消费异步倍速请求
+        if (const float s = speed_req_.exchange(0.f); s > 0.f)
+            apply_tempo(s);
 
         if (aflush_req_.exchange(false))
             avcodec_flush_buffers(acodec_); // R11：本线程内 flush
@@ -434,6 +466,14 @@ enum AVPixelFormat VideoPlayer::get_hw_format(AVCodecContext* ctx, const enum AV
             return *p;
     fprintf(stderr, "[hw] 硬解格式协商失败，回退软解\n");
     return fmts[0];
+}
+
+// H3：AVIO 中断回调——返回非 0 使阻塞中的 avio/avformat 调用立即返回 AVERROR_EXIT。
+// 仅在 stop() 期间（io_abort_=true）触发；open/正常播放期间 io_abort_=false，不干预
+int VideoPlayer::io_interrupt(void* opaque)
+{
+    auto* self = static_cast<VideoPlayer*>(opaque);
+    return self->io_abort_.load() ? 1 : 0;
 }
 
 void VideoPlayer::video_loop()
@@ -563,6 +603,8 @@ bool VideoPlayer::apply_tempo(float speed)
         fprintf(stderr, "[speed] 回到 1x 直通\n");
         return true;
     }
+    if (!acodec_) // M6：无有效音频解码器时不能解引用 acodec_
+        return false;
     std::string err;
     if (!tempo_.init(audio_rate_, acodec_->ch_layout, acodec_->sample_fmt, speed, &err)) {
         fprintf(stderr, "[speed] atempo 建图失败: %s\n", err.c_str());
@@ -589,7 +631,11 @@ bool VideoPlayer::set_playback_speed(float speed)
         return true;
     }
     pending_speed_ = speed;
-    return apply_tempo(speed);
+    // H2：不直接调 apply_tempo——那会从 UI 线程抢 speed_mu_，而暂停时该锁被
+    // 阻塞在 audio_.write() 背压上的音频线程长期持有 → GUI 死锁。改为投递请求，
+    // 由 audio_loop 循环头消费（暂停时自然延到恢复播放后生效，符合直觉）
+    speed_req_.store(speed);
+    return true;
 }
 
 // ---- seek：UI/任意线程只投递请求，真正执行在 demux 线程 ----
@@ -605,6 +651,10 @@ bool VideoPlayer::seek(double sec)
     // R8 注：EOF 后三线程已退出、demux_done_ 置位，此后 seek 请求无人消费。
     // 管线重启由上层（PlayerController::seek）用"重开文件"方案处理——
     // 复用经过验证的 open 管线，避免线程对象重启的 join/竞态深水区
+    // H1：暂停时两个解码线程挂在 pause_cv_ 不再 pop，demux 会把队列填满并永久阻塞在 push。
+    // 主动 flush 会 bump 世代号唤醒生产者丢弃旧包、回到循环头消费 seek_req_，否则 seek 静默失效
+    vq_.flush();
+    aq_.flush();
     seek_req_.store(sec);
     return true;
 }

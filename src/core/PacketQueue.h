@@ -17,18 +17,21 @@ class PacketQueue {
 public:
     explicit PacketQueue(size_t limit = 256) : limit_(limit) {}
 
-    // 阻塞式入队；队列已关闭时丢弃并释放
-    void push(AVPacket* pkt)
+    // 阻塞式入队；队列已关闭或被 flush（世代变化）时丢弃并释放。
+    // 返回 true=已入队；false=本包属旧世代/已关闭，已被释放（调用方应丢弃、回循环头重新取 seek 请求）
+    bool push(AVPacket* pkt)
     {
         std::unique_lock<std::mutex> lk(mu_);
-        full_cv_.wait(lk, [&] { return q_.size() < limit_ || closed_; });
-        if (closed_) {
+        const uint64_t gen = gen_;
+        full_cv_.wait(lk, [&] { return q_.size() < limit_ || closed_ || gen_ != gen; });
+        if (closed_ || gen_ != gen) { // 关闭或期间被 flush：丢弃旧世代包
             if (pkt) av_packet_free(&pkt);
-            return;
+            return false;
         }
         q_.push(pkt);
         lk.unlock();
         empty_cv_.notify_one();
+        return true;
     }
 
     // 阻塞式出队；nullptr = EOF 哨兵或已关闭
@@ -68,6 +71,7 @@ public:
             q_.pop();
             av_packet_free(&pkt);
         }
+        ++gen_; // 作废阻塞在 push 上的生产者：使其醒后丢弃旧包，不再把满队列重新填回
         full_cv_.notify_all();
     }
 
@@ -87,6 +91,7 @@ private:
     std::queue<AVPacket*> q_;
     size_t limit_;
     bool closed_ = false;
+    uint64_t gen_ = 0; // flush 递增；push 据此判断所持包是否已过期
     mutable std::mutex mu_;
     std::condition_variable full_cv_, empty_cv_;
 };

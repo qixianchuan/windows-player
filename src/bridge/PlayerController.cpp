@@ -400,10 +400,17 @@ void PlayerController::updateSubtitle(double pos)
             }
         }
     }
-    if (line != subtitleText_) {
-        subtitleText_ = line;
-        emit subtitleTextChanged(); // 视频线程发，QML 跨线程连接自动排队
+    // subtitleText_ 由视频线程写、主线程经 getter 无锁读会造成 QString 数据竞争（可崩）。
+    // 写入必须在 subMu_ 内完成，与 subtitleText() 的加锁读对齐
+    bool changed = false;
+    {
+        std::lock_guard<std::mutex> lk(subMu_);
+        changed = (line != subtitleText_);
+        if (changed)
+            subtitleText_ = line;
     }
+    if (changed)
+        emit subtitleTextChanged(); // 视频线程发，QML 跨线程连接自动排队
 }
 
 // ---- 轨道（R4）----
@@ -468,7 +475,8 @@ void PlayerController::stashPosition()
     if (currentPath_.isEmpty() || !player_.is_open())
         return;
     rememberPosition(currentPath_, player_.position(), player_.duration());
-    currentPath_.clear(); // 该文件已记录，避免同一位置重复落盘
+    // 不能清 currentPath_：它同时是"当前文件"的唯一真相源。设置项变更也会走
+    // saveAllState()→stashPosition()，清空会连带打断换轨/EOF 重开/媒体库进度联动/退出落盘
 }
 
 double PlayerController::resumePosition(const QString& path) const

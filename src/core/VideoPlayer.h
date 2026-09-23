@@ -131,6 +131,8 @@ private:
     SwsContext* hw_sws_ = nullptr;     // NV12 → YUV420P（UV 解交错，开销很小）
     AVFrame* hw_yuv_frame_ = nullptr;  // 解交错输出（复用给 YUV 回调）
     static enum AVPixelFormat get_hw_format(AVCodecContext* ctx, const enum AVPixelFormat* fmts);
+    // H3：AVIO 中断回调——stop() 置 io_abort_ 后打断阻塞中的 av_read_frame/open（网络断流不冻结 GUI）
+    static int io_interrupt(void* opaque);
     SwsContext* sws_ = nullptr;
     SwrContext* swr_ = nullptr; // 仅 1x 直通的格式转换（fltp→S16）
     AudioTempo tempo_;          // M4：atempo 变速不变调（speed≠1 时启用）
@@ -169,6 +171,11 @@ private:
     std::atomic<double> decode_ms_{0}; // 滚动均值（指数平滑）
     std::atomic<double> fps_real_{0};
     std::atomic<double> seek_req_{-1.0}; // >=0 表示 seek 请求（目标秒），demux 线程消费
+    // H2：倍速异步请求——UI 线程不再抢 handle_audio_frame 持着的 speed_mu_（暂停时该锁被
+    // 阻塞在 write 背压上长期持有，同步抢锁会死锁 GUI）。>0 表待应用，audio_loop 循环头消费
+    std::atomic<float> speed_req_{0.f};
+    // H3：IO 中断标志，open() 起始置 false、stop() 起始置 true，供 interrupt_callback 读取
+    std::atomic<bool> io_abort_{false};
     // R11：flush 请求——FFmpeg 契约要求同一 AVCodecContext 的所有操作（含
     // avcodec_flush_buffers）单线程串行，故 demux 线程只置请求，由拥有
     // 该 codec 的解码线程自己执行（实测跨线程 flush 会损坏帧线程池锁）

@@ -94,7 +94,8 @@ void VideoRhiRenderer::rebuildPipeline(QRhiRenderTarget* rt)
     });
     srb_->create();
 
-    if (pipeline_) { pipeline_->destroy(); delete pipeline_; }
+    // delete 后立即置空：若下方 shader 校验失败提前 return，避免 pipeline_ 成为悬垂非空指针（UAF）
+    if (pipeline_) { pipeline_->destroy(); delete pipeline_; pipeline_ = nullptr; }
     auto loadQsb = [](const QString& path) -> QShader {
         QFile f(path);
         if (!f.open(QIODevice::ReadOnly))
@@ -130,13 +131,14 @@ void VideoRhiRenderer::initialize(QRhiCommandBuffer* cb)
 {
     if (rhi_ != rhi()) {
         rhi_ = rhi();
-        // rhi 变更：全部重建（下方按空指针惰性重建）
-        sampler_ = nullptr;
-        pipeline_ = nullptr;
-        srb_ = nullptr;
+        // rhi 变更：全部重建。旧 RHI 资源必须先 delete（QRhiResource 析构会自动 destroy），
+        // 否则只置空指针会把 C++ 堆对象永久泄漏（此前仅 tex_ 做了释放）
+        if (sampler_)  { delete sampler_;  sampler_  = nullptr; }
+        if (pipeline_) { delete pipeline_; pipeline_ = nullptr; }
+        if (srb_)      { delete srb_;      srb_      = nullptr; }
+        if (vbuf_)     { delete vbuf_;     vbuf_     = nullptr; }
+        if (ubuf_)     { delete ubuf_;     ubuf_     = nullptr; }
         for (auto& t : tex_) { if (t) { t->destroy(); delete t; } t = nullptr; }
-        vbuf_ = nullptr;
-        ubuf_ = nullptr;
         texSize_ = {};
     }
     if (!vbuf_) {

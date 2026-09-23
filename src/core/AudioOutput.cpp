@@ -43,6 +43,7 @@ bool AudioOutput::open(int freq, int channels, std::string* err)
     // 新设备默认 1x：倍速归零由 VideoPlayer::open 末尾按 pending_speed_ 重新施加，
     // 否则上一部片子的倍速会残留到下一次 clock() 换算里
     speed_.store(1.0f);
+    abort_ = false; // 复位上一轮停机遗留的中断标记，否则新文件 write() 立即返回→无声
     open_flag_ = true;
     SDL_PauseAudioDevice(dev_, 0); // 立即开始拉数据
     fprintf(stderr, "[audio] 设备已打开: %dHz %dch S16 (got %dHz %dch)\n",
@@ -72,15 +73,21 @@ void AudioOutput::setPaused(bool paused)
         SDL_PauseAudioDevice(dev_, paused ? 1 : 0);
 }
 
+void AudioOutput::requestAbort()
+{
+    { std::lock_guard<std::mutex> lk(mu_); abort_ = true; }
+    space_cv_.notify_all(); // 唤醒卡在背压上的写线程，令其立即返回
+}
+
 void AudioOutput::write(const uint8_t* data, int bytes, double pts_start)
 {
     std::unique_lock<std::mutex> lk(mu_);
     if (!open_flag_ || bytes <= 0) return;
 
     const size_t cap = (size_t)buf_.size();
-    // 缓冲满则等待空间；关闭时被唤醒直接返回（不永久卡死解码线程）
-    space_cv_.wait(lk, [&] { return !open_flag_ || cap - used_ >= (size_t)bytes; });
-    if (!open_flag_) return;
+    // 缓冲满则等待空间；关闭/停机被唤醒时直接返回（不永久卡死解码线程）
+    space_cv_.wait(lk, [&] { return !open_flag_ || abort_ || cap - used_ >= (size_t)bytes; });
+    if (!open_flag_ || abort_) return;
 
     const size_t w = write_pos_ % cap;
     const size_t first = std::min((size_t)bytes, cap - w);

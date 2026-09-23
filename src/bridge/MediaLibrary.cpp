@@ -128,9 +128,18 @@ void MediaLibrary::save()
     QJsonObject root;
     root.insert("lastDir", lastDir_);
     root.insert("entries", arr);
-    QFile f(dataDir().filePath("library.json"));
-    if (f.open(QIODevice::WriteOnly | QIODevice::Truncate))
-        f.write(QJsonDocument(root).toJson());
+    // 原子写：先写临时文件再替换。直接 Truncate 开主文件写一半崩溃会把库变成半截 JSON
+    const QString path = dataDir().filePath("library.json");
+    const QString tmp = path + QStringLiteral(".tmp");
+    {
+        QFile t(tmp);
+        if (!t.open(QIODevice::WriteOnly | QIODevice::Truncate))
+            return;
+        t.write(QJsonDocument(root).toJson());
+        t.flush();
+    }
+    QFile::remove(path); // Windows 上 rename 不覆盖已存在文件，先删目标
+    QFile::rename(tmp, path);
 }
 
 void MediaLibrary::setLastDir(const QString& d)
@@ -192,11 +201,16 @@ void MediaLibrary::removeEntry(const QString& path)
 
 void MediaLibrary::updatePosition(const QString& path, double pos)
 {
-    if (auto* e = find(path)) {
-        e->insert("pos", pos);
-        save();
-        emit entriesChanged();
-    }
+    auto* e = find(path);
+    if (!e)
+        return;
+    // 位置无实质变化则不写盘（暂停挂机时 5s 定时器仍会 tick）
+    if (qAbs(e->value("pos").toDouble() - pos) < 1.0)
+        return;
+    e->insert("pos", pos);
+    save();
+    // 故意不 emit entriesChanged()：媒体库用裸数组当 model，每次 NOTIFY 会整体重建 delegate、
+    // 导致播放中每 5 秒网格弹回顶部+缩略图重载闪屏。进度角标改由下次 scan/开库刷新
 }
 
 // 串行异步泵：一个条目两步（ffprobe 时长 → ffmpeg 抽帧缩略图），

@@ -18,8 +18,9 @@ New-Item -ItemType Directory -Force -Path $out | Out-Null
 Copy-Item "$release\player-app.exe" $out
 Copy-Item "$release\*.dll" $out
 # Qt 的 QML 模块目录（windeployqt 输出）；platforms/qwindows.dll 是启动必备平台插件，
-# 少了它便携包在干净机器上直接 "could not find the Qt platform plugin" 拒绝启动
-foreach ($d in @("qml", "QtQuick", "QtQml", "plugins", "platforms", "styles", "imageformats", "multimedia")) {
+# 少了它便携包在干净机器上直接 "could not find the Qt platform plugin" 拒绝启动。
+# tls 必带：缺 TLS 后端时 Qt Network 的所有 HTTPS（R24 更新检查 / R19 弹幕）静默失败
+foreach ($d in @("qml", "QtQuick", "QtQml", "plugins", "platforms", "styles", "imageformats", "multimedia", "tls", "generic", "networkinformation")) {
     if (Test-Path "$release\$d") { Copy-Item -Recurse "$release\$d" $out }
 }
 # 保险：若 windeployqt 没把 platforms 放进 Release 根，则从 Qt 安装目录补拷

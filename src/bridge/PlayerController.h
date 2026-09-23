@@ -92,6 +92,9 @@ public:
     // R24 收尾：媒体库续播进度联动用——当前正在播的文件（EOF/stop 后会清空，空串即无效）。
     // 返回的路径与媒体库条目同口径（绝对路径 + 反斜杠），可直接喂 MediaLibrary::updatePosition
     QString currentFilePath() const { return currentPath_; }
+    // H4：退出前显式停内核——在 engine/VideoRhiItem 析构前 join 视频线程，
+    // 避免其窗口期内音频/视频线程仍回调已释放的 rhiItem_（presentYuv UAF）
+    void shutdown() { player_.stop(); }
     // R2：窗口尺寸由 QML 变化时同步进来（落盘推迟到 saveAllState）
     Q_INVOKABLE void setWindowSize(int w, int h);
 
@@ -132,7 +135,7 @@ public:
     Q_INVOKABLE void setDanmakuConfig(const QString& id, const QString& secret);
     Q_INVOKABLE QString danmakuAppId() const { return danmaku_.appId(); }
     Q_INVOKABLE QString danmakuSecret() const { return danmaku_.appSecret(); }
-    QString subtitleText() const { return subtitleText_; }
+    QString subtitleText() const { std::lock_guard<std::mutex> lk(subMu_); return subtitleText_; }
     bool subtitleEnabled() const { return subEnabled_; }
     double subtitleDelay() const { return subDelay_; }
     double subtitleScale() const { return subScale_; }

@@ -293,12 +293,12 @@ ApplicationWindow {
                 id: danmakuComp
                 Text {
                     property string dmText
-                    property color dmColor
+                    property int dmColor        // H3：必须用 int——声明成 color 时 toString(16) 会自带 '#'
                     property int dmTrack
                     x: danmakuLayer.width
                     y: 8 + dmTrack * 36
                     text: dmText
-                    color: "#" + dmColor.toString(16).padStart(6, "0")
+                    color: "#" + dmColor.toString(16).padStart(6, "0") // int→"#rrggbb"；color 值会拼成非法 "##ffffff"
                     style: Text.Outline; styleColor: "#000"
                     font.pixelSize: 20
                     font.bold: true
@@ -402,13 +402,31 @@ ApplicationWindow {
                     id: seekBar
                     width: parent.width
                     enabled: controller.playing && controller.duration > 0
-                    // 拖动时用户接管值，positionChanged 不再覆盖
-                    property bool dragging: pressed
-                    value: dragging ? value : (controller.duration > 0 ? controller.position / controller.duration : 0)
-                    onMoved: if (!dragging) controller.seek(value * controller.duration)
+                    // H5：value 不再自引用绑定（旧写法 `dragging ? value : ...` 读自身会触发 binding-loop
+                    // 被停用，且松手后按尚未生效的异步 seek 旧位置回跳）。改用外部 Binding + 短暂保持
+                    value: 0
+                    property bool holding: false
+                    onMoved: if (!pressed) controller.seek(value * controller.duration)
                     onPressedChanged: {
-                        if (!pressed && controller.duration > 0)
+                        if (pressed) {
+                            holding = false
+                        } else if (controller.duration > 0) {
                             controller.seek(value * controller.duration)
+                            holding = true; seekHoldTimer.restart()
+                        }
+                    }
+                    Binding {
+                        target: seekBar
+                        property: "value"
+                        value: controller.duration > 0
+                               ? Math.min(1, Math.max(0, controller.position / controller.duration)) : 0
+                        when: !seekBar.pressed && !seekBar.holding
+                        restoreMode: Binding.RestoreValue
+                    }
+                    Timer {
+                        id: seekHoldTimer
+                        interval: 800
+                        onTriggered: seekBar.holding = false
                     }
 
                     background: Rectangle {
@@ -545,11 +563,13 @@ ApplicationWindow {
                             onClicked: subTrackMenu.popup(this)
                         }
 
-                        // 字幕（R3）：开关 + 延迟微调（有字幕时才出现）
+                        // 字幕（R3）：开关 + 延迟微调
                         Row {
                             anchors.verticalCenter: parent.verticalCenter
                             spacing: 2
-                            visible: controller.subtitleText !== "" || controller.subtitleDelay !== 0
+                            // H2：不能用 subtitleText!==""||delay!==0 门控——关掉字幕会清空文本、
+                            // 整行（含恢复入口与弹幕开关）随之消失，再也点不到。改为只要在播就保留入口
+                            visible: controller.playing
                             Button {
                                 text: controller.danmakuEnabled ? qsTr("弹幕✓") : qsTr("弹幕✗")
                                 font.pixelSize: 11
@@ -631,27 +651,30 @@ ApplicationWindow {
     }
 
     // ---- R1：快捷键全家桶 ----
-    Shortcut { sequence: "Space";        onActivated: controller.togglePause() }
-    Shortcut { sequence: "Left";         onActivated: root.seekBy(-5) }
-    Shortcut { sequence: "Right";        onActivated: root.seekBy(5) }
-    Shortcut { sequence: "Shift+Left";   onActivated: root.seekBy(-30) }
-    Shortcut { sequence: "Shift+Right";  onActivated: root.seekBy(30) }
-    Shortcut { sequence: "Up";           onActivated: root.stepVolume(0.05) }
-    Shortcut { sequence: "Down";         onActivated: root.stepVolume(-0.05) }
-    Shortcut { sequence: "M";            onActivated: root.toggleMute() }
-    Shortcut { sequence: "F";            onActivated: root.toggleFullscreen() }
+    // H1：URL / AppId / Secret 输入框与单键快捷键同窗，WindowShortcut 会抢在焦点项之前吞键，
+    // 导致无法输入含 s/f/m/空格/方向键的文本。对话框打开期间禁用裸键快捷键（Ctrl/Esc/F3 不受影响）
+    readonly property bool keysBlocked: urlDialog.opened || settingsDialog.opened
+    Shortcut { sequence: "Space";        enabled: !root.keysBlocked; onActivated: controller.togglePause() }
+    Shortcut { sequence: "Left";         enabled: !root.keysBlocked; onActivated: root.seekBy(-5) }
+    Shortcut { sequence: "Right";        enabled: !root.keysBlocked; onActivated: root.seekBy(5) }
+    Shortcut { sequence: "Shift+Left";   enabled: !root.keysBlocked; onActivated: root.seekBy(-30) }
+    Shortcut { sequence: "Shift+Right";  enabled: !root.keysBlocked; onActivated: root.seekBy(30) }
+    Shortcut { sequence: "Up";           enabled: !root.keysBlocked; onActivated: root.stepVolume(0.05) }
+    Shortcut { sequence: "Down";         enabled: !root.keysBlocked; onActivated: root.stepVolume(-0.05) }
+    Shortcut { sequence: "M";            enabled: !root.keysBlocked; onActivated: root.toggleMute() }
+    Shortcut { sequence: "F";            enabled: !root.keysBlocked; onActivated: root.toggleFullscreen() }
     Shortcut { sequence: "Esc";          onActivated: if (visibility === Window.FullScreen) root.toggleFullscreen() }
-    Shortcut { sequence: "[";            onActivated: root.stepSpeed(-0.25) }
-    Shortcut { sequence: "]";            onActivated: root.stepSpeed(0.25) }
+    Shortcut { sequence: "[";            enabled: !root.keysBlocked; onActivated: root.stepSpeed(-0.25) }
+    Shortcut { sequence: "]";            enabled: !root.keysBlocked; onActivated: root.stepSpeed(0.25) }
     Shortcut { sequence: "Ctrl+O";       onActivated: fileDialog.open() }
     Shortcut { sequence: "Ctrl+,";       onActivated: settingsDialog.open() } // R18
     Shortcut { sequence: "F3";           onActivated: perfOverlay.visible = !perfOverlay.visible } // R20
     Shortcut { sequence: "Ctrl+U";       onActivated: urlDialog.open() } // R10B：网络流
-    Shortcut { sequence: "PgUp";         onActivated: controller.playAt(controller.currentIndex - 1) }
-    Shortcut { sequence: "PgDown";       onActivated: controller.playAt(controller.currentIndex + 1) }
-    Shortcut { sequence: ".";            onActivated: root.stepForwardFrame() }
-    Shortcut { sequence: ",";            onActivated: controller.stepBack() }
-    Shortcut { sequence: "S";            onActivated: root.snapshot() }
+    Shortcut { sequence: "PgUp";         enabled: !root.keysBlocked; onActivated: controller.playAt(controller.currentIndex - 1) }
+    Shortcut { sequence: "PgDown";       enabled: !root.keysBlocked; onActivated: controller.playAt(controller.currentIndex + 1) }
+    Shortcut { sequence: ".";            enabled: !root.keysBlocked; onActivated: root.stepForwardFrame() }
+    Shortcut { sequence: ",";            enabled: !root.keysBlocked; onActivated: controller.stepBack() }
+    Shortcut { sequence: "S";            enabled: !root.keysBlocked; onActivated: root.snapshot() }
 
     // R2：最近播放菜单（列表由 C++ 维护）
     Menu {

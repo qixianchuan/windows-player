@@ -25,6 +25,11 @@ public:
     void close();
     void setPaused(bool paused);
 
+    // 停机前调用：唤醒卡在 write() 背压上的解码线程使其立即返回。
+    // 暂停时 SDL 回调不再消费、缓冲恒满，write() 会冻结在 space_cv_ 上；
+    // 若不在 join 前唤醒它，VideoPlayer::stop() 会永久卡死。open() 会复位此标记
+    void requestAbort();
+
     // 阻塞式写入（缓冲满则等待空间，停止时被唤醒后返回）。
     // pts_start：这批样本第一颗的 pts（秒）；<0 表示未知，时钟按追加时长推进
     void write(const uint8_t* data, int bytes, double pts_start = -1.0);
@@ -73,6 +78,7 @@ private:
     std::atomic<float> speed_{1.0f};
     uint32_t dev_ = 0;
     bool open_flag_ = false;
+    bool abort_ = false;        // write() 的可中断出口（停机时置位，open() 复位）
     int bps_ = 0;               // 每秒字节数 freq*ch*2
     double last_end_pts_ = 0.0; // 最近一次写入块末尾的 pts（秒）
     bool pts_valid_ = false;    // last_end_pts_ 是否已建立基准（续块靠它决定能否累计）

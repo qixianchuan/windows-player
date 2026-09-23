@@ -77,9 +77,12 @@ public:
         auto* cd = reinterpret_cast<COPYDATASTRUCT*>(m->lParam);
         if (!cd || cd->dwData != kMagic)
             return false;
+        // 发送方写入 path.size()+1 个 wchar_t（含 null 终结符）；
+        // 若按 cbData/sizeof 整段读会把尾部 '\0' 带进 QString，导致续播键/最近列表匹配失败
+        const int nch = static_cast<int>(cd->cbData / sizeof(wchar_t));
         const QString path = QString::fromWCharArray(
             reinterpret_cast<const wchar_t*>(cd->lpData),
-            static_cast<int>(cd->cbData / sizeof(wchar_t)));
+            nch > 0 ? nch - 1 : 0);
         fprintf(stderr, "[single] 收到转发文件: %s\n", path.toUtf8().constData());
         controller_->open(path);
         win_->show();
@@ -163,7 +166,10 @@ public:
     void updatePlayIcon(bool playing, bool paused)
     {
         if (!taskbar_ || !hwnd_) return;
+        // 旧 HICON 必须销毁，否则每次暂停/恢复都泄漏一个 GDI 句柄，长会话耗尽句柄表
+        HICON old = buttons_[BTN_PLAY].hIcon;
         buttons_[BTN_PLAY].hIcon = makeIcon(playing && !paused ? IconKind::Pause : IconKind::Play);
+        if (old) DestroyIcon(old);
         HRESULT hr = taskbar_->ThumbBarUpdateButtons(hwnd_, 3, buttons_);
         if (FAILED(hr))
             fprintf(stderr, "[thumb] ThumbBarUpdateButtons 失败 hr=0x%08lx\n", (unsigned long)hr);
@@ -490,6 +496,10 @@ int main(int argc, char* argv[])
     engine.loadFromModule("player", "Main");
     if (engine.rootObjects().isEmpty())
         return -1;
+    // H4：app.exec() 返回前（engine/VideoRhiItem 仍存活时）先停内核、join 视频线程，
+    // 杜绝局部变量逆序析构（engine 先亡、controller 后亡）窗口内视频线程回调已释放的 rhiItem_
+    QObject::connect(&app, &QGuiApplication::aboutToQuit, &controller,
+                     [&controller] { controller.shutdown(); });
     // R24：启动后 15s 再查更新——避开启动高峰，无网/404 静默
     QTimer::singleShot(15000, &updater, [&updater] { updater.check(); });
 
