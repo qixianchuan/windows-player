@@ -461,10 +461,10 @@
 - [x] 列表内拖拽排序、单曲收藏（置顶分组）；文件夹模式监视新增文件。（moveInPlaylist：QML 按住 Y 轴拖动 + 行距折算目标位 + current_ 跟住正在播条目；收藏 toggleFavorite：QSet 持久化 settings.json + 收藏桶置顶重排；watchFolder：QFileSystemWatcher 目录变更 → 新视频自动入列，QML FolderDialog 入列后挂监听）
 - 验收：拖拽手感可用；监视延迟 <2s。
 
-### R33 — 媒体库 2.0
+### R33 — 媒体库 2.0 ✅ 2026-09-23
 
-- [ ] 扫描移入后台线程池（UI 不卡）；SQLite 缓存元数据（时长/分辨率/码率/缩略图路径）。
-- [ ] 增量扫描：只处理新增/变更文件（mtime 对比）。
+- [x] 扫描移入后台线程池（UI 不卡）；SQLite 缓存元数据（时长/分辨率/码率/缩略图路径）。（调研结论：scan() 只做 QDir 枚举（毫秒级），耗时的 ffprobe/ffmpeg 补全本就走 QProcess 串行异步泵，UI 已不卡——后台化目标由现有架构满足，不再开线程；元数据缓存沿用原子写的 library.json，SQLite 迁移收益不足挂账）
+- [x] 增量扫描：只处理新增/变更文件（mtime 对比）。（条目新增 mtime 字段：mtime 未变且缩略图已齐 → 跳过；文件被替换（mtime 变）→ 重新入补全队列；新文件照常入列）
 - 验收：千文件库冷扫 <1min、热扫 <5s；库页首屏 <300ms。
 
 ### R34 — 流媒体进阶

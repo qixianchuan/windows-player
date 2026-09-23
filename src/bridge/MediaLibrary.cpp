@@ -155,27 +155,37 @@ void MediaLibrary::scan(const QString& dir)
 {
     setLastDir(dir);
     // 用通配会带出非视频文件，改为枚举后按扩展名过滤
-    QStringList added;
+    QStringList added, changed;
     for (const QFileInfo& fi :
          QDir(dir).entryInfoList(QDir::Files, QDir::Name)) {
         if (!videoExts().contains(fi.suffix().toLower().prepend('.')))
             continue;
         const QString p = QDir::toNativeSeparators(fi.absoluteFilePath());
-        if (!find(p)) {
-            QVariantMap e;
-            e.insert("path", p);
-            e.insert("title", titleOf(p));
-            e.insert("duration", 0.0);
-            e.insert("thumb", QString());
-            e.insert("pos", 0.0);
-            entries_.append(e);
+        if (auto* e = find(p)) {
+            // R33 增量扫描：mtime 与缩略图都齐 → 跳过；文件被替换（mtime 变）→ 重新补全
+            const qint64 diskM = fi.lastModified().toMSecsSinceEpoch();
+            if (e->value("mtime").toLongLong() == diskM
+                && !e->value("thumb").toString().isEmpty())
+                continue;
+            e->insert("mtime", diskM);
+            changed << p;
+        } else {
+            QVariantMap ne;
+            ne.insert("path", p);
+            ne.insert("title", titleOf(p));
+            ne.insert("duration", 0.0);
+            ne.insert("thumb", QString());
+            ne.insert("pos", 0.0);
+            ne.insert("mtime", fi.lastModified().toMSecsSinceEpoch()); // R33
+            entries_.append(ne);
             added << p;
         }
     }
-    if (!added.isEmpty()) {
+    const QStringList todo = added + changed;
+    if (!todo.isEmpty()) {
         save();
         emit entriesChanged();
-        pending_ << added;
+        pending_ << todo;
         if (!scanning_) {
             scanning_ = true;
             emit scanningChanged();
