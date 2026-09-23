@@ -218,6 +218,13 @@ void PlayerController::loadState()
         for (const auto& v : s.value("favorites").toJsonArray())
             favorites_.insert(v.toString());
     }
+    // R35：恢复键位表
+    if (s.contains("hotkeys")) {
+        hotkeys_.clear();
+        const auto hk = s.value("hotkeys").toJsonObject();
+        for (auto it = hk.begin(); it != hk.end(); ++it)
+            hotkeys_.insert(it.key(), it.value().toString());
+    }
     // R26：弹幕体验设置（范围与 setter 保持一致，落盘值被手改过也不会越界）
     if (s.contains("dmScale"))
         dmScale_ = std::clamp(s.value("dmScale").toDouble(), 0.5, 2.0);
@@ -943,6 +950,11 @@ void PlayerController::saveAllState()
     for (const QString& f : favorites_)
         favArr.append(f);
     s.insert("favorites", favArr);
+    // R35：键位表（仅存改过的项）
+    QJsonObject hkObj;
+    for (auto it = hotkeys_.cbegin(); it != hotkeys_.cend(); ++it)
+        hkObj.insert(it.key(), it.value());
+    s.insert("hotkeys", hkObj);
     // R26：弹幕体验设置
     s.insert("dmScale", dmScale_);
     s.insert("dmOpacity", dmOpacity_);
@@ -971,6 +983,77 @@ void PlayerController::applyVideoAdjust()
     if (rhiItem_)
         rhiItem_->setAdjust((float)videoBrightness_, (float)videoContrast_,
                             (float)videoSaturation_, (float)videoTemp_);
+}
+
+// ---- R35：键位自定义 ----
+// 默认键位表（action → QML sequence；与 Main.qml 现有 Shortcut 一致）
+QString PlayerController::hotkeyDefault(const QString& action) const
+{
+    static const QHash<QString, QString> kDefaults = {
+        { "pause", "Space" },   { "seekFwd5", "Right" },  { "seekBack5", "Left" },
+        { "seekFwd30", "Shift+Right" }, { "seekBack30", "Shift+Left" },
+        { "volUp", "Up" },      { "volDown", "Down" },
+        { "mute", "M" },        { "fullscreen", "F" },
+        { "speedDown", "[" },   { "speedUp", "]" },
+        { "clipIn", "I" },      { "clipOut", "O" },       { "clipExport", "Ctrl+E" },
+        { "open", "Ctrl+O" },   { "settings", "Ctrl+," }, { "perf", "F3" },
+        { "url", "Ctrl+U" },    { "prev", "PgUp" },       { "next", "PgDown" },
+        { "frameFwd", "." },    { "frameBack", "," },     { "snapshot", "S" },
+    };
+    return kDefaults.value(action);
+}
+
+QString PlayerController::setHotkey(const QString& action, const QString& sequence)
+{
+    if (hotkeyDefault(action).isEmpty())
+        return QStringLiteral("unknown"); // 不存在的 action
+    // 冲突检测：同一个 sequence 已被别的 action 占用则拒绝
+    for (auto it = hotkeys_.cbegin(); it != hotkeys_.cend(); ++it) {
+        if (it.value().compare(sequence, Qt::CaseInsensitive) == 0 && it.key() != action)
+            return it.key(); // 返回占用者，QML 提示用户
+    }
+    if (sequence.isEmpty())
+        hotkeys_.remove(action); // 清空 = 恢复默认
+    else
+        hotkeys_.insert(action, sequence);
+    saveAllState(); // 键位表随 settings.json 落盘
+    emit settingsChanged(); // QML 重新绑定 Shortcut 序列
+    return QString();
+}
+
+void PlayerController::resetHotkeys()
+{
+    hotkeys_.clear();
+    saveAllState();
+    emit settingsChanged();
+}
+
+void PlayerController::captureHotkey(const QString& action)
+{
+    captureAction_ = action; // 置捕获态；QML 的 onKeyPressed 转发给 hotkeyCaptured
+}
+
+// R35：QML 键事件 → 序列字符串（与 QKeySequence::toString 口径一致的最小实现）
+// 返回 true 表示已消费（捕获态完成改键）
+bool PlayerController::hotkeyKeyEvent(int key, bool ctrl, bool shift, bool alt)
+{
+    if (captureAction_.isEmpty())
+        return false;
+    const QString act = captureAction_;
+    captureAction_.clear();
+    // 修饰键本身不作为主键
+    if (key == Qt::Key_Control || key == Qt::Key_Shift || key == Qt::Key_Alt)
+        return false;
+    QString seq;
+    if (ctrl) seq += "Ctrl+";
+    if (alt) seq += "Alt+";
+    if (shift) seq += "Shift+";
+    const QString name = QKeySequence(key).toString(QKeySequence::NativeText);
+    if (name.isEmpty())
+        return false;
+    const QString conflict = setHotkey(act, seq + name);
+    emit hotkeyCaptured(act, conflict); // conflict 空 = 成功
+    return true;
 }
 
 void PlayerController::setHwDecode(bool on)

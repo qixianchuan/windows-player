@@ -139,6 +139,7 @@ ApplicationWindow {
     Component.onCompleted: {
         volumeBar.value = controller.initialVolume
         lastSpeed = controller.initialSpeed
+        refreshHotkeys() // R35：键位表初始加载
         if (controller.initialWidth > 0) {
             width = controller.initialWidth
             height = controller.initialHeight
@@ -789,31 +790,54 @@ ApplicationWindow {
     // H1：URL / AppId / Secret 输入框与单键快捷键同窗，WindowShortcut 会抢在焦点项之前吞键，
     // 导致无法输入含 s/f/m/空格/方向键的文本。对话框打开期间禁用裸键快捷键（Ctrl/Esc/F3 不受影响）
     readonly property bool keysBlocked: urlDialog.opened || settingsDialog.opened
-    Shortcut { sequence: "Space";        enabled: !root.keysBlocked; onActivated: controller.togglePause() }
-    Shortcut { sequence: "Left";         enabled: !root.keysBlocked; onActivated: root.seekBy(-5) }
-    Shortcut { sequence: "Right";        enabled: !root.keysBlocked; onActivated: root.seekBy(5) }
-    Shortcut { sequence: "Shift+Left";   enabled: !root.keysBlocked; onActivated: root.seekBy(-30) }
-    Shortcut { sequence: "Shift+Right";  enabled: !root.keysBlocked; onActivated: root.seekBy(30) }
-    Shortcut { sequence: "Up";           enabled: !root.keysBlocked; onActivated: root.stepVolume(0.05) }
-    Shortcut { sequence: "Down";         enabled: !root.keysBlocked; onActivated: root.stepVolume(-0.05) }
-    Shortcut { sequence: "M";            enabled: !root.keysBlocked; onActivated: root.toggleMute() }
-    Shortcut { sequence: "F";            enabled: !root.keysBlocked; onActivated: root.toggleFullscreen() }
+    Shortcut { sequence: root.hk.pause !== undefined ? root.hk.pause : "Space";        enabled: !root.keysBlocked; onActivated: controller.togglePause() }
+    // R35：Shortcut 序列改从键位表读取（controller.hotkeySequence），settingsChanged 时重绑
+    property var hk: ({})
+    // R35：启动刷新键位表（合并进上方 root 的 Component.onCompleted，QML 不允许重复定义）
+    function refreshHotkeys() {
+        // 逐 action 查询， 组成 map 供下方 Shortcut 的 sequence 绑定
+        const acts = ["pause","seekFwd5","seekBack5","seekFwd30","seekBack30","volUp","volDown",
+                      "mute","fullscreen","speedDown","speedUp","clipIn","clipOut","clipExport",
+                      "open","settings","perf","url","prev","next","frameFwd","frameBack","snapshot"]
+        const m = {}
+        for (const a of acts) m[a] = controller.hotkeySequence(a)
+        hk = m
+    }
+    Connections {
+        target: controller
+        function onSettingsChanged() { root.refreshHotkeys() }
+    }
+    // R35：捕获态下的按键拦截（优先级高于 Shortcut：keysBlocked 打开时 Shortcut 已禁用，
+    // 而 SettingsDialog 打开本身就在 keysBlocked 内，改键面板安全独占按键）
+    Keys.onPressed: (e) => {
+        if (controller.hotkeyKeyEvent(e.key, e.modifiers & Qt.ControlModifier,
+                                      e.modifiers & Qt.ShiftModifier, e.modifiers & Qt.AltModifier))
+            e.accepted = true
+    }
+    Shortcut { sequence: root.hk.seekBack5 !== undefined ? root.hk.seekBack5 : "Left";         enabled: !root.keysBlocked; onActivated: root.seekBy(-5) }
+    Shortcut { sequence: root.hk.seekFwd5 !== undefined ? root.hk.seekFwd5 : "Right";        enabled: !root.keysBlocked; onActivated: root.seekBy(5) }
+    Shortcut { sequence: root.hk.seekBack30 !== undefined ? root.hk.seekBack30 : "Shift+Left";   enabled: !root.keysBlocked; onActivated: root.seekBy(-30) }
+    Shortcut { sequence: root.hk.seekFwd30 !== undefined ? root.hk.seekFwd30 : "Shift+Right";  enabled: !root.keysBlocked; onActivated: root.seekBy(30) }
+    Shortcut { sequence: root.hk.volUp !== undefined ? root.hk.volUp : "Up";           enabled: !root.keysBlocked; onActivated: root.stepVolume(0.05) }
+    Shortcut { sequence: root.hk.volDown !== undefined ? root.hk.volDown : "Down";         enabled: !root.keysBlocked; onActivated: root.stepVolume(-0.05) }
+    Shortcut { sequence: root.hk.mute !== undefined ? root.hk.mute : "M";            enabled: !root.keysBlocked; onActivated: root.toggleMute() }
+    Shortcut { sequence: root.hk.fullscreen !== undefined ? root.hk.fullscreen : "F";            enabled: !root.keysBlocked; onActivated: root.toggleFullscreen() }
     Shortcut { sequence: "Esc";          onActivated: if (visibility === Window.FullScreen) root.toggleFullscreen() }
-    Shortcut { sequence: "[";            enabled: !root.keysBlocked; onActivated: root.stepSpeed(-0.25) }
-    Shortcut { sequence: "]";            enabled: !root.keysBlocked; onActivated: root.stepSpeed(0.25) }
+    Shortcut { sequence: root.hk.speedDown !== undefined ? root.hk.speedDown : "[";            enabled: !root.keysBlocked; onActivated: root.stepSpeed(-0.25) }
+    Shortcut { sequence: root.hk.speedUp !== undefined ? root.hk.speedUp : "]";            enabled: !root.keysBlocked; onActivated: root.stepSpeed(0.25) }
     // R30：片段截取——I/O 标记入出点（[ ] 已被倍速占用），Ctrl+E 导出
-    Shortcut { sequence: "I";            enabled: !root.keysBlocked; onActivated: { controller.clipMarkStart(); resumeTip.show(qsTr("入点 %1").arg(resumeTip.fmtTime(controller.clipStart))) } }
-    Shortcut { sequence: "O";            enabled: !root.keysBlocked; onActivated: { controller.clipMarkEnd(); resumeTip.show(qsTr("出点 %1").arg(resumeTip.fmtTime(controller.clipEnd))) } }
-    Shortcut { sequence: "Ctrl+E";       enabled: !root.keysBlocked; onActivated: resumeTip.show(controller.clipExport()) }
-    Shortcut { sequence: "Ctrl+O";       onActivated: fileDialog.open() }
-    Shortcut { sequence: "Ctrl+,";       onActivated: settingsDialog.open() } // R18
-    Shortcut { sequence: "F3";           onActivated: perfOverlay.visible = !perfOverlay.visible } // R20
-    Shortcut { sequence: "Ctrl+U";       onActivated: urlDialog.open() } // R10B：网络流
-    Shortcut { sequence: "PgUp";         enabled: !root.keysBlocked; onActivated: controller.playAt(controller.currentIndex - 1) }
-    Shortcut { sequence: "PgDown";       enabled: !root.keysBlocked; onActivated: controller.playAt(controller.currentIndex + 1) }
-    Shortcut { sequence: ".";            enabled: !root.keysBlocked; onActivated: root.stepForwardFrame() }
-    Shortcut { sequence: ",";            enabled: !root.keysBlocked; onActivated: controller.stepBack() }
-    Shortcut { sequence: "S";            enabled: !root.keysBlocked; onActivated: root.snapshot() }
+    Shortcut { sequence: root.hk.clipIn !== undefined ? root.hk.clipIn : "I";            enabled: !root.keysBlocked; onActivated: { controller.clipMarkStart(); resumeTip.show(qsTr("入点 %1").arg(resumeTip.fmtTime(controller.clipStart))) } }
+    Shortcut { sequence: root.hk.clipOut !== undefined ? root.hk.clipOut : "O";            enabled: !root.keysBlocked; onActivated: { controller.clipMarkEnd(); resumeTip.show(qsTr("出点 %1").arg(resumeTip.fmtTime(controller.clipEnd))) } }
+    Shortcut { sequence: root.hk.clipExport !== undefined ? root.hk.clipExport : "Ctrl+E";       enabled: !root.keysBlocked; onActivated: resumeTip.show(controller.clipExport()) }
+    Shortcut { sequence: root.hk.open !== undefined ? root.hk.open : "Ctrl+O";       onActivated: fileDialog.open() }
+    Shortcut { sequence: root.hk.settings !== undefined ? root.hk.settings : "Ctrl+,";       onActivated: settingsDialog.open() } // R18
+    Shortcut { sequence: root.hk.perf !== undefined ? root.hk.perf : "F3";           onActivated: perfOverlay.visible = !perfOverlay.visible } // R20
+    Shortcut { sequence: root.hk.url !== undefined ? root.hk.url : "Ctrl+U";       onActivated: urlDialog.open() } // R10B：网络流
+    Shortcut { sequence: root.hk.prev !== undefined ? root.hk.prev : "PgUp";         enabled: !root.keysBlocked; onActivated: controller.playAt(controller.currentIndex - 1) }
+    Shortcut { sequence: root.hk.next !== undefined ? root.hk.next : "PgDown";       enabled: !root.keysBlocked; onActivated: controller.playAt(controller.currentIndex + 1) }
+    Shortcut { sequence: root.hk.frameFwd !== undefined ? root.hk.frameFwd : ".";            enabled: !root.keysBlocked; onActivated: root.stepForwardFrame() }
+    Shortcut { sequence: root.hk.frameBack !== undefined ? root.hk.frameBack : ",";            enabled: !root.keysBlocked; onActivated: controller.stepBack() }
+    Shortcut { sequence: root.hk.snapshot !== undefined ? root.hk.snapshot : "S";            enabled: !root.keysBlocked; onActivated: root.snapshot() }
 
     // R2：最近播放菜单（列表由 C++ 维护）
     Menu {
@@ -1124,6 +1148,62 @@ ApplicationWindow {
                     onMoved: controller.setVideoTemp(value)
                 }
                 Label { text: controller.videoTemp.toFixed(2); color: "#888" }
+            }
+
+            Label { text: qsTr("键位"); color: "#7ec3f0"; font.bold: true }
+            // R35：可视化改键——点击"改"进入捕获态，按任意键完成；冲突时提示占用者
+            property var hkActions: [
+                ["pause", "暂停/播放"], ["seekFwd5", "快进 5s"], ["seekBack5", "后退 5s"],
+                ["seekFwd30", "快进 30s"], ["seekBack30", "后退 30s"],
+                ["volUp", "音量 +"], ["volDown", "音量 -"], ["mute", "静音"],
+                ["fullscreen", "全屏"], ["speedDown", "减速"], ["speedUp", "加速"],
+                ["clipIn", "片段入点"], ["clipOut", "片段出点"], ["clipExport", "片段导出"],
+                ["prev", "上一集"], ["next", "下一集"],
+                ["frameFwd", "逐帧进"], ["frameBack", "逐帧退"], ["snapshot", "截图"]
+            ]
+            GridLayout {
+                width: parent.width
+                columns: 3
+                columnSpacing: 8
+                rowSpacing: 2
+                Repeater {
+                    model: settingsDialog.hkActions
+                    delegate: RowLayout {
+                        Layout.fillWidth: true
+                        Label { text: modelData[1]; color: "#bbb"; Layout.preferredWidth: 90 }
+                        Label {
+                            color: "#7ec3f0"
+                            text: {
+                                const s = controller.hotkeySequence(modelData[0])
+                                return s === "" ? qsTr("未设") : s
+                            }
+                        }
+                        Button {
+                            flat: true
+                            font.pixelSize: 11
+                            text: qsTr("改")
+                            onClicked: {
+                                controller.captureHotkey(modelData[0])
+                                hkTip.text = qsTr("按任意键设置「%1」…").arg(modelData[1])
+                            }
+                        }
+                    }
+                }
+            }
+            Label { id: hkTip; color: "#ffd479"; font.pixelSize: 11 }
+            Button {
+                flat: true; font.pixelSize: 11
+                text: qsTr("恢复默认键位")
+                onClicked: { controller.resetHotkeys(); hkTip.text = qsTr("已恢复默认键位") }
+            }
+            Connections {
+                target: controller
+                function onHotkeyCaptured(action, conflict) {
+                    if (conflict === "")
+                        hkTip.text = qsTr("设置成功")
+                    else
+                        hkTip.text = qsTr("设置失败：该键已被「%1」占用").arg(conflict)
+                }
             }
 
             Label { text: qsTr("字幕"); color: "#7ec3f0"; font.bold: true }

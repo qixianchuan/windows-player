@@ -104,6 +104,18 @@ public:
     Q_INVOKABLE bool isFavorite(const QString& path) const { return favorites_.contains(path); }
     // R32：文件夹模式监视——整目录入列时调用；新视频文件落盘自动追加进列表
     Q_INVOKABLE void watchFolder(const QString& dir);
+    // ---- R35：键位自定义 ----
+    Q_INVOKABLE QString hotkeySequence(const QString& action) const
+    {
+        return hotkeys_.value(action, hotkeyDefault(action));
+    }
+    // 返回空串表示改键成功；否则返回冲突的 action 名（冲突检测）
+    Q_INVOKABLE QString setHotkey(const QString& action, const QString& sequence);
+    Q_INVOKABLE void resetHotkeys();
+    Q_INVOKABLE void captureHotkey(const QString& action); // 下一次按键捕获给 action（QML 侧 KeyEvent 转发）
+    Q_INVOKABLE QString hotkeyDefault(const QString& action) const;
+    // R35：QML Keys.onPressed 转发；返回 true=捕获态已消费。完成后发 hotkeyCaptured
+    Q_INVOKABLE bool hotkeyKeyEvent(int key, bool ctrl, bool shift, bool alt);
     // 目录枚举：返回按名称排序的视频文件（QML FolderDialog 回调用）
     Q_INVOKABLE QStringList lsDir(const QString& dir, const QStringList& exts) const;
 
@@ -284,6 +296,7 @@ public:
 
 signals:
     void clipChanged(); // R30：片段起止点变化
+    void hotkeyCaptured(const QString& action, const QString& conflict); // R35：捕获完成（conflict 空=成功）
     void stateChanged();
     void positionChanged();
     void errorOccurred(const QString& message);
@@ -362,6 +375,9 @@ private:
     double clipStart_ = -1.0, clipEnd_ = -1.0;
     // R32：收藏集合（置顶分组；settings.json 持久化）
     QSet<QString> favorites_;
+    // R35：键位表（action→sequence；空 = 用默认）与捕获态
+    QHash<QString, QString> hotkeys_;
+    QString captureAction_; // 非空 = 正在为该 action 捕获下一个按键
     // R32：文件夹监视（目录变更 → 新视频文件自动追加）
     QFileSystemWatcher* watcher_ = nullptr;
     int subOffsetY_ = 0;

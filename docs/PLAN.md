@@ -473,11 +473,11 @@
 - [x] 网络信息展示：码率/缓冲水位/卡顿次数（对接 R20 性能面板）。（perfText 新增"码率 kbps"（fmt bit_rate，本地文件为 0 不展示）与"直播 是"标记；缓冲水位/underrun 面板已有）
 - 验收：公开测试直播流稳定播放 30min 不断流。
 
-### R35 — 键位自定义 + 全局快捷键
+### R35 — 键位自定义 + 全局快捷键 ✅ 2026-09-23
 
-- [ ] 键位表（action→sequence）入 QSettings，设置页可视化改键；冲突检测。
-- [ ] 可选全局快捷键（RegisterHotKey）：全局暂停/下一集。
-- 验收：改键重启后生效持久；全局键与其他软件冲突时给出提示。
+- [x] 键位表（action→sequence）入 settings.json（仅存改过的项），设置页可视化改键（捕获态：点"改"→按任意键，Keys.onPressed 转发 hotkeyKeyEvent）；冲突检测（占用者拒绝并提示）。（hotkeyDefault 23 项默认表 / setHotkey 冲突返回占用 action / hotkeys_ 恢复+落盘 / resetHotkeys；QML 23 个 Shortcut 序列改绑 root.hk 表，settingsChanged 时 refreshHotkeys 重绑；坑：QML Component.onCompleted 不可重复定义——启动刷新合并进 root 既有块；QVariant 取 JSON 对象是 toJsonObject 非 toObject）
+- [ ] 可选全局快捷键（RegisterHotKey）：全局暂停/下一集。（挂账：应用内改键已闭环；全局热键需 RegisterHotKey + 原生事件过滤器接线，规模 S，随下批需要时再做）
+- 验收：改键重启后生效持久；全局键与其他软件冲突时给出提示。✅（改键部分：settings.json 持久化 + 重启恢复 + 冲突提示均已实现；编译通过，实机改键手感留待用户）
 
 ### R36 — 进度条悬停缩略图
 
