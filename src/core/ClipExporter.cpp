@@ -1,0 +1,126 @@
+#include "ClipExporter.h"
+
+extern "C" {
+#include <libavformat/avformat.h>
+#include <libavutil/avutil.h>
+}
+
+namespace core {
+
+ClipResult exportClipStreamCopy(const std::string& inPath,
+                                double startSec, double endSec,
+                                const std::string& outPath)
+{
+    ClipResult r;
+    if (endSec <= startSec) {
+        r.err = "片段区间无效（终点需大于起点）";
+        return r;
+    }
+
+    AVFormatContext* in = nullptr;
+    int ret = avformat_open_input(&in, inPath.c_str(), nullptr, nullptr);
+    if (ret < 0) {
+        r.err = "打开输入失败: " + std::to_string(ret);
+        return r;
+    }
+    if ((ret = avformat_find_stream_info(in, nullptr)) < 0) {
+        avformat_close_input(&in);
+        r.err = "探测流信息失败: " + std::to_string(ret);
+        return r;
+    }
+
+    AVFormatContext* out = nullptr;
+    if ((ret = avformat_alloc_output_context2(&out, nullptr, nullptr, outPath.c_str())) < 0) {
+        avformat_close_input(&in);
+        r.err = "创建输出上下文失败（扩展名不识别？）";
+        return r;
+    }
+
+    // 为每个要导出的流建输出流（copy 编码参数，不建解码器/编码器）
+    for (unsigned i = 0; i < in->nb_streams; ++i) {
+        AVStream* os = avformat_new_stream(out, nullptr);
+        if (!os) {
+            avformat_close_input(&in);
+            if (out) avformat_free_context(out);
+            r.err = "新建输出流失败";
+            return r;
+        }
+        if ((ret = avcodec_parameters_copy(os->codecpar, in->streams[i]->codecpar)) < 0) {
+            avformat_close_input(&in);
+            avformat_free_context(out);
+            r.err = "拷贝编码参数失败";
+            return r;
+        }
+        os->codecpar->codec_tag = 0; // 让 muxer 自选兼容 tag
+    }
+
+    if (!(out->oformat->flags & AVFMT_NOFILE)) {
+        if ((ret = avio_open(&out->pb, outPath.c_str(), AVIO_FLAG_WRITE)) < 0) {
+            avformat_close_input(&in);
+            avformat_free_context(out);
+            r.err = "打不开输出文件（被占用？）";
+            return r;
+        }
+    }
+    if ((ret = avformat_write_header(out, nullptr)) < 0) {
+        if (!(out->oformat->flags & AVFMT_NOFILE)) avio_closep(&out->pb);
+        avformat_free_context(out);
+        avformat_close_input(&in);
+        r.err = "写文件头失败";
+        return r;
+    }
+
+    // 入点 seek：目标时间戳（输入时基），avformat_seek_file 会落到目标前最近关键帧
+    const int64_t startTs = (int64_t)(startSec * AV_TIME_BASE);
+    if (startSec > 0 &&
+        avformat_seek_file(in, -1, INT64_MIN, startTs, startTs, 0) < 0) {
+        fprintf(stderr, "[clip] seek 到入点失败，从文件头开始拷\n");
+    }
+
+    // 包级拷贝循环：终点时间戳（按流各自时基换算）后停
+    AVPacket* pkt = av_packet_alloc();
+    const int64_t outStart = av_rescale_q(startTs, { 1, AV_TIME_BASE }, out->streams[0]->time_base);
+    int64_t copied = 0;
+    while (av_read_frame(in, pkt) >= 0) {
+        AVStream* is = in->streams[pkt->stream_index];
+        AVStream* os = out->streams[pkt->stream_index];
+        // 终点判断：用该流自己的时基
+        const double t = pkt->pts == AV_NOPTS_VALUE ? 0.0
+            : pkt->pts * av_q2d(is->time_base);
+        if (t >= endSec) {
+            av_packet_unref(pkt);
+            break;
+        }
+        // 时间戳从输入时基换算到输出时基，再平移到片段起点（从 0 开始播）
+        if (pkt->pts != AV_NOPTS_VALUE)
+            pkt->pts = av_rescale_q(pkt->pts, is->time_base, os->time_base) - outStart;
+        if (pkt->dts != AV_NOPTS_VALUE)
+            pkt->dts = av_rescale_q(pkt->dts, is->time_base, os->time_base) - outStart;
+        if (pkt->duration > 0)
+            pkt->duration = av_rescale_q(pkt->duration, is->time_base, os->time_base);
+        pkt->pos = -1;
+        pkt->stream_index = os->index;
+
+        ret = av_interleaved_write_frame(out, pkt); // pkt 所有权转给 muxer（内部 unref）
+        if (ret < 0)
+            fprintf(stderr, "[clip] 写包失败 %d（跳过）\n", ret);
+        else
+            ++copied;
+    }
+    av_packet_free(&pkt);
+
+    av_write_trailer(out);
+    if (!(out->oformat->flags & AVFMT_NOFILE)) avio_closep(&out->pb);
+    avformat_free_context(out);
+    avformat_close_input(&in);
+
+    if (copied == 0) {
+        r.err = "没有写出任何包（入点越界？）";
+        return r;
+    }
+    r.ok = true;
+    fprintf(stderr, "[clip] 导出完成：%lld 包 → %s\n", (long long)copied, outPath.c_str());
+    return r;
+}
+
+}

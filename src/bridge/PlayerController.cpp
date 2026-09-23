@@ -1,5 +1,6 @@
 #include "PlayerController.h"
 
+#include <core/ClipExporter.h> // R30：片段截取（src/ 根已在 include 路径）
 #include <QDir>
 #include <QFileInfo>
 #include <QJsonDocument>
@@ -414,6 +415,41 @@ QString PlayerController::snapshotsDir() const
     if (!d.exists())
         d.mkpath(".");
     return d.absolutePath();
+}
+
+// ---- R30：片段截取 v1 ----
+
+void PlayerController::clipMarkStart()
+{
+    clipStart_ = player_.position();
+    if (clipEnd_ >= 0 && clipEnd_ <= clipStart_)
+        clipEnd_ = -1.0; // 入点越过旧出点：出点作废重标
+    emit clipChanged();
+}
+
+void PlayerController::clipMarkEnd()
+{
+    clipEnd_ = player_.position();
+    emit clipChanged();
+}
+
+QString PlayerController::clipExport()
+{
+    if (clipStart_ < 0 || clipEnd_ < 0 || clipEnd_ <= clipStart_)
+        return QStringLiteral("请先用 I / O 标记入点和出点（出点需大于入点）");
+    if (currentPath_.isEmpty())
+        return QStringLiteral("没有正在播放的文件");
+
+    // 同目录 <原名>_clip_<起>s-<止>s.mp4（v1 固定 mp4 容器，兼容绝大多数源）
+    QFileInfo fi(currentPath_);
+    const QString out = fi.absolutePath() + "/" + fi.completeBaseName()
+        + QStringLiteral("_clip_%1s-%2s.mp4").arg((int)clipStart_).arg((int)clipEnd_);
+
+    const auto r = core::exportClipStreamCopy(
+        currentPath_.toStdString(), clipStart_, clipEnd_, out.toStdString());
+    if (!r.ok)
+        return QStringLiteral("导出失败：%1").arg(QString::fromStdString(r.err));
+    return QStringLiteral("已导出：%1").arg(out);
 }
 
 // R5：QML Component.onCompleted 时把 VideoRhiItem 交进来（所有权仍在 QML）

@@ -113,6 +113,14 @@ public:
     }
     // 截图保存目录（图片库/windows-player，QML grabToImage 后 saveToFile 用）
     Q_INVOKABLE QString snapshotsDir() const;
+    // ---- R30：片段截取 v1（流拷贝，切点对齐关键帧）----
+    Q_INVOKABLE void clipMarkStart();  // 标记入点（当前播放位置）
+    Q_INVOKABLE void clipMarkEnd();    // 标记出点
+    Q_INVOKABLE QString clipExport();  // 导出 [入点,出点) 到同目录 <原名>_clip_<起>-<止>.mp4，返回提示文案
+    Q_PROPERTY(double clipStart READ clipStart NOTIFY clipChanged)
+    Q_PROPERTY(double clipEnd READ clipEnd NOTIFY clipChanged)
+    double clipStart() const { return clipStart_; }
+    double clipEnd() const { return clipEnd_; }
 
     // ---- 字幕（R3）----
     Q_PROPERTY(QString subtitleText READ subtitleText NOTIFY subtitleTextChanged)
@@ -260,6 +268,7 @@ public:
     QStringList recent() const { return recent_; }
 
 signals:
+    void clipChanged(); // R30：片段起止点变化
     void stateChanged();
     void positionChanged();
     void errorOccurred(const QString& message);
@@ -334,6 +343,8 @@ private:
     bool subEnabled_ = true;
     double subDelay_ = 0.0;
     double subScale_ = 1.0;
+    // R30：片段截取起止点（<0 = 未标记）
+    double clipStart_ = -1.0, clipEnd_ = -1.0;
     int subOffsetY_ = 0;
     bool hwDecode_ = true;
     bool loopPlaylist_ = false;

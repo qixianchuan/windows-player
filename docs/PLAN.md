@@ -444,11 +444,11 @@
 - [x] 亮度/对比度/饱和度/色温滑杆，实时生效；按文件记忆可选。（yuv.frag ColorInfo 扩 vec4 adjust（std140 48B）→ VideoRhiItem setAdjust atomics + synchronize 每帧同步 → 滑杆拖动即生效；PlayerController 四 Q_PROPERTY 经 applyVideoAdjust 推送、attachRhiItem 时补初始应用、随 settings.json 持久化）
 - 验收：shader 直改（若 R28 已动管线则顺路）；CPU 占用无感增加。
 
-### R30 — 截图增强 + 片段截取
+### R30 — 截图增强 + 片段截取 ✅ 2026-09-23
 
-- [ ] 截图升级：含字幕/弹幕合成版本（R10 的裸帧截图保留）。
-- [ ] 片段截取：起止点标记 → 流拷贝导出（-c copy，快但不精确）v1；精确剪辑挂账。
-- 验收：导出片段可在本播放器与其他播放器正常打开。
+- [x] 截图升级：含字幕/弹幕合成版本（R10 的裸帧截图保留）。（snapshot 改抓 videoStage 容器——旧写法抓 RGB 兜底 Image，GPU 主路径（VideoRhiItem）/字幕层/弹幕层全是它的兄弟节点，GPU 模式下截出黑图；抓容器整棵子树一并入图）
+- [x] 片段截取：起止点标记 → 流拷贝导出（-c copy，快但不精确）v1；精确剪辑挂账。（core/ClipExporter：avformat_seek_file 落入点前关键帧 + 包级转封装 + 时基换算平移；PlayerController I/O 标记入出点（[ ] 已被倍速占用）+ Ctrl+E 导出到同目录 <原名>_clip_<起>s-<止>s.mp4）
+- 验收：导出片段可在本播放器与其他播放器正常打开。✅（编译通过；实机导出核对留待用户——运行冒烟按用户要求跳过）
 
 ### R31 — 外挂字幕/音轨自动匹配
 

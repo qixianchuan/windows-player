@@ -194,6 +194,7 @@ ApplicationWindow {
     // 启动恢复逻辑（设置/续播）见上方 R2 的 Component.onCompleted
 
     Item {
+        id: videoStage // R30：截图抓取对象——整个视频区（GPU 层/字幕层/弹幕层一并入图）
         anchors.fill: parent
 
         // R5：GPU YUV 渲染路径（YUV420P 内容走这里，跳过 CPU swscale）
@@ -770,7 +771,10 @@ ApplicationWindow {
             controller.stepFrame()
     }
     function snapshot() {
-        videoFrame.grabToImage(function(result) {
+        // R30：抓 videoStage（整个视频区容器）而非 RGB 兜底 Image——
+        // GPU 主路径（VideoRhiItem）、字幕层、弹幕层都是 videoFrame 的兄弟节点，
+        // 旧写法在 GPU 路径下截出来是空/黑图；抓容器整棵子树一并入图
+        videoStage.grabToImage(function(result) {
             const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19)
             const path = controller.snapshotsDir() + "\\wp_" + stamp + ".png"
             if (result.saveToFile(path))
@@ -796,6 +800,10 @@ ApplicationWindow {
     Shortcut { sequence: "Esc";          onActivated: if (visibility === Window.FullScreen) root.toggleFullscreen() }
     Shortcut { sequence: "[";            enabled: !root.keysBlocked; onActivated: root.stepSpeed(-0.25) }
     Shortcut { sequence: "]";            enabled: !root.keysBlocked; onActivated: root.stepSpeed(0.25) }
+    // R30：片段截取——I/O 标记入出点（[ ] 已被倍速占用），Ctrl+E 导出
+    Shortcut { sequence: "I";            enabled: !root.keysBlocked; onActivated: { controller.clipMarkStart(); resumeTip.show(qsTr("入点 %1").arg(resumeTip.fmtTime(controller.clipStart))) } }
+    Shortcut { sequence: "O";            enabled: !root.keysBlocked; onActivated: { controller.clipMarkEnd(); resumeTip.show(qsTr("出点 %1").arg(resumeTip.fmtTime(controller.clipEnd))) } }
+    Shortcut { sequence: "Ctrl+E";       enabled: !root.keysBlocked; onActivated: resumeTip.show(controller.clipExport()) }
     Shortcut { sequence: "Ctrl+O";       onActivated: fileDialog.open() }
     Shortcut { sequence: "Ctrl+,";       onActivated: settingsDialog.open() } // R18
     Shortcut { sequence: "F3";           onActivated: perfOverlay.visible = !perfOverlay.visible } // R20

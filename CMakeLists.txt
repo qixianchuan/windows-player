@@ -98,6 +98,7 @@ if(Qt6_FOUND AND HAVE_FFMPEG)
         src/core/AssCompose.cpp          # R25：ASS 时间码/位图合成（纯逻辑，无 libass 依赖）
         src/core/DanmakuFilter.cpp       # R26：弹幕屏蔽词与模式分类（纯逻辑）
         src/core/SrtParser.cpp
+        src/core/ClipExporter.cpp        # R30：片段截取（流拷贝转封装）
         src/core/VideoPlayer.cpp
     )
     target_include_directories(player-app PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
