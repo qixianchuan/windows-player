@@ -1,4 +1,4 @@
-# 架构说明（随迭代更新，最后修订：2026-09-14，R23/R24 章节 + 验证脚本入库复核）
+# 架构说明（随迭代更新，最后修订：2026-09-23，R25 libass 特效字幕）
 
 ## 分层
 
@@ -199,3 +199,39 @@ seek/reopen 后 atempo 图重建的样本残留。**列入下批优先**。
   开关持久化 AppData 下 update.json。
 - **注意**：提示生效前提是仓库发首个 Release；双包（便携 zip + Inno setup）已产出，
   运行冒烟按用户要求跳过。
+
+## R25 libass 特效字幕（2026-09-23，接手半成品补完）
+
+**数据流**（与 R5 的 YUV 路径共用同一条解码回调，最终在同一 render pass 内叠加）：
+
+```
+视频线程 updateSubtitle(pos)
+  └─ AssRenderer::render(pos + subDelay)        把 pos 换算成毫秒喂 ass_render_frame
+       ├─ detect_change == 0 且尺寸/样式未变 → 复用上次合成结果（省一次 8MB 合成）
+       └─ 否则：遍历 ASS_Image 链表 → core::composeBlocks 逐块 src-over 合成
+            （预乘 alpha 的 RGBA8，与视频帧同尺寸，未覆盖像素 alpha=0）
+  └─ VideoRhiItem::presentSubtitle(w, h, rgba)   深拷贝进 item 缓冲（mu_ 保护）
+       └─ renderer::synchronize → render
+            ├─ uploadTexture(texSub_)           第 4 张 RGBA8 纹理
+            └─ 同一 pass 内第二次 draw           pipelineSub_：One / OneMinusSrcAlpha
+```
+
+**关键决策**：
+
+- **为什么在 CPU 侧合成而不是把每块交给 GPU**：`ass_render_frame` 产出的是**链表**，
+  每块有自己的 `dst_x/dst_y` 与颜色、且要按下标顺序（底→顶）混合；R5 渲染件只有
+  "一个全屏 quad + 一次 draw"的管线。合成成一张全帧纹理 = **零顶点改动 + 1 次 draw**，
+  代价是一次 `w*h*4` 的逐像素混合 —— 只在 libass 报告内容/位置变化时发生（字幕静置时
+  绝大多数帧走 `detect_change == 0` 的复用分支）。
+- **预乘 alpha**：字形边缘靠 mask 的覆盖度表达，非预乘缓冲在 GPU 缩放采样时会出现
+  "透明区带黑色 RGB"的暗边；预乘后 `outC = srcC*sa + dstC*(1-sa)`，多层（阴影/描边/本体）
+  叠加也不需要再做除法。
+- **纯逻辑与 libass 解耦**：时间码格式化与位图合成放在 `src/core/AssCompose.{h,cpp}`
+  （**不含** libass 头），使 `wp-ass-tests` 零依赖可跑、可做变异验证；
+  libass 本体的语义由 `docs/PITFALLS.md` §6 的实测锚点负责。
+- **样式口径**：`subtitleScale` → `ass_set_font_scale`；`subtitleOffsetY` 在合成阶段
+  平移位图，**方向与 QML 的 `bottomMargin` 相反**（必须取反，见 PITFALLS §6.9）。
+- **双路径互斥**：`subtitleGpuActive` 为真时 QML 隐藏纯文本字幕层（否则同一句话画两遍）。
+  该标志只在 GPU(YUV) 路径生效；RGB 回退路径下 QML 文本层继续兜底。
+- **运行时分发**：libass 是 MSYS2 构建，导入链 30+ 个 DLL，CMake POST_BUILD **整目录拷贝**
+  （缺一个就启动失败且不报是哪个）。重建方式见 `scripts/fetch-libass-runtime.ps1`。
