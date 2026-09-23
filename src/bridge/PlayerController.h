@@ -116,6 +116,26 @@ public:
     Q_INVOKABLE QString hotkeyDefault(const QString& action) const;
     // R35：QML Keys.onPressed 转发；返回 true=捕获态已消费。完成后发 hotkeyCaptured
     Q_INVOKABLE bool hotkeyKeyEvent(int key, bool ctrl, bool shift, bool alt);
+    // ---- R37：A-B 循环 ----
+    // markABLoop()：无 A → 记 A；有 A 无 B → 记 B 并启用；全齐 → 清除。返回当前状态文案
+    Q_INVOKABLE QString markABLoop();
+    Q_PROPERTY(double loopA READ loopA NOTIFY loopChanged)
+    Q_PROPERTY(double loopB READ loopB NOTIFY loopChanged)
+    double loopA() const { return loopA_; }
+    double loopB() const { return loopB_; }
+    // ---- R37：书签（按文件存 bookmarks.json）----
+    Q_INVOKABLE void bookmarkAdd();                    // 当前位置加书签
+    Q_INVOKABLE void bookmarkRemove(int index);        // 删第 index 个
+    Q_INVOKABLE void bookmarkJump(int index);          // 跳第 index 个
+    Q_INVOKABLE QVariantList bookmarks() const { return bookmarks_; } // 当前文件的书签列表
+    Q_PROPERTY(int bookmarkCount READ bookmarkCount NOTIFY bookmarksChanged)
+    int bookmarkCount() const { return bookmarks_.size(); }
+    // R37 内部：open 时按文件恢复书签列表
+    void loadBookmarksFor(const QString& path);
+    // ---- R37：章节（内核 fmt_->chapters；codec 字段挪作起始秒字符串）----
+    Q_INVOKABLE QVariantList chaptersList() const;
+    Q_PROPERTY(int chapterCount READ chapterCount NOTIFY tracksChanged)
+    int chapterCount() const;
     // ---- R36：进度条悬停缩略图预览 ----
     // 请求某时间点的预览帧（5s 桶粒度磁盘缓存；命中立即返回路径，未命中异步抽帧后发 previewReady）
     Q_INVOKABLE QString requestPreview(const QString& path, double sec);
@@ -304,6 +324,8 @@ public:
 
 signals:
     void clipChanged(); // R30：片段起止点变化
+    void loopChanged(); // R37：A-B 循环状态变化
+    void bookmarksChanged(); // R37：书签变化
     void hotkeyCaptured(const QString& action, const QString& conflict); // R35：捕获完成（conflict 空=成功）
     void previewTickChanged(); // R36：一张预览图抽好了（QML 重查 previewTick）
     void stateChanged();
@@ -382,6 +404,10 @@ private:
     double subScale_ = 1.0;
     // R30：片段截取起止点（<0 = 未标记）
     double clipStart_ = -1.0, clipEnd_ = -1.0;
+    // R37：A-B 循环（<0 = 未标记；B> A 时内核门卫启用）
+    double loopA_ = -1.0, loopB_ = -1.0;
+    // R37：当前文件的书签（秒数组；bookmarks.json 持久化）
+    QVariantList bookmarks_;
     // R32：收藏集合（置顶分组；settings.json 持久化）
     QSet<QString> favorites_;
     // R35：键位表（action→sequence；空 = 用默认）与捕获态

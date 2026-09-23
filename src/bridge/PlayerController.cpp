@@ -282,6 +282,7 @@ bool PlayerController::open(const QString& path)
     pushRecent(path);
     clearInternalSubs(); // 新文件的内挂字幕缓存从零开始（含 libass 侧）
     danmaku_.matchAndFetch(path); // R19：自动匹配弹幕
+    loadBookmarksFor(path); // R37：恢复本书签列表
     dmIdx_ = 0;
     // R3：字幕自动加载；R31 升级为同目录扫描——
     // 1) 完全同名（Video.ass/.ssa/.srt，ass 优先） 2) 近似名（Video.chs.srt 等带语言后缀）
@@ -539,6 +540,107 @@ QString PlayerController::snapshotsDir() const
     if (!d.exists())
         d.mkpath(".");
     return d.absolutePath();
+}
+
+// ---- R37：书签（按文件存 bookmarks.json，原子写）----
+namespace {
+QJsonObject readBookmarks()
+{
+    QFile f(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
+            + "/bookmarks.json");
+    if (!f.open(QIODevice::ReadOnly))
+        return {};
+    return QJsonDocument::fromJson(f.readAll()).object();
+}
+void writeBookmarks(const QJsonObject& root)
+{
+    const QString p = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
+        + "/bookmarks.json";
+    QFile f(p + ".tmp");
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        return;
+    f.write(QJsonDocument(root).toJson());
+    f.flush();
+    f.close();
+    QFile::remove(p); // Windows rename 不覆盖，先删
+    QFile::rename(p + ".tmp", p);
+}
+}
+
+void PlayerController::loadBookmarksFor(const QString& path)
+{
+    bookmarks_.clear();
+    if (!path.isEmpty()) {
+        const QJsonArray arr = readBookmarks().value(QDir::toNativeSeparators(path)).toArray();
+        for (const auto& v : arr)
+            bookmarks_.append(v.toDouble());
+    }
+    emit bookmarksChanged();
+}
+
+void PlayerController::bookmarkAdd()
+{
+    if (currentPath_.isEmpty())
+        return;
+    const double pos = player_.position();
+    int at = 0;
+    for (; at < bookmarks_.size(); ++at)
+        if (bookmarks_.at(at).toDouble() > pos)
+            break;
+    if (at > 0 && pos - bookmarks_.at(at - 1).toDouble() < 2.0)
+        return; // 2s 内去重
+    bookmarks_.insert(at, pos);
+    QJsonObject root = readBookmarks();
+    QJsonArray arr;
+    for (const auto& v : bookmarks_)
+        arr.append(v.toDouble());
+    root.insert(QDir::toNativeSeparators(currentPath_), arr);
+    writeBookmarks(root);
+    emit bookmarksChanged();
+}
+
+void PlayerController::bookmarkRemove(int index)
+{
+    if (index < 0 || index >= bookmarks_.size() || currentPath_.isEmpty())
+        return;
+    bookmarks_.removeAt(index);
+    QJsonObject root = readBookmarks();
+    QJsonArray arr;
+    for (const auto& v : bookmarks_)
+        arr.append(v.toDouble());
+    if (arr.isEmpty())
+        root.remove(QDir::toNativeSeparators(currentPath_));
+    else
+        root.insert(QDir::toNativeSeparators(currentPath_), arr);
+    writeBookmarks(root);
+    emit bookmarksChanged();
+}
+
+void PlayerController::bookmarkJump(int index)
+{
+    if (index < 0 || index >= bookmarks_.size())
+        return;
+    seek(bookmarks_.at(index).toDouble());
+}
+
+// ---- R37：章节 ----
+// [{ "index": 0, "title": "...", "start": 12 }, ...]；无章节返回空列表
+QVariantList PlayerController::chaptersList() const
+{
+    QVariantList out;
+    for (const auto& ch : player_.chapters()) {
+        QVariantMap e;
+        e.insert("index", ch.index);
+        e.insert("title", QString::fromStdString(ch.lang));
+        e.insert("start", QString::fromStdString(ch.codec).toDouble()); // codec 字段挪作起始秒
+        out.append(e);
+    }
+    return out;
+}
+
+int PlayerController::chapterCount() const
+{
+    return (int)player_.chapters().size();
 }
 
 // ---- R30：片段截取 v1 ----
@@ -987,7 +1089,41 @@ void PlayerController::applyVideoAdjust()
                             (float)videoSaturation_, (float)videoTemp_);
 }
 
-// ---- R35：键位自定义 ----
+// ---- R37：A-B 循环 ----
+namespace {
+QString fmtTime37(double s)
+{
+    if (s < 0) return QStringLiteral("--:--");
+    const int t = (int)s;
+    return QString("%1:%2:%3").arg(t / 3600).arg((t / 60) % 60, 2, 10, QChar('0')).arg(t % 60, 2, 10, QChar('0'));
+}
+}
+// 三态切换：无 A → 记 A；有 A 无 B → 记 B 启用内核门卫；A/B 全齐 → 清除重来。
+QString PlayerController::markABLoop()
+{
+    if (loopA_ < 0) {
+        loopA_ = player_.position();
+        loopB_ = -1.0;
+        emit loopChanged();
+        return QStringLiteral("A 点 %1").arg(fmtTime37(loopA_));
+    }
+    if (loopB_ < 0) {
+        loopB_ = player_.position();
+        if (loopB_ <= loopA_ + 0.5) { // 过近无意义：当作清除
+            loopA_ = loopB_ = -1.0;
+            player_.setLoopAB(-1, -1);
+            emit loopChanged();
+            return QStringLiteral("B 点过近，A-B 循环已清除");
+        }
+        player_.setLoopAB(loopA_, loopB_);
+        emit loopChanged();
+        return QStringLiteral("A-B 循环启用：%1 ~ %2").arg(fmtTime37(loopA_), fmtTime37(loopB_));
+    }
+    loopA_ = loopB_ = -1.0;
+    player_.setLoopAB(-1, -1);
+    emit loopChanged();
+    return QStringLiteral("A-B 循环已清除");
+}
 // 默认键位表（action → QML sequence；与 Main.qml 现有 Shortcut 一致）
 QString PlayerController::hotkeyDefault(const QString& action) const
 {

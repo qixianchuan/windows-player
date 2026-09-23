@@ -69,6 +69,10 @@ public:
     double duration() const { return duration_sec_; }
     // R34：直播流（HLS live 等）——无时长且输入不可 seek；UI 据此禁拖动，EOF 不触发连播
     bool isLive() const { return is_live_; }
+    // R37：A-B 循环——setLoopAB(a,b)（b<=a 清除）；音频时钟越过 B 回跳 A
+    void setLoopAB(double a, double b) { loop_a_ = a; loop_b_ = b; }
+    double loopA() const { return loop_a_; }
+    double loopB() const { return loop_b_; }
     // R34：容器级总码率（bit_rate；本地封装常为 0，网络流/MP4/MKV 多有标注）
     int64_t streamBitRate() const { return fmt_ ? fmt_->bit_rate : 0; }
     double position() const { return position_sec_.load(); }
@@ -128,6 +132,8 @@ public:
     // R4：轨道列表与当前选择（QML 换轨菜单数据源）
     std::vector<TrackInfo> audioTracks() const;
     std::vector<TrackInfo> subtitleTracks() const;
+    // R37：章节列表（index=章号 0 起，lang=标题，codec 名字段挪作起始秒的字符串）
+    std::vector<TrackInfo> chapters() const;
     int audioStream() const { return audio_stream_; }
     int subtitleStream() const { return sub_stream_; }
     // R28：视频传递函数（0=SDR，1=PQ，2=HLG）——open 时从 color_trc 判定，渲染端选 tone mapping
@@ -177,6 +183,7 @@ private:
     int sub_stream_ = -1;      // 内挂字幕流（R4，可选）
     int hdr_mode_ = 0;         // R28：0=SDR 1=PQ(HDR10) 2=HLG（open 时从 color_trc 判定）
     bool is_live_ = false;     // R34：直播流（无时长且输入不可 seek）
+    double loop_a_ = -1.0, loop_b_ = -1.0; // R37：A-B 循环区间（秒；b<=0 未启用）
     int width_ = 0, height_ = 0;
     double fps_ = 25.0;
     double duration_sec_ = 0.0;

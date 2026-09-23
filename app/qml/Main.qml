@@ -751,6 +751,13 @@ ApplicationWindow {
                             visible: controller.subtitleTracks.length > 0
                             onClicked: subTrackMenu.popup(this)
                         }
+                        // R37：章节菜单入口（无章节时隐藏）
+                        Button {
+                            text: qsTr("章节")
+                            font.pixelSize: 11
+                            visible: controller.chapterCount > 0
+                            onClicked: chapterMenu.popup(this)
+                        }
 
                         // 字幕（R3）：开关 + 延迟微调
                         Row {
@@ -883,6 +890,10 @@ ApplicationWindow {
     Shortcut { sequence: root.hk.speedUp !== undefined ? root.hk.speedUp : "]";            enabled: !root.keysBlocked; onActivated: root.stepSpeed(0.25) }
     // R30：片段截取——I/O 标记入出点（[ ] 已被倍速占用），Ctrl+E 导出
     Shortcut { sequence: root.hk.clipIn !== undefined ? root.hk.clipIn : "I";            enabled: !root.keysBlocked; onActivated: { controller.clipMarkStart(); resumeTip.show(qsTr("入点 %1").arg(resumeTip.fmtTime(controller.clipStart))) } }
+    // R37：A-B 循环三态切换（Ctrl+L；I/O 已被片段截取占用）
+    Shortcut { sequence: "Ctrl+L";       enabled: !root.keysBlocked; onActivated: resumeTip.show(controller.markABLoop()) }
+    // R37：书签——Ctrl+B 标记当前位置（跳转入口在播放列表抽屉的书签区，下一节补 UI）
+    Shortcut { sequence: "Ctrl+B";       enabled: !root.keysBlocked; onActivated: { controller.bookmarkAdd(); resumeTip.show(qsTr("书签已添加（共 %1 个）").arg(controller.bookmarkCount)) } }
     Shortcut { sequence: root.hk.clipOut !== undefined ? root.hk.clipOut : "O";            enabled: !root.keysBlocked; onActivated: { controller.clipMarkEnd(); resumeTip.show(qsTr("出点 %1").arg(resumeTip.fmtTime(controller.clipEnd))) } }
     Shortcut { sequence: root.hk.clipExport !== undefined ? root.hk.clipExport : "Ctrl+E";       enabled: !root.keysBlocked; onActivated: resumeTip.show(controller.clipExport()) }
     Shortcut { sequence: root.hk.open !== undefined ? root.hk.open : "Ctrl+O";       onActivated: fileDialog.open() }
@@ -930,6 +941,21 @@ ApplicationWindow {
             }
             onObjectAdded: (index, object) => audioTrackMenu.insertItem(index, object)
             onObjectRemoved: (index, object) => audioTrackMenu.removeItem(object)
+        }
+    }
+
+    // R37：章节菜单（无章节时入口置灰）——点击跳到该章起始位置
+    Menu {
+        id: chapterMenu
+        Instantiator {
+            model: controller.chaptersList()
+            MenuItem {
+                required property var modelData
+                text: resumeTip.fmtTime(modelData.start) + "  " + modelData.title
+                onTriggered: controller.seek(modelData.start)
+            }
+            onObjectAdded: (index, object) => chapterMenu.insertItem(index, object)
+            onObjectRemoved: (index, object) => chapterMenu.removeItem(object)
         }
     }
 

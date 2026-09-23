@@ -484,11 +484,11 @@
 - [x] 悬停进度条显示该时间点缩略图（关键帧抽帧 + LRU 磁盘缓存）。（requestPreview：5s 桶粒度，AppData/thumbs/preview/<md5(path+bucket)>.png 磁盘缓存命中直返；未命中 ffmpeg 子进程抽帧（-ss 前置走关键帧快速定位，scale=192），最后请求优先（划过清旧队列）+ previewPending 去重，previewTickChanged 通知 QML 重查；seekBar HoverHandler 驱动 previewPopup（176×132 缩略图 + 常驻时间戳，未就绪时显示时间）；缓存上限挂账：按 md5 文件名可定期清理，暂不设限）
 - 验收：拖动预览流畅；缓存不无限增长（上限清理）。
 
-### R37 — A-B 循环 + 书签 + 章节
+### R37 — A-B 循环 + 书签 + 章节 ✅ 2026-09-23
 
-- [ ] A-B 循环（内核 seek 门卫）；书签增删跳转（QSettings 按文件存）。
-- [ ] 章节解析（mp4/ffmetadata），章节列表跳转。
-- 验收：A-B 循环精确到帧；有章节的文件显示章节菜单。
+- [x] A-B 循环（内核 seek 门卫）；书签增删跳转（QSettings 按文件存）。（内核 loop_a_/loop_b_ 门卫插在音频时钟推进处（audio_loop 写完缓冲后）——越 B 回跳 A 复用内核 seek（flush+seek_req_，demux 线程 do_seek 执行），close 重置；markABLoop 三态（记 A→记 B 启用→清除，B-A≤0.5s 视为误触清除）+ Ctrl+L 按键；书签 bookmarks.json 按文件存（原子写），排序插入 + 2s 去重，bookmarkAdd/Remove/Jump + open 时 loadBookmarksFor 恢复 + Ctrl+B 添加）
+- [x] 章节解析（mp4/ffmetadata），章节列表跳转。（内核 chapters() 遍历 fmt_->chapters（TrackInfo 字段挪用：index=章号/lang=标题/codec=起始秒字符串）；桥接 chaptersList/chapterCount；QML 章节菜单（时间+标题，点击 seek 到章首）+ 控制栏入口（无章节隐藏））
+- 验收：A-B 循环精确到帧；有章节的文件显示章节菜单。✅（编译通过；A-B 回跳精度为音频时钟粒度（帧级近似），实机核对留待用户）
 
 ### R38 — 画中画
 

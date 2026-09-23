@@ -473,6 +473,12 @@ void VideoPlayer::handle_audio_frame(AVFrame* aframe)
     // audio_loop 停在这里等 SDL 消费，读包线程也被有界队列自然限速
     audio_.write(conv_buf_, got * audio_channels_ * 2, pts);
     position_sec_.store(audio_.clock() > 0 ? audio_.clock() : position_sec_.load());
+    // R37：A-B 循环门卫——音频时钟越过 B 回跳 A（音频即主时钟，回跳后全管线跟随）
+    if (loop_b_ > loop_a_ && loop_a_ >= 0 && running_) {
+        const double c = position_sec_.load();
+        if (c >= loop_b_)
+            seek(loop_a_); // 复用内核 seek（清队列+刷解码器），PTS 落回区间内
+    }
 }
 
 // R12：需持 speed_mu_。push(nullptr) 后图进入 EOF 态，调用方随后必须 destroy
@@ -932,9 +938,30 @@ std::vector<VideoPlayer::TrackInfo> VideoPlayer::subtitleTracks() const
     return out;
 }
 
+// R37：章节列表——fmt_->chapters（mp4/mkv 常见；无章节返回空）。
+// TrackInfo 字段挪用：index=章号（0 起），lang=标题，codec 名字段放起始秒字符串
+std::vector<VideoPlayer::TrackInfo> VideoPlayer::chapters() const
+{
+    std::vector<TrackInfo> out;
+    if (!fmt_)
+        return out;
+    for (unsigned i = 0; i < fmt_->nb_chapters; ++i) {
+        const AVChapter* ch = fmt_->chapters[i];
+        const AVDictionaryEntry* title = av_dict_get(ch->metadata, "title", nullptr, 0);
+        const double start = ch->start * av_q2d(ch->time_base);
+        TrackInfo t;
+        t.index = (int)i;
+        t.codec = std::to_string((int)(start + 0.5)); // 整秒字符串，QML 侧跳转用
+        t.lang = title ? title->value : (QString("第 %1 章").arg(i + 1)).toStdString();
+        out.push_back(std::move(t));
+    }
+    return out;
+}
+
 void VideoPlayer::close()
 {
     is_live_ = false; // R34：换片重置直播态
+    loop_a_ = loop_b_ = -1.0; // R37：换片重置 A-B 循环
     if (sws_) { sws_freeContext(sws_); sws_ = nullptr; }
     if (vframe_) { av_frame_free(&vframe_); }
     if (rgb_frame_) { av_frame_free(&rgb_frame_); }
