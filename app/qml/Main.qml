@@ -1071,6 +1071,52 @@ ApplicationWindow {
                 text: controller.audioStatus
             }
 
+            Label { text: qsTr("画面"); color: "#7ec3f0"; font.bold: true }
+            RowLayout {
+                width: parent.width
+                Label { text: qsTr("亮度"); Layout.preferredWidth: 60 }
+                Slider {
+                    Layout.fillWidth: true
+                    from: -1.0; to: 1.0; stepSize: 0.05
+                    value: controller.videoBrightness
+                    onMoved: controller.setVideoBrightness(value)
+                }
+                Label { text: controller.videoBrightness.toFixed(2); color: "#888" }
+            }
+            RowLayout {
+                width: parent.width
+                Label { text: qsTr("对比度"); Layout.preferredWidth: 60 }
+                Slider {
+                    Layout.fillWidth: true
+                    from: 0.0; to: 2.0; stepSize: 0.05
+                    value: controller.videoContrast
+                    onMoved: controller.setVideoContrast(value)
+                }
+                Label { text: controller.videoContrast.toFixed(2); color: "#888" }
+            }
+            RowLayout {
+                width: parent.width
+                Label { text: qsTr("饱和度"); Layout.preferredWidth: 60 }
+                Slider {
+                    Layout.fillWidth: true
+                    from: 0.0; to: 2.0; stepSize: 0.05
+                    value: controller.videoSaturation
+                    onMoved: controller.setVideoSaturation(value)
+                }
+                Label { text: controller.videoSaturation.toFixed(2); color: "#888" }
+            }
+            RowLayout {
+                width: parent.width
+                Label { text: qsTr("色温"); Layout.preferredWidth: 60 }
+                Slider {
+                    Layout.fillWidth: true
+                    from: -1.0; to: 1.0; stepSize: 0.05
+                    value: controller.videoTemp
+                    onMoved: controller.setVideoTemp(value)
+                }
+                Label { text: controller.videoTemp.toFixed(2); color: "#888" }
+            }
+
             Label { text: qsTr("字幕"); color: "#7ec3f0"; font.bold: true }
             RowLayout {
                 width: parent.width

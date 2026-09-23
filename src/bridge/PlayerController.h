@@ -134,10 +134,25 @@ public:
     // R18：设置页
     Q_PROPERTY(bool hwDecode READ hwDecode WRITE setHwDecode NOTIFY settingsChanged)
     Q_PROPERTY(bool loopPlaylist READ loopPlaylist WRITE setLoopPlaylist NOTIFY settingsChanged)
+    // R29：画面调节（0 值/1 值即原样；随 settings 持久化，换片后仍生效）
+    Q_PROPERTY(double videoBrightness READ videoBrightness WRITE setVideoBrightness NOTIFY settingsChanged)
+    Q_PROPERTY(double videoContrast READ videoContrast WRITE setVideoContrast NOTIFY settingsChanged)
+    Q_PROPERTY(double videoSaturation READ videoSaturation WRITE setVideoSaturation NOTIFY settingsChanged)
+    Q_PROPERTY(double videoTemp READ videoTemp WRITE setVideoTemp NOTIFY settingsChanged)
     bool hwDecode() const { return hwDecode_; }
     void setHwDecode(bool on);
     bool loopPlaylist() const { return loopPlaylist_; }
     void setLoopPlaylist(bool on);
+    double videoBrightness() const { return videoBrightness_; }
+    double videoContrast() const { return videoContrast_; }
+    double videoSaturation() const { return videoSaturation_; }
+    double videoTemp() const { return videoTemp_; }
+    // 统一入口：把四参数应用到 rhiItem_（setVideoXxx 内部调用）
+    void applyVideoAdjust();
+    void setVideoBrightness(double v) { videoBrightness_ = std::clamp(v, -1.0, 1.0); applyVideoAdjust(); emit settingsChanged(); }
+    void setVideoContrast(double v) { videoContrast_ = std::clamp(v, 0.0, 2.0); applyVideoAdjust(); emit settingsChanged(); }
+    void setVideoSaturation(double v) { videoSaturation_ = std::clamp(v, 0.0, 2.0); applyVideoAdjust(); emit settingsChanged(); }
+    void setVideoTemp(double v) { videoTemp_ = std::clamp(v, -1.0, 1.0); applyVideoAdjust(); emit settingsChanged(); }
     // R19：弹幕开关（时间轴由内部 100ms 定时器对照 position 推进）
     Q_PROPERTY(bool danmakuEnabled READ danmakuEnabled WRITE setDanmakuEnabled NOTIFY settingsChanged)
     bool danmakuEnabled() const { return danmakuEnabled_; }
@@ -322,6 +337,8 @@ private:
     int subOffsetY_ = 0;
     bool hwDecode_ = true;
     bool loopPlaylist_ = false;
+    // R29：画面调节（默认即原样：亮度 0、对比度/饱和度 1、色温 0）
+    double videoBrightness_ = 0.0, videoContrast_ = 1.0, videoSaturation_ = 1.0, videoTemp_ = 0.0;
     DanmakuClient danmaku_;            // R19
     bool danmakuEnabled_ = true;
     // R26：弹幕体验设置。dmBlockList_ 是 dmBlockWords_ 的解析结果，只在 setter 里重算一次 ——

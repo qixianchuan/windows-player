@@ -32,6 +32,9 @@ public:
     // 视频层每帧整体重绘，上一帧的字幕自然被覆盖，不需要额外的擦除操作。
     void presentSubtitle(int w, int h, const uint8_t* rgba);
 
+    // R29：画面调节（GUI 线程调用）：亮度 -1~1 / 对比度 0~2 / 饱和度 0~2 / 色温 -1~1
+    void setAdjust(float brightness, float contrast, float saturation, float temp);
+
     int frameWidth() const { return frameW_; }
     int frameHeight() const { return frameH_; }
 
@@ -61,6 +64,8 @@ private:
     QMutex mu_;
     std::atomic<bool> active_{false};
     std::atomic<bool> firstFrameLogged_{false}; // 首帧日志只打一次（黑屏排查的正向锚点）
+    // R29：画面调节（setAdjust 写，renderer synchronize 读）
+    std::atomic<float> adjBrightness_{0.f}, adjContrast_{1.f}, adjSaturation_{1.f}, adjTemp_{0.f};
     std::atomic<int> frameW_{0}, frameH_{0};
 };
 
@@ -78,6 +83,8 @@ private:
     VideoRhiItem::Frame frame_; // 借用 item 的 Frame 定义（同型结构）
     VideoRhiItem::SubFrame sub_;
     bool active_ = false;
+    // R29：画面调节（synchronize 从 item atomics 拷入，render 填 ubuf）
+    float adjB_ = 0.f, adjC_ = 1.f, adjS_ = 1.f, adjT_ = 0.f;
 
     QRhi* rhi_ = nullptr;
     std::array<QRhiTexture*, 3> tex_ = {nullptr, nullptr, nullptr};

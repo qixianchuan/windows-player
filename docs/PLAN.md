@@ -439,9 +439,9 @@
 - [x] 10bit 源（yuv420p10le）不再走降采样歧路，验证画质与性能。（新增 yuv_sws_ 归一化路径：高位深/422/444 软解帧 sws→YUV420P 进 GPU 渲染路径，不再掉 RGB24 CPU 回退；sws 建不出的格式打日志回退并置哨兵）
 - 验收：HDR 测试片不出灰白/过曝；SDR 路径零回归。✅（编译 + shader 烘焙通过；HDR 实机观感核对留待用户 PIE——运行冒烟按用户要求跳过）
 
-### R29 — 画面调节
+### R29 — 画面调节 ✅ 2026-09-23
 
-- [ ] 亮度/对比度/饱和度/色温滑杆，实时生效；按文件记忆可选。
+- [x] 亮度/对比度/饱和度/色温滑杆，实时生效；按文件记忆可选。（yuv.frag ColorInfo 扩 vec4 adjust（std140 48B）→ VideoRhiItem setAdjust atomics + synchronize 每帧同步 → 滑杆拖动即生效；PlayerController 四 Q_PROPERTY 经 applyVideoAdjust 推送、attachRhiItem 时补初始应用、随 settings.json 持久化）
 - 验收：shader 直改（若 R28 已动管线则顺路）；CPU 占用无感增加。
 
 ### R30 — 截图增强 + 片段截取

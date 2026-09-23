@@ -69,6 +69,17 @@ void VideoRhiItem::presentSubtitle(int w, int h, const uint8_t* rgba)
     QMetaObject::invokeMethod(this, &QQuickItem::update, Qt::QueuedConnection);
 }
 
+// R29：画面调节——参数存 atomics，渲染线程 render() 每帧读取填 ubuf，
+// 滑杆拖动即生效（视频层每帧整体重绘，uniform 跟着刷新）
+void VideoRhiItem::setAdjust(float brightness, float contrast, float saturation, float temp)
+{
+    adjBrightness_.store(brightness);
+    adjContrast_.store(contrast);
+    adjSaturation_.store(saturation);
+    adjTemp_.store(temp);
+    QMetaObject::invokeMethod(this, &QQuickItem::update, Qt::QueuedConnection);
+}
+
 QQuickRhiItemRenderer* VideoRhiItem::createRenderer()
 {
     return new VideoRhiRenderer;
@@ -80,6 +91,11 @@ void VideoRhiRenderer::synchronize(QQuickRhiItem* item)
 {
     auto* src = static_cast<VideoRhiItem*>(item);
     active_ = src->active_.load();
+    // R29：画面调节参数每帧同步（atomics 读，不持锁）
+    adjB_ = src->adjBrightness_.load();
+    adjC_ = src->adjContrast_.load();
+    adjS_ = src->adjSaturation_.load();
+    adjT_ = src->adjTemp_.load();
     QMutexLocker lk(&src->mu_);
     if (src->pending_.valid) {
         frame_ = std::move(src->pending_);
@@ -222,7 +238,8 @@ void VideoRhiRenderer::initialize(QRhiCommandBuffer* cb)
         cb->resourceUpdate(b); // 顶点数据提交（initialize 时 cb 可用）
     }
     if (!ubuf_) {
-        ubuf_ = rhi_->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, 32);
+        // R29：ColorInfo 布局扩到 vec2+float×3+vec4 = 48 字节（std140：vec4 对齐 16）
+        ubuf_ = rhi_->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, 48);
         ubuf_->create();
     }
 }
@@ -261,9 +278,12 @@ void VideoRhiRenderer::render(QRhiCommandBuffer* cb)
         }
         // range/matrix：HDTV(>=720p) 判 709 否则 601；按 limited range（8bit 消费内容事实标准）
         // R28：第 4 分量 hdrMode（0=SDR 1=PQ 2=HLG），随帧携带，换片自动生效
+        // R29：第 8~11 分量（vec4 adjust）亮度/对比度/饱和度/色温，synchronize 每帧从 item 拷入
         const float is709 = texSize_.height() >= 720 ? 1.f : 0.f;
-        const float range[8] = { 16.f / 255.f, 255.f / 219.f, is709,
-                                 (float)frame_.hdrMode, 0.f, 0, 0, 0 };
+        const float range[12] = { 16.f / 255.f, 255.f / 219.f, is709,
+                                  (float)frame_.hdrMode,
+                                  adjB_, adjC_, adjS_, adjT_,
+                                  0.f, 0.f, 0.f, 0.f };
         batch->updateDynamicBuffer(ubuf_, 0, sizeof(range), range);
         framesUploaded_ = true;
     }

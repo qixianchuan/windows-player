@@ -198,6 +198,15 @@ void PlayerController::loadState()
     if (s.contains("loopPlaylist"))
         loopPlaylist_ = s.value("loopPlaylist").toBool();
     player_.set_hw_decode(hwDecode_);
+    // R29：画面调节（加载后由构造尾部的 applyVideoAdjust 应用到 rhiItem_）
+    if (s.contains("videoBrightness"))
+        videoBrightness_ = std::clamp(s.value("videoBrightness").toDouble(), -1.0, 1.0);
+    if (s.contains("videoContrast"))
+        videoContrast_ = std::clamp(s.value("videoContrast").toDouble(), 0.0, 2.0);
+    if (s.contains("videoSaturation"))
+        videoSaturation_ = std::clamp(s.value("videoSaturation").toDouble(), 0.0, 2.0);
+    if (s.contains("videoTemp"))
+        videoTemp_ = std::clamp(s.value("videoTemp").toDouble(), -1.0, 1.0);
     // R19：弹幕配置（AppId/Secret 不落库文件，仅内存态+settings）
     if (s.contains("danmakuEnabled"))
         danmakuEnabled_ = s.value("danmakuEnabled").toBool();
@@ -418,6 +427,8 @@ void PlayerController::attachRhiItem(QQuickItem* item)
     // R25：缓存视频显示区高度 —— 字幕垂直偏移的量纲换算要用（见 updateAssSubtitle）。
     // 存成 atomic 而不是让视频线程每帧去读 QQuickItem::height()：GUI 对象不该跨线程碰。
     videoAreaH_.store(rhiItem_->height());
+    // R29：rhiItem_ 此时才可用——把 loadState 载入的画面调节参数补应用一次
+    applyVideoAdjust();
     connect(rhiItem_, &QQuickItem::heightChanged, this,
             [this] { videoAreaH_.store(rhiItem_ ? rhiItem_->height() : 0.0); });
 }
@@ -770,6 +781,11 @@ void PlayerController::saveAllState()
     s.insert("subOffsetY", subOffsetY_);
     s.insert("hwDecode", hwDecode_);
     s.insert("loopPlaylist", loopPlaylist_);
+    // R29：画面调节
+    s.insert("videoBrightness", videoBrightness_);
+    s.insert("videoContrast", videoContrast_);
+    s.insert("videoSaturation", videoSaturation_);
+    s.insert("videoTemp", videoTemp_);
     s.insert("danmakuEnabled", danmakuEnabled_);
     // R26：弹幕体验设置
     s.insert("dmScale", dmScale_);
@@ -792,6 +808,14 @@ void PlayerController::saveAllState()
 }
 
 // ---- R18：设置页 ----
+
+// R29：把画面调节四参数推给渲染层（rhiItem_ 可能尚未创建——QML 在 controller 之后加载）
+void PlayerController::applyVideoAdjust()
+{
+    if (rhiItem_)
+        rhiItem_->setAdjust((float)videoBrightness_, (float)videoContrast_,
+                            (float)videoSaturation_, (float)videoTemp_);
+}
 
 void PlayerController::setHwDecode(bool on)
 {

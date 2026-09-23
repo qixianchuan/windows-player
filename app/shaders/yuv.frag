@@ -12,6 +12,7 @@ layout(std140, binding = 3) uniform ColorInfo
     float isBt709;     // 1 = BT.709（HD），0 = BT.601（SD）
     float hdrMode;     // R28：0=SDR，1=PQ(HDR10)，2=HLG
     float maxLum;      // HDR 源参考亮度（nits），PQ 解码用
+    vec4 adjust;       // R29：x=亮度(-1~1 加减) y=对比度(0~2, 1=原样) z=饱和度(0~2, 1=原样) w=色温(-1~1, >0 偏暖)
 } ci;
 
 // R28：PQ（SMPTE ST 2084）EOTF 逆变换——HDR10 传递函数，归一化到绝对亮度/10000
@@ -86,6 +87,15 @@ void main()
         rgb = bt2020To709(lin);              // 色域 2020 → 709
         rgb = tonemapSDR(rgb);               // 亮度压缩进 SDR
     }
+
+    // R29：亮度/对比度/饱和度/色温（SDR 与 HDR 汇合后的最终 RGB 上做，实时生效）
+    rgb = (rgb - 0.5) * ci.adjust.y + 0.5 + ci.adjust.x;      // 对比度 + 亮度
+    rgb = clamp(rgb, 0.0, 1.0);
+    float gray = dot(rgb, vec3(0.299, 0.587, 0.114));
+    rgb = clamp(mix(vec3(gray), rgb, ci.adjust.z), 0.0, 1.0); // 饱和度
+    // 色温：>0 偏暖（升 R 压 B），<0 偏冷；幅度温和避免破色
+    rgb *= vec3(1.0 + 0.10 * ci.adjust.w, 1.0, 1.0 - 0.10 * ci.adjust.w);
+    rgb = clamp(rgb, 0.0, 1.0);
 
     fragColor = vec4(clamp(rgb, 0.0, 1.0), 1.0);
 }
