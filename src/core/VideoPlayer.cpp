@@ -167,23 +167,22 @@ bool VideoPlayer::open(const std::string& path, std::string* err,
                 && avcodec_open2(acodec_, acodec, nullptr) >= 0) {
                 audio_rate_ = acodec_->sample_rate;
                 audio_channels_ = acodec_->ch_layout.nb_channels;
-                swr_ = swr_alloc();
-                av_opt_set_chlayout(swr_, "in_chlayout", &acodec_->ch_layout, 0);
-                av_opt_set_chlayout(swr_, "out_chlayout", &acodec_->ch_layout, 0);
-                av_opt_set_int(swr_, "in_sample_rate", audio_rate_, 0);
-                av_opt_set_int(swr_, "out_sample_rate", audio_rate_, 0);
-                av_opt_set_sample_fmt(swr_, "in_sample_fmt", acodec_->sample_fmt, 0);
-                av_opt_set_sample_fmt(swr_, "out_sample_fmt", AV_SAMPLE_FMT_S16, 0);
-                if (swr_init(swr_) < 0) {
-                    swr_free(&swr_);
+                // ---- R27：先开设备拿到驱动实际给的采样率，再据此建重采样器 ----
+                // 顺序是关键：若按"用户请求率"建 swr 而驱动实际跑另一个率，
+                // 重采样就会悄悄由 SDL 内部完成，用户配的 soxr/precision 等于白配
+                const int want_rate = resolveOutRate(audio_rate_, audio_cfg_.out_rate);
+                if (!audio_.open(want_rate, audio_channels_, err, audio_cfg_.device))
+                    return fail("音频设备打开失败: " + (err ? *err : ""));
+                const int dev_rate = audio_.deviceRate() > 0 ? audio_.deviceRate() : want_rate;
+                std::string swr_err;
+                if (!build_swr(dev_rate, &swr_err)) {
+                    audio_.close();
                     avcodec_free_context(&acodec_);
                     audio_stream_ = -1; // 重采样失败退回无声
                 } else {
                     aframe_ = av_frame_alloc();
                     conv_buf_ = (uint8_t*)av_malloc(1 << 16);
                     conv_buf_bytes_ = 1 << 16;
-                    if (!audio_.open(audio_rate_, audio_channels_, err))
-                        return fail("SDL 音频设备打开失败: " + (err ? *err : ""));
                 }
             } else if (acodec_) {
                 avcodec_free_context(&acodec_);
@@ -376,6 +375,16 @@ void VideoPlayer::audio_loop()
             drain_tempo_locked();
             fprintf(stderr, "[speed] EOF drain: %llu bytes 尾部样本\n",
                     (unsigned long long)(audio_.bytes_written() - before));
+        } else if (swr_) {
+            // R27：重采样时 libswresample 内部按滤波器长度缓存了若干样本，
+            // 不在 EOF 冲刷出来就会丢掉结尾一小段、时钟也少算这一段
+            std::lock_guard<std::mutex> lk(speed_mu_);
+            const uint64_t before = audio_.bytes_written();
+            flush_swr_tail_locked();
+            const uint64_t tail = audio_.bytes_written() - before;
+            if (tail > 0)
+                fprintf(stderr, "[audio] EOF swr flush: %llu bytes 尾部样本\n",
+                        (unsigned long long)tail);
         }
     }
     // EOF 且有音频轨：等环形缓冲播空后通知（EOF 连播，M5）。
@@ -417,12 +426,20 @@ void VideoPlayer::handle_audio_frame(AVFrame* aframe)
         return;
     }
 
-    // 1x：swr 直通格式转换（fltp→S16 交错）
+    // 1x：swr 做格式转换 +（R27 起）必要时真正重采样到设备输出率
     int out_samples = swr_get_out_samples(swr_, aframe->nb_samples);
     if (out_samples <= 0) return;
-    if (out_samples * audio_channels_ * 2 > conv_buf_bytes_) {
-        fprintf(stderr, "[audio] conv_buf 太小，丢一帧\n");
-        return;
+    const int need_bytes = out_samples * audio_channels_ * 2;
+    if (need_bytes > conv_buf_bytes_) {
+        // 重采样后单帧输出样本数会大于输入（44.1k→48k ≈ ×1.088，22.05k→48k ≈ ×2.18），
+        // 固定 64KB 在大帧上会不够。丢一帧会造成爆音 + 时钟跳变，所以扩容而不是丢弃
+        uint8_t* bigger = (uint8_t*)av_realloc(conv_buf_, (size_t)need_bytes);
+        if (!bigger) {
+            fprintf(stderr, "[audio] conv_buf 扩容失败（需要 %d 字节），丢一帧\n", need_bytes);
+            return;
+        }
+        conv_buf_ = bigger;
+        conv_buf_bytes_ = need_bytes;
     }
     uint8_t* out_ptr[1] = {conv_buf_};
     // 输入必须用 extended_data：fltp 等平面格式每声道一个平面，
@@ -606,13 +623,111 @@ bool VideoPlayer::apply_tempo(float speed)
     if (!acodec_) // M6：无有效音频解码器时不能解引用 acodec_
         return false;
     std::string err;
-    if (!tempo_.init(audio_rate_, acodec_->ch_layout, acodec_->sample_fmt, speed, &err)) {
+    const int out_rate = audio_.deviceRate() > 0 ? audio_.deviceRate() : audio_rate_;
+    // R27：变速路径的输出采样率必须与设备的（=1x 路径 swr 的目标率）一致，
+    // 否则切速瞬间设备率变了、时钟换算与缓冲语义全部对不上（爆音 + 进度跳变）
+    if (!tempo_.init(audio_rate_, out_rate, acodec_->ch_layout, acodec_->sample_fmt, speed,
+                     audio_cfg_.resampler, clampPrecision(audio_cfg_.precision), &err)) {
         fprintf(stderr, "[speed] atempo 建图失败: %s\n", err.c_str());
         return false;
     }
     audio_.setSpeed(speed); // AudioOutput 时钟换算：缓冲设备秒 × speed = 内容秒
-    fprintf(stderr, "[speed] atempo 就绪: %.2fx（音调不变）\n", speed);
+    fprintf(stderr, "[speed] atempo 就绪: %.2fx（音调不变，输出 %d Hz）\n", speed, out_rate);
     return true;
+}
+
+// R27：建重采样器。目标率取设备实际率（AudioOutput 回传），保证"重采样由我们做"，
+// 用户配的 soxr/precision 才真正参与
+bool VideoPlayer::build_swr(int out_rate, std::string* err)
+{
+    if (swr_) {
+        swr_free(&swr_);
+    }
+    if (!acodec_ || audio_stream_ < 0)
+        return false;
+    if (out_rate <= 0)
+        out_rate = audio_rate_;
+
+    SwrContext* s = swr_alloc();
+    if (!s) {
+        if (err) *err = "swr_alloc 失败";
+        return false;
+    }
+    av_opt_set_chlayout(s, "in_chlayout", &acodec_->ch_layout, 0);
+    av_opt_set_chlayout(s, "out_chlayout", &acodec_->ch_layout, 0);
+    av_opt_set_int(s, "in_sample_rate", audio_rate_, 0);
+    av_opt_set_int(s, "out_sample_rate", out_rate, 0);
+    av_opt_set_sample_fmt(s, "in_sample_fmt", acodec_->sample_fmt, 0);
+    av_opt_set_sample_fmt(s, "out_sample_fmt", AV_SAMPLE_FMT_S16, 0);
+
+    // 只在真的需要重采样时设 resampler/precision：同率时 libswresample 走直通分支，
+    // 这两个选项**不参与运算**（实测输出与耗时完全一致，见 PITFALLS §8）。
+    // 跳过而不是"设了也无害"——免得日志与设置页给人"soxr 已生效"的错觉
+    const bool resample = needsResample(audio_rate_, out_rate);
+    const Resampler rs = audio_cfg_.resampler;
+    bool soxr_on = false;
+    if (resample && rs == Resampler::Soxr) {
+        if (av_opt_set(s, "resampler", "soxr", 0) < 0) {
+            // FFmpeg 未编入 libsoxr 时明确报出来并退回 swr，而不是静默用默认
+            fprintf(stderr, "[audio] soxr 不可用（本 FFmpeg 未编入 libsoxr），改用 swr\n");
+        } else {
+            const double p = clampPrecision(audio_cfg_.precision);
+            av_opt_set_double(s, "precision", p, 0);
+            soxr_on = true;
+        }
+    }
+    if (swr_init(s) < 0) {
+        swr_free(&s);
+        if (err) *err = "swr_init 失败";
+        return false;
+    }
+    swr_ = s;
+    if (resample) {
+        if (soxr_on)
+            fprintf(stderr, "[audio] 重采样 %d -> %d Hz，重采样器 soxr(precision=%d)\n",
+                    audio_rate_, out_rate, (int)clampPrecision(audio_cfg_.precision));
+        else
+            fprintf(stderr, "[audio] 重采样 %d -> %d Hz，重采样器 swr\n", audio_rate_, out_rate);
+    } else {
+        fprintf(stderr,
+                "[audio] 同率直通 %d Hz（重采样器设置不参与：libswresample 直通分支会静默忽略）\n",
+                out_rate);
+    }
+    return true;
+}
+
+// R27：EOF 取尾部。重采样时 libswresample 内部按滤波器长度缓存若干样本，
+// 不调 swr_convert(…, nullptr, 0) 冲刷就会丢掉结尾一小段，时钟也会少算这一段
+void VideoPlayer::flush_swr_tail_locked()
+{
+    if (!swr_ || audio_channels_ <= 0)
+        return;
+    const int cap = 4096;
+    const int need = cap * audio_channels_ * 2;
+    if (need > conv_buf_bytes_) {
+        uint8_t* bigger = (uint8_t*)av_realloc(conv_buf_, (size_t)need);
+        if (!bigger)
+            return;
+        conv_buf_ = bigger;
+        conv_buf_bytes_ = need;
+    }
+    // guard 防"实现异常时死循环"；正常情况下第一次返回 0 就退出
+    for (int guard = 0; guard < 64; ++guard) {
+        uint8_t* p[1] = {conv_buf_};
+        const int got = swr_convert(swr_, p, cap, nullptr, 0);
+        if (got <= 0)
+            break;
+        audio_.write(conv_buf_, got * audio_channels_ * 2, -1.0);
+    }
+    const double c = audio_.clock();
+    if (c > 0)
+        position_sec_.store(c);
+}
+
+// R27：切换输出设备（不断播由 AudioOutput 保证：格式一致时保留环形缓冲）
+bool VideoPlayer::switch_audio_device(const std::string& name, std::string* err)
+{
+    return audio_.switchDevice(name, err);
 }
 
 // ---- 倍速（M4）：切到/离开 atempo 变速链路 ----

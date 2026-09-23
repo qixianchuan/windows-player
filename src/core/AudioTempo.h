@@ -1,6 +1,8 @@
 // AudioTempo.h — atempo 变速滤镜封装（M4：变速不变调，mpv 同款方案）
-// 滤镜图：abuffer(源格式) → atempo 链 → aformat(转 S16 交错) → abuffersink
+// 滤镜图：abuffer(源格式) → atempo 链 → aresample(可选) → aformat(S16 交错) → abuffersink
 // atempo 单级范围 [0.5, 2.0]，越界用多级串联；输出采样率不变 → 音调不变
+// R27：输出采样率可不同于源（跟随设备），图内用 aresample 完成并沿用用户选的
+//      重采样器，保证"变速路径"与"1x 路径"的重采样口径一致
 #pragma once
 
 extern "C" {
@@ -11,6 +13,8 @@ extern "C" {
 
 #include <string>
 
+#include "AudioConfig.h"
+
 namespace core {
 
 class AudioTempo {
@@ -20,16 +24,17 @@ public:
     AudioTempo(const AudioTempo&) = delete;
     AudioTempo& operator=(const AudioTempo&) = delete;
 
-    // 以解码器输出格式建图。in_fmt 为源采样格式（如 fltp），输出固定 S16 交错
-    bool init(int in_rate, const AVChannelLayout& ch_layout,
-              AVSampleFormat in_fmt, float tempo, std::string* err = nullptr);
+    // 以解码器输出格式建图。in_fmt 为源采样格式（如 fltp），输出固定 S16 交错。
+    // out_rate：输出采样率（R27 起由调用方按设备实际率给出；== in_rate 时不插重采样）
+    bool init(int in_rate, int out_rate, const AVChannelLayout& ch_layout, AVSampleFormat in_fmt,
+              float tempo, Resampler resampler, double precision, std::string* err = nullptr);
     void destroy();
 
     bool valid() const { return graph_ != nullptr; }
 
     // 送入解码帧（滤镜图接管其引用计数）；in=nullptr 表示 EOF，冲刷内部缓冲
     bool push(const AVFrame* in);
-    // 拉取一个输出帧（S16 交错、采样率与源相同）；false = 暂无数据
+    // 拉取一个输出帧（S16 交错、采样率 = init 的 out_rate）；false = 暂无数据
     bool pull(AVFrame* out);
 
 private:

@@ -37,8 +37,9 @@ std::string tempo_chain(float tempo)
 
 } // namespace
 
-bool AudioTempo::init(int in_rate, const AVChannelLayout& ch_layout,
-                      AVSampleFormat in_fmt, float tempo, std::string* err)
+bool AudioTempo::init(int in_rate, int out_rate, const AVChannelLayout& ch_layout,
+                      AVSampleFormat in_fmt, float tempo, Resampler resampler, double precision,
+                      std::string* err)
 {
     destroy();
     auto fail = [&](const std::string& msg) {
@@ -48,6 +49,8 @@ bool AudioTempo::init(int in_rate, const AVChannelLayout& ch_layout,
     };
 
     tempo_ = tempo;
+    if (out_rate <= 0)
+        out_rate = in_rate;
     graph_ = avfilter_graph_alloc();
     if (!graph_)
         return fail("avfilter_graph_alloc 失败");
@@ -94,11 +97,32 @@ bool AudioTempo::init(int in_rate, const AVChannelLayout& ch_layout,
         start = comma + 1;
     }
 
-    // 输出统一为 S16 交错，采样率/声道布局保持源样（atempo 不改采样率 → 音调不变）
+    // R27：输出率与源不同时插一级 aresample。
+    // 位置在 atempo **之后**：atempo 已按 tempo 压缩/拉伸过样本数，
+    // 放到后面重采样处理的样本量更少（如 2x 变速时减半），CPU 更省。
+    // 重采样器沿用用户设置，避免"变速时悄悄换回 swr"的口径不一致
+    if (needsResample(in_rate, out_rate)) {
+        std::string aargs = std::to_string(out_rate);
+        if (resampler == Resampler::Soxr)
+            aargs += ":resampler=soxr:precision=" + std::to_string((int)clampPrecision(precision));
+        const AVFilter* faresample = avfilter_get_by_name("aresample");
+        if (!faresample)
+            return fail("找不到 aresample 滤镜");
+        AVFilterContext* rs_f = nullptr;
+        ret = avfilter_graph_create_filter(&rs_f, faresample, "resample", aargs.c_str(), nullptr,
+                                           graph_);
+        if (ret < 0)
+            return fail("aresample 创建失败(" + aargs + "): " + ferr(ret));
+        if (avfilter_link(prev, 0, rs_f, 0) < 0)
+            return fail("aresample 链接失败");
+        prev = rs_f;
+    }
+
+    // 输出统一为 S16 交错；采样率为 out_rate（== in_rate 时即"不改采样率 → 音调不变"）
     const AVFilter* faformat = avfilter_get_by_name("aformat");
     char s16args[128];
     snprintf(s16args, sizeof(s16args), "sample_fmts=s16:sample_rates=%d:channel_layouts=%s",
-             in_rate, layout_desc);
+             out_rate, layout_desc);
     AVFilterContext* fmt_f = nullptr;
     ret = avfilter_graph_create_filter(&fmt_f, faformat, "fmt", s16args, nullptr, graph_);
     if (ret < 0)

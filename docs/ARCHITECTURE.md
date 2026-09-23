@@ -1,4 +1,4 @@
-# 架构说明（随迭代更新，最后修订：2026-09-23，R25 libass 特效字幕）
+# 架构说明（随迭代更新，最后修订：2026-09-23，R27 音频输出设备热切换与重采样）
 
 ## 分层
 
@@ -27,7 +27,7 @@
 
 ```
 demux 线程 ──av_read_frame──┬─ vq_(256) ─→ video 线程 ─→ avcodec → sws → 回调上屏
-      │                     └─ aq_(256) ─→ audio 线程 ─→ avcodec → swr ─→ AudioOutput 环形缓冲
+      │                     └─ aq_(256) ─→ audio 线程 ─→ avcodec → swr(重采样到设备率) ─→ AudioOutput 环形缓冲
       └─ seek_req_（atomic）→ 在本线程内执行 do_seek
                                   SDL 回调线程 ──拉样本──→ 声卡
 ```
@@ -48,7 +48,7 @@ demux 线程 ──av_read_frame──┬─ vq_(256) ─→ video 线程 ─→
 | seek 三件套 | 清两个 packet 队列 + `avcodec_flush_buffers` + 音频缓冲 clear（时钟基准重置）缺一不可，否则花屏/位置错乱 |
 | 音量 | SDL 回调线程内对 S16 线性缩放（atomic float），不动系统混音器 |
 | 部署 | exe 旁需 windeployqt（Qt+QML 模块）+ 拷贝 FFmpeg/SDL2 DLL；probe 运行需 PATH 加 `third_party/ffmpeg/bin` |
-| 倍速变速 | atempo 滤镜链（采样率不变 → 音调不变），swr_ 只管 1x 格式转换；切回 1x 销毁滤镜图 |
+| 倍速变速 | atempo 滤镜链（输出率与设备一致 → 音调不变），swr_ 负责 1x 的格式转换 +（R27 起）重采样；切回 1x 销毁滤镜图 |
 | 倍速时钟 | 缓冲字节按设备率计，内容秒 = 设备秒 × speed；`write()` 的无 pts 续块必须按内容秒累计（wp-core-tests 兜底） |
 | EOF 连播 | EOF 回调跑在音频解码线程，换片必须 QueuedConnection 切回主线程，否则该线程 join 自己 → std::system_error abort |
 | 非 Qt 目标编码 | 不链 Qt 的 target 不继承 Qt6 的 /utf-8，MSVC 按 936 解析 UTF-8 中文注释会吞掉行尾换行 → 必须显式 `/utf-8`（probe、wp-core-tests 同款） |
@@ -278,3 +278,40 @@ dmTimer_ 每 100ms 对照 player_.position() 推进 dmIdx_
   否则两池在中段交叉（PITFALLS §7.2）。固定弹幕 `z=2` 压在滚动弹幕之上定层。
 - **弹幕与字幕避让**：`danmakuAvoidSubtitle` 为真时，弹幕层高度减去
   "字幕字号 × 2 + 留白"（与 `subtitleBox` 同一口径），弹幕不会压住字幕。
+
+## R27 音频输出：设备选择、热切换与重采样（2026-09-23）
+
+数据流（R27 之后）：
+
+```
+解码帧(fltp, 源率) ─┬─ speed==1 ─→ swr ──────────────────────┐
+                    └─ speed≠1 ─→ abuffer → atempo链 → aresample(可选) → aformat ─┘
+                                                              ↓
+                                        S16 交错 @设备率 → AudioOutput 环形缓冲 → SDL 设备
+```
+
+- **谁负责重采样**：FFmpeg（1x 路径的 swr、变速路径 atempo 图内的 aresample），
+  **不是 SDL**。设备按设置页选的输出率打开（0 = 跟随源），`swr` 的 `out_sample_rate`
+  取 `AudioOutput::deviceRate()`——驱动实际给的率。这样"重采样由我们做、质量可控"才成立，
+  用户配的 soxr/precision 也才有意义。判据是 `core/AudioConfig.h::needsResample()`。
+- **为什么不能只在原链路加个选项**：源率 == 输出率时 libswresample 走直通分支，
+  `resampler=soxr` 被**静默忽略**（探针实测输出逐字节相同、耗时一致，见 PITFALLS §8.1）。
+- **设备切换的两个指标**：`lastSwitchMs()` 是总耗时（含新设备端点唤醒，因设备而异
+  70~300ms）；`lastSilenceMs()` 才是听感指标、也是验收看的那个（实测 44.1 / 87.9 ms）。
+  顺序必须是 `open(新) → close(旧) → unpause(新)`：先关旧的话，新设备的端点初始化时间
+  会全部算进静音窗口（实测 294ms）；而"先开新"期间旧设备仍在出声，且新设备处于暂停态
+  不会来抢环形缓冲，新设备打不开时旧设备更是从未被动过 → 天然零中断回退。
+- **死锁防线**：`SDL_CloseAudioDevice` 要等音频线程退出，而回调要先拿 `mu_`。
+  所以回调在**取锁之前**先看 `switching_`（置位即输出静音直接返回），
+  切换流程自身也不持锁做 close/open。
+- **重采样会引入内部延迟**：`swr_get_out_samples()` 每帧都要重取（输出上界随比例变），
+  转换缓冲按需扩容（固定大小会在大帧上丢帧 → 爆音 + 时钟跳变）；
+  EOF 必须 `swr_convert(..., nullptr, 0)` 冲刷尾部（实测 682 字节）。
+- **配置生效时机**：设备切换**立即生效**（不断播）；输出采样率/重采样器改动
+  **下次打开文件生效**——重建重采样器会丢掉内部延迟样本、造成时钟跳变，代价大于收益。
+- **三条 open 路径都要广播**：`notifyAudioStateAfterOpen()`。设备实际采样率与设备名
+  只有 open 之后才确定，不发信号 QML 会一直显示旧值（设置页提示不消失，PITFALLS §8.5）。
+- **设置页布局约束**（新增分组时踩到，见 PITFALLS §8.6）：ScrollView 直接放 ColumnLayout 时
+  列宽会被"最长一行文字"撑开，需多包一层钉住 `implicitWidth` 的 Item；
+  长文本 Label 要有有限的 `Layout.preferredWidth`；fillWidth 的 ComboBox 要显式设小
+  `Layout.minimumWidth`（否则不可压缩、挤掉同行控件）。

@@ -128,6 +128,33 @@ PlayerController::PlayerController(QObject* parent)
     });
     dmTimer_->start(100);
 
+    // R27：设备热插拔轮询。SDL 的音频设备事件只有在主线程 poll 时才派发，
+    // 而本进程没有 SDL 事件循环（窗口归 Qt），所以由这个定时器代劳。
+    // 500ms 足够——插拔是低频人工操作；顺带让设置页在未播放时也能刷新设备列表
+    audioDevTimer_ = new QTimer(this);
+    connect(audioDevTimer_, &QTimer::timeout, this, [this] {
+        const unsigned ev = player_.pump_audio_device_events();
+        if (ev == 0)
+            return;
+        if (ev & core::AudioOutput::kDevicesChanged)
+            refreshAudioDevices();
+        if (ev & core::AudioOutput::kCurrentRemoved) {
+            // 正在用的设备被拔出：切回系统默认，否则后续写入会静默失败（听起来就是"没声了"）
+            fprintf(stderr, "[audio] 当前输出设备已被移除，自动切回系统默认\n");
+            std::string err;
+            if (player_.switch_audio_device("", &err)) {
+                audioDevice_.clear();
+                audioStatus_ = QStringLiteral("输出设备已被拔出，已切回系统默认");
+            } else {
+                audioStatus_ = QStringLiteral("输出设备已被拔出，切默认失败：%1")
+                                   .arg(QString::fromStdString(err));
+            }
+            syncAudioConfigToPlayer();
+            emit audioSettingsChanged();
+        }
+    });
+    audioDevTimer_->start(500);
+
     loadState(); // R2：启动恢复设置
 #ifdef HAVE_LIBASS
     // R25：libass 渲染器。放在 loadState() 之后才能把持久化的 subScale_/subOffsetY_ 一并应用。
@@ -195,6 +222,23 @@ void PlayerController::loadState()
     }
     if (s.contains("dmBaseUrl"))
         danmaku_.setBaseUrl(s.value("dmBaseUrl").toString());
+
+    // R27：音频输出设置。设备名可能已失效（拔了/改名），
+    // 打开文件时 AudioOutput 会自动回退系统默认并打印原因，这里不做存在性校验
+    if (s.contains("audioDevice"))
+        audioDevice_ = s.value("audioDevice").toString();
+    if (s.contains("audioOutRate")) {
+        const int r = s.value("audioOutRate").toInt();
+        // 与 core::resolveOutRate 同口径：0 或超界 = 跟随源。
+        // 落盘的 JSON 是手可改的，非法值必须在这里就挡掉
+        audioOutRate_ = (r < core::kMinOutRate || r > core::kMaxOutRate) ? 0 : r;
+    }
+    if (s.contains("audioResampler"))
+        audioResampler_ = core::parseResampler(s.value("audioResampler").toString().toStdString());
+    if (s.contains("audioSoxrPrecision"))
+        audioPrecision_ = core::clampPrecision(s.value("audioSoxrPrecision").toDouble());
+    syncAudioConfigToPlayer();
+    refreshAudioDevices();
 }
 
 bool PlayerController::open(const QString& path)
@@ -230,8 +274,15 @@ bool PlayerController::open(const QString& path)
         emit resumedAt(rp);
     }
     emit tracksChanged();
+    notifyAudioStateAfterOpen(); // R27：设备实际率/设备名要 open 后才确定，须显式通知
     emit stateChanged();
     return true;
+}
+
+void PlayerController::notifyAudioStateAfterOpen()
+{
+    refreshAudioDevices(); // 设备可能因"配置的设备不存在"回退默认 → 列表/当前名都可能变
+    emit audioSettingsChanged();
 }
 
 void PlayerController::seek(double sec)
@@ -245,6 +296,7 @@ void PlayerController::seek(double sec)
             player_.start();
             player_.seek(std::clamp(sec, 0.0, dur > 0 ? dur - 0.1 : sec));
             emit tracksChanged();
+            notifyAudioStateAfterOpen(); // R27：重开也换了一次设备句柄
             emit stateChanged();
             return;
         }
@@ -653,6 +705,7 @@ void PlayerController::reopenAt(double pos, int audioPref, int subPref)
     }
     clearInternalSubs(); // 旧文件的内挂字幕行作废（含 libass 侧）
     player_.start();
+    notifyAudioStateAfterOpen(); // R27：重开走新设备句柄，音频属性须重新广播
     if (pos > 0.5 && player_.duration() > 0 && pos < player_.duration() - 1)
         player_.seek(pos);
     emit tracksChanged();
@@ -728,6 +781,11 @@ void PlayerController::saveAllState()
     s.insert("dmAppId", danmaku_.appId());
     s.insert("dmSecret", danmaku_.appSecret());
     s.insert("dmBaseUrl", danmaku_.baseUrl());
+    // R27：音频输出设置
+    s.insert("audioDevice", audioDevice_);
+    s.insert("audioOutRate", audioOutRate_);
+    s.insert("audioResampler", QString::fromLatin1(core::resamplerName(audioResampler_)));
+    s.insert("audioSoxrPrecision", audioPrecision_);
     writeJson("settings.json", QJsonObject::fromVariantMap(s));
     fprintf(stderr, "[r2] saveAllState: recent=%lld volume=%.2f speed=%.2f\n",
             (long long)recent_.size(), volume_, speed_);
@@ -813,6 +871,113 @@ void PlayerController::setDanmakuBlockWords(const QString& v)
     // 词表在这里解析一次：每 100ms 的弹幕推进循环不该反复解析同一份原文
     dmBlockList_ = core::DanmakuFilter::parseWords(v.toStdString());
     emit danmakuSettingsChanged();
+    saveAllState();
+}
+
+// ---- R27：音频输出（设备选择与热切换 + 重采样参数）----
+
+void PlayerController::syncAudioConfigToPlayer()
+{
+    core::AudioConfig c;
+    c.device = audioDevice_.toStdString();
+    c.out_rate = audioOutRate_;
+    c.resampler = audioResampler_;
+    c.precision = audioPrecision_;
+    player_.set_audio_config(c);
+}
+
+// 设备列表首项固定是"系统默认"：它不是真实的 SDL 设备项，但用户必须能选回去
+//（"拔了耳机想用扬声器"是最常见的诉求），所以显示名与空设备名做一个显式映射
+QString PlayerController::currentAudioDevice() const
+{
+    const QString n = QString::fromStdString(player_.current_audio_device());
+    return n.isEmpty() ? QStringLiteral("系统默认") : n;
+}
+
+QString PlayerController::audioResampler() const
+{
+    return QString::fromLatin1(core::resamplerName(audioResampler_));
+}
+
+void PlayerController::refreshAudioDevices()
+{
+    QStringList list;
+    list << QStringLiteral("系统默认");
+    for (const auto& d : core::VideoPlayer::list_audio_devices())
+        list << QString::fromStdString(d);
+    if (list == audioDevices_)
+        return; // 没变化就不发信号：500ms 轮询下免得 QML 反复重算下拉框
+    audioDevices_ = list;
+    // 仅在列表真的变化时打一行（含首次）：设备插拔与启动各一次，不会成噪音
+    fprintf(stderr, "[audio] 输出设备 %d 个:", (int)list.size() - 1);
+    for (int i = 1; i < list.size(); ++i)
+        fprintf(stderr, "%s\"%s\"", i > 1 ? " " : " ", list[i].toUtf8().constData());
+    fprintf(stderr, "\n");
+    emit audioDevicesChanged();
+}
+
+void PlayerController::setAudioDevice(const QString& name)
+{
+    const QString want = (name == QStringLiteral("系统默认")) ? QString() : name;
+    if (want == audioDevice_)
+        return;
+    if (player_.is_open()) {
+        // 播放中：热切换。格式一致时 AudioOutput 保留环形缓冲 → 不断播
+        std::string err;
+        if (!player_.switch_audio_device(want.toStdString(), &err)) {
+            audioStatus_ = QStringLiteral("切换失败：%1").arg(QString::fromStdString(err));
+            emit audioSettingsChanged();
+            return;
+        }
+        audioStatus_ = QStringLiteral("已切到「%1」，静音 %2 ms（总耗时 %3 ms）")
+                           .arg(name)
+                           .arg(player_.last_audio_silence_ms(), 0, 'f', 1)
+                           .arg(player_.last_audio_switch_ms(), 0, 'f', 0);
+    } else {
+        audioStatus_ = QStringLiteral("已选「%1」（下次播放时生效）").arg(name);
+    }
+    audioDevice_ = want;
+    syncAudioConfigToPlayer();
+    saveAllState();
+    emit audioSettingsChanged();
+}
+
+void PlayerController::setAudioOutRate(int rate)
+{
+    // 与 core::resolveOutRate 同口径：0 或超界 = 跟随源采样率
+    const int v = (rate < core::kMinOutRate || rate > core::kMaxOutRate) ? 0 : rate;
+    if (v == audioOutRate_)
+        return;
+    audioOutRate_ = v;
+    syncAudioConfigToPlayer();
+    audioStatus_ = QStringLiteral("输出采样率已改为 %1（下次打开文件生效）")
+                       .arg(v == 0 ? QStringLiteral("跟随源") : QString::number(v));
+    emit audioSettingsChanged();
+    saveAllState();
+}
+
+void PlayerController::setAudioResampler(const QString& v)
+{
+    const core::Resampler r = core::parseResampler(v.toStdString());
+    if (r == audioResampler_)
+        return;
+    audioResampler_ = r;
+    syncAudioConfigToPlayer();
+    audioStatus_ = QStringLiteral("重采样器已改为 %1（下次打开文件生效）")
+                       .arg(QString::fromLatin1(core::resamplerName(r)));
+    emit audioSettingsChanged();
+    saveAllState();
+}
+
+void PlayerController::setAudioSoxrPrecision(double p)
+{
+    const double v = core::clampPrecision(p);
+    if (v == audioPrecision_)
+        return;
+    audioPrecision_ = v;
+    syncAudioConfigToPlayer();
+    audioStatus_ = QStringLiteral("soxr 精度已改为 %1（下次打开文件生效）").arg(v, 0, 'f', 0);
+    emit audioSettingsChanged();
     saveAllState();
 }
 

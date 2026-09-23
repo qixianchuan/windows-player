@@ -63,6 +63,13 @@ endif()
 add_executable(probe src/tools/probe.cpp)
 target_compile_options(probe PRIVATE /utf-8)  # 源码是 UTF-8，MSVC 默认按本地码页解析会乱码
 target_link_libraries(probe PRIVATE ffmpeg::ffmpeg)
+
+# ---------- swr-bench：重采样器行为探针 + CPU 基准（R27 交付物） ----------
+# 用途：验证 resampler=soxr 在什么条件下才真正参与（同率直通时是否静默失效），
+# 并给出各档采样率转换的耗时量级。用法见 docs/PITFALLS.md §8。
+add_executable(swr-bench src/tools/swr_bench.cpp)
+target_compile_options(swr-bench PRIVATE /utf-8)
+target_link_libraries(swr-bench PRIVATE ffmpeg::ffmpeg)
 endif()
 
 # ---------- player-app：QML 空窗口（Qt 就绪后自动纳入构建） ----------
@@ -85,6 +92,7 @@ if(Qt6_FOUND AND HAVE_FFMPEG)
         src/bridge/PlayerController.cpp   # Q_OBJECT，AUTOMOC 自动处理
         src/bridge/UpdateChecker.cpp      # R24：更新检查（Q_OBJECT）
         src/bridge/VideoRhiItem.cpp       # R5：GPU YUV 渲染（QML_ELEMENT 自动注册）
+        src/core/AudioConfig.cpp         # R27：音频输出纯逻辑（采样率/重采样器/设备名匹配）
         src/core/AudioOutput.cpp
         src/core/AudioTempo.cpp
         src/core/AssCompose.cpp          # R25：ASS 时间码/位图合成（纯逻辑，无 libass 依赖）
@@ -183,6 +191,7 @@ endif()
 if(TARGET SDL2::SDL2)
     add_executable(wp-core-tests EXCLUDE_FROM_ALL
         tests/test_audio_clock.cpp
+        src/core/AudioConfig.cpp
         src/core/AudioOutput.cpp
     )
     target_include_directories(wp-core-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
@@ -191,6 +200,16 @@ if(TARGET SDL2::SDL2)
     target_compile_options(wp-core-tests PRIVATE /utf-8)
     target_link_libraries(wp-core-tests PRIVATE SDL2::SDL2)
 endif()
+
+# ---------- wp-audio-tests：音频输出纯逻辑单测（R27）——零依赖 ----------
+# 被测的是 AudioConfig 的纯逻辑（采样率解析/是否重采样/重采样器解析/设备名匹配）。
+# 真实 SDL 设备枚举与切换由 wp-core-tests 与端到端冒烟负责
+add_executable(wp-audio-tests EXCLUDE_FROM_ALL
+    tests/test_audio_config.cpp
+    src/core/AudioConfig.cpp
+)
+target_include_directories(wp-audio-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_options(wp-audio-tests PRIVATE /utf-8)
 
 # ---------- wp-srt-tests：SRT 解析单测（R3）——零依赖，无需 SDL2/FFmpeg/Qt ----------
 add_executable(wp-srt-tests EXCLUDE_FROM_ALL

@@ -167,6 +167,34 @@ public:
     void setDanmakuMaxOnScreen(int v);       // 1 ~ 300（同屏最大条数 = 密度）
     void setDanmakuAvoidSubtitle(bool on);   // 弹幕区给字幕让位
     void setDanmakuBlockWords(const QString& v); // 原文；词表在 setter 里解析一次
+
+    // ---- R27：音频输出（设备选择与热切换 + 重采样参数）----
+    // 设备切换**立即生效且不断播**（环形缓冲保留）；采样率/重采样器改动在下次打开
+    // 文件时生效——重建重采样器会丢掉内部延迟样本并让时钟跳变，代价大于收益。
+    // 持久化同样走 settings.json（项目自 R2 起统一 JSON，不用 QSettings）
+    Q_PROPERTY(QStringList audioDevices READ audioDevices NOTIFY audioDevicesChanged)
+    Q_PROPERTY(QString currentAudioDevice READ currentAudioDevice WRITE setAudioDevice NOTIFY audioSettingsChanged)
+    Q_PROPERTY(int audioOutRate READ audioOutRate WRITE setAudioOutRate NOTIFY audioSettingsChanged)
+    Q_PROPERTY(QString audioResampler READ audioResampler WRITE setAudioResampler NOTIFY audioSettingsChanged)
+    Q_PROPERTY(double audioSoxrPrecision READ audioSoxrPrecision WRITE setAudioSoxrPrecision NOTIFY audioSettingsChanged)
+    // 当前链路是否真的在做重采样。为 false 时重采样器设置**不参与**（同率直通），
+    // 设置页据此给出提示，避免把"配了没生效"误判成 bug
+    Q_PROPERTY(bool audioResamplingActive READ audioResamplingActive NOTIFY audioSettingsChanged)
+    // 最近一次设备操作结果（"已切换，耗时 38 ms" / 失败原因），设置页直接显示
+    Q_PROPERTY(QString audioStatus READ audioStatus NOTIFY audioSettingsChanged)
+    QStringList audioDevices() const { return audioDevices_; }
+    QString currentAudioDevice() const;
+    int audioOutRate() const { return audioOutRate_; }
+    QString audioResampler() const;
+    double audioSoxrPrecision() const { return audioPrecision_; }
+    bool audioResamplingActive() const { return player_.audio_resampling_active(); }
+    QString audioStatus() const { return audioStatus_; }
+    Q_INVOKABLE void refreshAudioDevices();
+    void setAudioDevice(const QString& name);
+    void setAudioOutRate(int rate);             // 0 = 跟随源；否则视为 Hz
+    void setAudioResampler(const QString& v);   // "swr" / "soxr"
+    void setAudioSoxrPrecision(double p);       // 15 ~ 33
+
     QString subtitleText() const { std::lock_guard<std::mutex> lk(subMu_); return subtitleText_; }
     bool subtitleEnabled() const { return subEnabled_; }
     double subtitleDelay() const { return subDelay_; }
@@ -233,6 +261,8 @@ signals:
     void danmakuLine(const QString& text, int color, int mode); // R19/R26：到期弹幕（主线程发，带模式）
     void danmakuStatus(const QString& text);
     void danmakuSettingsChanged(); // R26：弹幕体验设置变更（字号/不透明度/区域/密度/屏蔽词/避让）
+    void audioDevicesChanged();    // R27：输出设备列表变化（插拔/刷新）
+    void audioSettingsChanged();   // R27：音频输出设置或设备状态变更
     void renderModeChanged();
 
 private slots:
@@ -240,6 +270,13 @@ private slots:
 
 private:
     void loadState();           // 构造时从 settings.json 恢复
+    // R27：把当前音频设置灌进播放内核（open() 前取用）。所有 setter 与 loadState 都调它，
+    // 这样三条 open 路径（打开文件/换轨重开/重开当前文件）自动带上正确配置，无需逐处插桩
+    void syncAudioConfigToPlayer();
+    // R27：open 之后通知音频相关属性变化。设备实际采样率（决定 audioResamplingActive）
+    // 与当前设备名（可能因配置设备不存在而回退默认）都只有 open 之后才知道，
+    // 不显式发信号的话 QML 会一直显示打开文件前的旧值
+    void notifyAudioStateAfterOpen();
     void pushRecent(const QString& path);
     // 切走当前文件前记录续播位置（playAt/open 复用）
     void stashPosition();
@@ -301,6 +338,15 @@ private:
     std::vector<InternalSub> internalSubs_; // R4 内挂字幕（同一把锁保护）
     int audioPref_ = -1;  // R4 用户选定的流偏好（重开时保持）
     int subPref_ = -1;
+
+    // R27 音频输出设置
+    QStringList audioDevices_;     // 首项固定为"系统默认"（对应空设备名）
+    QString audioDevice_;          // 空 = 系统默认
+    int audioOutRate_ = 0;         // 0 = 跟随源采样率
+    core::Resampler audioResampler_ = core::Resampler::Swr;
+    double audioPrecision_ = core::kDefaultPrecision;
+    QString audioStatus_;          // 最近一次设备操作结果（设置页显示，不落盘）
+    QTimer* audioDevTimer_ = nullptr; // 设备热插拔轮询（SDL 事件只在主线程 poll）
 
     // R5 GPU 渲染接线
     VideoRhiItem* rhiItem_ = nullptr;

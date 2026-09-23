@@ -61,6 +61,10 @@ ApplicationWindow {
     }
     property real lastSpeed: 1.0
 
+    // R27：供自动化钩子（WP_SETTINGS=1）打开设置对话框的入口。
+    // 设置页分组变多后需要能自动截图核对布局，否则"最下面那组点不到"这类问题只能靠手点发现
+    function openSettings() { settingsDialog.open() }
+
     // ---- R2：持久化（真相源在 PlayerController；QML 只同步 UI 值）----
     // 窗口尺寸变化同步给 controller，saveAllState 时统一落盘
     onWidthChanged: controller.setWindowSize(width, height)
@@ -873,7 +877,26 @@ ApplicationWindow {
         width: 420
         padding: 16
 
+        // R27：设置分组变多（关于/播放/音频/字幕/弹幕/弹弹play），实测内容高约 1200px、
+        // 超过 900px 窗口 → 不套滚动的话最下面的分组点不到。内部 ColumnLayout 未额外缩进，
+        // 以保持既有代码原貌（QML 对缩进不敏感）
+        ScrollView {
+            // 宽度就用 Dialog 的可用宽度：不要自行扣滚动条——ScrollView 的滚动条是
+            // overlay，不占布局空间；扣了反而把"字幕/弹幕"这些原本正常的行也挤窄
+            width: settingsDialog.availableWidth
+            implicitHeight: Math.min(settingsContent.implicitHeight, 620)
+            clip: true
+
+        Item {
+            // 这一层是 ScrollView 的 contentItem：它的宽度会被设为
+            // max(视口, implicitWidth)，而 ColumnLayout 直接当 contentItem 时
+            // implicitWidth 会落在"最长一行文字"上（446px）→ 整列被撑宽。
+            // 显式钉住与视口等宽即可
+            implicitWidth: settingsDialog.availableWidth
+            implicitHeight: settingsContent.implicitHeight
+
         ColumnLayout {
+            id: settingsContent
             width: parent.width
             spacing: 10
 
@@ -881,6 +904,10 @@ ApplicationWindow {
             Label {
                 color: "#888"
                 font.pixelSize: 12
+                // 长文本必须给有限宽度并换行，否则 implicitWidth 撑宽整列（Dialog 宽度 420
+                // 减去左右 padding 16 后约 388，取 360 留出余量）
+                Layout.preferredWidth: 360
+                wrapMode: Text.WordWrap
                 text: qsTr("windows-player 1.0.0 — 自研内核(C++/FFmpeg/SDL2) + Qt QML 界面")
             }
             // R24：更新提示（仅在有新版本时出现，点击打开 Release 页）
@@ -921,6 +948,127 @@ ApplicationWindow {
                 text: qsTr("播放列表循环")
                 checked: controller.loopPlaylist
                 onToggled: controller.setLoopPlaylist(checked)
+            }
+
+            // ---- R27：音频输出（设备热切换 + 重采样参数）----
+            Label { text: qsTr("音频输出"); color: "#7ec3f0"; font.bold: true }
+            RowLayout {
+                width: parent.width
+                Label { text: qsTr("输出设备"); Layout.preferredWidth: 60 }
+                ComboBox {
+                    id: audioDevCombo
+                    Layout.fillWidth: true
+                    // 默认最小宽度 = implicitWidth（不可压缩），会把同行的"刷新"按钮挤出边界；
+                    // 显式给小值，空间不足时压缩下拉框而不是溢出
+                    Layout.minimumWidth: 140
+                    model: controller.audioDevices
+                    // 不用 currentIndex 绑定表达式：用户一点选就会破坏绑定，
+                    // 之后设备被拔、列表变化时下标不会再更新。统一由 syncFromController 同步
+                    onActivated: controller.setAudioDevice(currentText)
+                    function syncFromController() {
+                        const i = controller.audioDevices.indexOf(controller.currentAudioDevice)
+                        currentIndex = i >= 0 ? i : 0
+                    }
+                    Component.onCompleted: syncFromController()
+                    Connections {
+                        target: controller
+                        function onAudioDevicesChanged() { audioDevCombo.syncFromController() }
+                        function onAudioSettingsChanged() { audioDevCombo.syncFromController() }
+                    }
+                }
+            }
+            RowLayout {
+                width: parent.width
+                Label { text: qsTr("输出采样率"); Layout.preferredWidth: 60 }
+                ComboBox {
+                    id: audioRateCombo
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 140
+                    // label 与 value 分离：0 是"跟随源"的内部表示，不该直接摆给用户看
+                    model: [
+                        { label: qsTr("跟随源"), value: 0 },
+                        { label: "44100 Hz", value: 44100 },
+                        { label: "48000 Hz", value: 48000 },
+                        { label: "96000 Hz", value: 96000 }
+                    ]
+                    textRole: "label"
+                    onActivated: controller.setAudioOutRate(model[currentIndex].value)
+                    function syncFromController() {
+                        for (let i = 0; i < model.length; ++i) {
+                            if (model[i].value === controller.audioOutRate) { currentIndex = i; return }
+                        }
+                        currentIndex = 0
+                    }
+                    Component.onCompleted: syncFromController()
+                    Connections {
+                        target: controller
+                        function onAudioSettingsChanged() { audioRateCombo.syncFromController() }
+                    }
+                }
+            }
+            RowLayout {
+                width: parent.width
+                Label { text: qsTr("重采样器"); Layout.preferredWidth: 60 }
+                ComboBox {
+                    id: audioRsCombo
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 140
+                    model: [
+                        { label: qsTr("swr（内置，CPU 低）"), value: "swr" },
+                        { label: qsTr("soxr（高质量，CPU 高）"), value: "soxr" }
+                    ]
+                    textRole: "label"
+                    onActivated: controller.setAudioResampler(model[currentIndex].value)
+                    function syncFromController() {
+                        for (let i = 0; i < model.length; ++i) {
+                            if (model[i].value === controller.audioResampler) { currentIndex = i; return }
+                        }
+                        currentIndex = 0
+                    }
+                    Component.onCompleted: syncFromController()
+                    Connections {
+                        target: controller
+                        function onAudioSettingsChanged() { audioRsCombo.syncFromController() }
+                    }
+                }
+            }
+            RowLayout {
+                width: parent.width
+                Label { text: qsTr("soxr 精度"); Layout.preferredWidth: 60 }
+                Slider {
+                    id: soxrPrecSlider
+                    Layout.fillWidth: true
+                    from: 15; to: 33; stepSize: 1
+                    enabled: controller.audioResampler === "soxr"
+                    value: controller.audioSoxrPrecision
+                    onMoved: controller.setAudioSoxrPrecision(value)
+                }
+                Label {
+                    text: soxrPrecSlider.value.toFixed(0)
+                    color: soxrPrecSlider.enabled ? "#888" : "#555"
+                    Layout.preferredWidth: 28
+                }
+            }
+            // 关键提示：同率直通时 libswresample 会静默忽略 resampler 选项，
+            // 不提示的话用户会把"选了 soxr 没效果"当成 bug（实测依据见 PITFALLS §8）
+            Label {
+                Layout.preferredWidth: 360
+                wrapMode: Text.WordWrap
+                color: "#ffd479"
+                font.pixelSize: 11
+                visible: controller.audioResampler === "soxr" && !controller.audioResamplingActive
+                text: qsTr("当前源采样率与输出相同，走同率直通链路，soxr 不参与运算。"
+                           + "选一个不同的输出采样率（如 48000）才会真正启用。")
+            }
+            Label {
+                // 刻意不加 Layout.fillWidth：fillWidth 会把该 Label 的 implicitWidth（单行长文本）
+                // 也带进列宽计算，列宽被撑到比 Dialog 还宽 → 右侧文字被裁。只用有限 preferredWidth
+                Layout.preferredWidth: 360
+                wrapMode: Text.WordWrap
+                color: "#888"
+                font.pixelSize: 11
+                visible: controller.audioStatus !== ""
+                text: controller.audioStatus
             }
 
             Label { text: qsTr("字幕"); color: "#7ec3f0"; font.bold: true }
@@ -1054,6 +1202,8 @@ ApplicationWindow {
                 font.pixelSize: 11
             }
         }
+        } // Item
+        } // ScrollView
     }
 
     // R10B：网络流打开（http/https 直链、m3u8——FFmpeg avformat 原生支持）

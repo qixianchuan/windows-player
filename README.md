@@ -63,14 +63,18 @@ build\Release\player-app.exe "D:\video\某片.mkv"
 | R21~R24 | 桌面集成（单实例 / 任务栏 / JumpList）/ 长跑崩溃根因 / 1h soak + 泄漏体检 / 更新检查 + 1.0 发布 | ✅ |
 | R25 | libass 特效字幕（原生 `.ass`/`.ssa` + srt 兼容路径，GPU 字幕叠加层） | ✅ |
 | R26 | 弹幕体验打磨（字号/不透明度/区域/密度/屏蔽词、三模式轨道池、避让字幕） | ✅ |
-| R27~R42 | 下一批 16 轮：音频设备热切换、HDR、A-B 循环、画中画、国际化、测试补全… | ⬜ 见 [PLAN](docs/PLAN.md) §4 |
+| R27 | 音频输出：设备枚举与热切换、soxr/swr 重采样参数（**动手前实测发现 soxr 在同率链路静默失效**，改为由 swr 承担重采样） | ✅ |
+| R28~R42 | 下一批 15 轮：HDR/10bit、A-B 循环、画中画、国际化、测试补全… | ⬜ 见 [PLAN](docs/PLAN.md) §4 |
 
 ## 技术栈
 
 - **C++20 / MSVC (VS2022) / CMake 3.24+**
 - **Qt 6.8 LTS**（Qt Quick/QML 界面 + `QQuickRhiItem` GPU 渲染，不使用 QtMultimedia）
 - **FFmpeg**（avformat / avcodec / swscale / swresample / avfilter）
-- **SDL2**（音频输出）
+- **SDL2**（音频输出；R27 起设备可选、可热切换不断播）
+- **libsoxr**（可选高质量重采样器，R27 接入 `swresample` 的 `resampler=soxr`；
+  同率直通链路上它不会参与——实测依据与 CPU 对照见 [PITFALLS](docs/PITFALLS.md) §8.1，
+  基准工具 `src/tools/swr_bench.cpp`）
 - **Inno Setup**（安装包）、**libass 0.17.5**（`.ass`/`.ssa` 特效字幕 + srt 兼容路径，
   R25 已落地；运行时依赖链的获取与导入库重建见
   [scripts/fetch-libass-runtime.ps1](scripts/fetch-libass-runtime.ps1)，坑位见

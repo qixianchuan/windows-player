@@ -91,16 +91,24 @@ build\Release\player-app.exe "D:\video\某片.mkv"
 
 ## 4. 设置项与数据落盘
 
-设置页（`Ctrl+,`，`Main.qml:719-849`）分四组。落盘文件由 `PlayerController.cpp:17-38` 统一管理，写在 `%APPDATA%\windows-player\player-app\`，**退出时整体写盘**（`main.cpp:672`），少数项即时生效。
+设置页（`Ctrl+,`，`Main.qml`）分六组：关于 / 播放 / **音频输出** / 字幕 / 弹幕显示 / 弹弹play。
+分组变多后内容高于窗口，已套 `ScrollView`（`Main.qml:869` 起）可滚动。
+落盘文件由 `PlayerController.cpp` 统一管理，写在 `%APPDATA%\windows-player\player-app\`，**退出时整体写盘**，少数项即时生效。
 
 | 设置 | 默认 | 落盘字段 | 生效时机 |
 |---|---|---|---|
 | 启动时检查更新 | 开 | `update.json:checkEnabled` | 即时 |
 | 硬件加速解码（D3D11VA） | 开 | `settings.json:hwDecode` | **换片后生效** |
 | 播放列表循环 | 关 | `settings.json:loopPlaylist` | 即时 |
+| 输出设备 | 系统默认 | `settings.json:audioDevice` | **即时（播放中热切换，不断播）** |
+| 输出采样率 | 跟随源 | `settings.json:audioOutRate`（0 = 跟随源） | **下次打开文件生效** |
+| 重采样器 | swr | `settings.json:audioResampler` | **下次打开文件生效** |
+| soxr 精度 | 20（15~33） | `settings.json:audioSoxrPrecision` | **下次打开文件生效** |
 | 字幕字号 | 1.0（0.5~3.0） | `settings.json:subScale` | 即时 |
 | 字幕延迟 | 0（−5~+5s） | 会话内（不落盘） | 即时 |
 | 字幕垂直位置 | 0（滑块 −200~200） | `settings.json:subOffsetY` | 即时 |
+| 弹幕字号 / 不透明度 / 区域 / 密度 | 1.0 / 0.9 / 45% / 60 | `settings.json:dmScale` 等 | 即时 |
+| 弹幕屏蔽词 | 空 | `settings.json:dmBlockWords` | 即时（改完立刻生效，无需重拉弹幕） |
 | 弹弹play AppId / AppSecret | 空 | `settings.json:dmAppId` / `dmSecret` | 保存后打开视频即用 |
 | 音量 / 倍速 / 窗口尺寸 | 1.0 / 1.0 / 默认 | `settings.json:volume,speed,width,height` | 退出记忆 |
 | 最近播放（上限 10 条） | 空 | `settings.json:recent` | 每次打开即记 |
@@ -166,16 +174,34 @@ build\Release\player-app.exe "D:\video\某片.mkv"
 > `python scripts/danmaku-mock.py 18083 124`，再把设置页的接口地址改成本地
 > （默认指向 `api.dandanplay.net`，改 `settings.json` 的 `dmBaseUrl` 即可）。
 
-### 5.5 网络流
+### 5.5 音频输出（R27）
+
+`Ctrl+,` → "音频输出"分组：
+
+1. **输出设备**：下拉列出系统所有输出设备（首项"系统默认"）。播放中切换**立即生效且不断播**——
+   已解码未播的音频会保留（实测静音窗口 44~88 ms，`underruns` 增量 0）。
+   设备被拔出时自动切回系统默认；配置里的设备名失效（拔掉/改名）时打开文件会回退默认并打印原因。
+2. **输出采样率**：`跟随源`（默认）/ 44100 / 48000 / 96000。选与源不同的值时，
+   由 FFmpeg swr 负责重采样（而不是交给 SDL），改动**下次打开文件生效**。
+3. **重采样器**：`swr`（内置，CPU 低）或 `soxr`（高质量，CPU 高）。
+   44.1k→48k 实测 soxr 约为 swr 的 2 倍耗时；22.05k→48k 约 1.6 倍；96k→48k 约 1.3 倍。
+4. **soxr 精度**：15~33（默认 20，越高越精确也越慢）。
+
+> ⚠️ **为什么选了 soxr 有时"没效果"**：当源采样率与输出采样率相同时，
+> libswresample 走**直通分支**、`resampler` 选项会被静默忽略（实测输出逐字节相同）。
+> 此时设置页会显示黄色提示说明。要真正启用 soxr，请把输出采样率选成与源不同的值
+> （如源是 44100 就选 48000）。
+
+### 5.6 网络流
 
 `Ctrl+U` 输入 `http(s)://` 直链或 `.m3u8`。走 FFmpeg avformat，行为与本地文件一致（seek / 倍速 / 连播都可用）。
 
-### 5.6 逐帧与截图
+### 5.7 逐帧与截图
 
 - `,` / `.` 逐帧后退/前进，适合对帧（暂停状态下更直观）
 - `S` 截图当前**已上屏**的画面，PNG 落在 `图片\windows-player\`
 
-### 5.7 性能面板（`F3`）
+### 5.8 性能面板（`F3`）
 
 | 字段 | 含义 |
 |---|---|
@@ -184,7 +210,7 @@ build\Release\player-app.exe "D:\video\某片.mkv"
 | drift / underruns / dropped | 音画偏差、音频欠载次数、视频丢帧数（判据见 [DEBUGGING.md](DEBUGGING.md)） |
 | 硬解状态 | 当前是 D3D11VA 还是软解（`[hw]` 日志同步打印） |
 
-### 5.8 桌面集成（安装版）
+### 5.9 桌面集成（安装版）
 
 - **单实例**：已在运行时不新开窗口，第二个进程把文件路径用 `WM_COPYDATA` 转发给第一个实例（`main.cpp:423-435`）
 - **任务栏缩略图按钮**：悬停任务栏图标出现"上一集 / 暂停 / 下一集"

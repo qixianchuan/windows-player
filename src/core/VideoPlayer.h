@@ -20,6 +20,7 @@ extern "C" {
 #include <string>
 #include <thread>
 
+#include "AudioConfig.h"
 #include "AudioOutput.h"
 #include "AudioTempo.h"
 #include "PacketQueue.h"
@@ -93,6 +94,27 @@ public:
     double audio_buffered() const { return audio_.buffered(); }
     int audio_sample_rate() const { return audio_rate_; }
     int audio_channels() const { return audio_channels_; }
+    // R27：设备实际输出采样率（= swr 的目标率；设备未开返回 0）
+    int audio_out_rate() const { return audio_.deviceRate(); }
+
+    // ---- R27：音频输出设备与重采样配置 ----
+    // 配置在 open() 前设置生效；设备切换可随时生效（不断播）
+    void set_audio_config(const AudioConfig& cfg) { audio_cfg_ = cfg; }
+    const AudioConfig& audio_config() const { return audio_cfg_; }
+    static std::vector<std::string> list_audio_devices() { return AudioOutput::listDevices(); }
+    std::string current_audio_device() const { return audio_.deviceName(); }
+    bool switch_audio_device(const std::string& name, std::string* err = nullptr);
+    double last_audio_switch_ms() const { return audio_.lastSwitchMs(); }
+    // R27：切换时的静音窗口（毫秒）。验收看的这个数，不是总耗时
+    double last_audio_silence_ms() const { return audio_.lastSilenceMs(); }
+    // 轮询设备热插拔事件；返回值是 AudioOutput::kDevicesChanged/kCurrentRemoved 的位组合
+    unsigned pump_audio_device_events() { return audio_.pumpDeviceEvents(); }
+    // 当前链路是否真的在做重采样。为 false 时重采样器设置不参与（直通），
+    // 设置页据此提示用户，避免把"配了没生效"当成 bug
+    bool audio_resampling_active() const
+    {
+        return needsResample(audio_rate_, audio_.deviceRate());
+    }
 
     void set_frame_callback(FrameCallback cb) { frame_cb_ = std::move(cb); }
     void set_eof_callback(EofCallback cb) { eof_cb_ = std::move(cb); }
@@ -113,6 +135,12 @@ private:
     // R12：冲刷 atempo 内部缓冲到 AudioOutput（EOF/切速前调用，需持 speed_mu_；
     // push(nullptr) 后滤镜图进入 EOF 态不可复用，调用方随后必须 destroy）
     void drain_tempo_locked();
+    // R27：按 out_rate 建/重建重采样器（open 内调用）。needsResample 为真时才设置
+    // resampler/precision —— 同率直通时设了也不参与，不如显式跳过并在日志说明
+    bool build_swr(int out_rate, std::string* err);
+    // R27：EOF 时把 swr 内部延迟的尾部样本取出来（重采样时按滤波器长度缓存，
+    // 不 flush 会丢掉结尾一小段并让时钟少算）。需持 speed_mu_
+    void flush_swr_tail_locked();
     void video_loop();      // 视频解码线程：解码 → sws → 按音频时钟同步上屏
     void audio_loop();      // 音频解码线程：解码 → swr/atempo → AudioOutput
     void handle_audio_frame(AVFrame* aframe); // swr + write（audio_loop 内调用）
@@ -152,6 +180,7 @@ private:
 
     int audio_rate_ = 0;
     int audio_channels_ = 0;
+    AudioConfig audio_cfg_;      // R27：设备/输出采样率/重采样器（open 前设置）
     float pending_speed_ = 1.0f; // open 前请求的倍速，open 成功后应用
     std::mutex speed_mu_; // swr_ 重建与 audio_loop 使用之间的互斥
     AudioOutput audio_;

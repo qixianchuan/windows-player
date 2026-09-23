@@ -1,6 +1,7 @@
 // AudioOutput.h — SDL2 音频输出（M2 建立，M3 增加音频主时钟）
 // 解码线程 write() 进环形缓冲，SDL 回调线程拉取喂卡；S16SYS 交错格式
 // M3：write 附带 pts 起点后可估算当前播放时刻 clock()（= 末尾pts - 未播时长）
+// R27：输出设备可选/可热切换（切换不断播）；采样率由调用方按配置决定
 #pragma once
 
 #include <atomic>
@@ -20,8 +21,16 @@ public:
     AudioOutput(const AudioOutput&) = delete;
     AudioOutput& operator=(const AudioOutput&) = delete;
 
-    // 打开设备。输出格式固定 S16 交错，采样率/声道数由源决定
-    bool open(int freq, int channels, std::string* err = nullptr);
+    // R27：枚举输出设备名（不含"系统默认"——那是空字符串的语义）。
+    // 未初始化过音频子系统时会临时初始化；SDL 的 dummy 驱动下返回空列表属正常
+    static std::vector<std::string> listDevices();
+
+    // 打开设备。输出格式固定 S16 交错。
+    // R27 起 freq 是**输出采样率**（由调用方按 AudioConfig 算好，可与源采样率不同——
+    // 重采样由 FFmpeg swr 负责，因为 SDL 的内部转换器不可配质量）。
+    // device 为空 = 系统默认设备
+    bool open(int freq, int channels, std::string* err = nullptr,
+              const std::string& device = std::string());
     void close();
     void setPaused(bool paused);
 
@@ -62,8 +71,42 @@ public:
     uint64_t bytes_written() const { return bytes_written_.load(); }
     uint64_t underruns() const { return underruns_.load(); }
 
+    // ---- R27：设备选择与热切换 ----
+    // 切换到另一个输出设备而**不中断播放**：与 open() 的唯一实质区别是
+    // 环形缓冲（已解码未播的音频）与时钟基准被保留下来，格式一致时听感连续。
+    // device 为空 = 切回系统默认
+    bool switchDevice(const std::string& device, std::string* err = nullptr);
+
+    const std::string& deviceName() const { return device_name_; }
+    // 设备实际生效的采样率（驱动可能不接受请求值；调用方须用它来建 swr，
+    // 否则重采样职责会悄悄落到 SDL 内部、用户配的 soxr 就白配了）
+    int deviceRate() const { return device_rate_; }
+    int deviceChannels() const { return device_channels_; }
+    // 最近一次设备切换耗时（毫秒，含新设备端点唤醒，因设备而异 70~300ms）
+    double lastSwitchMs() const { return last_switch_ms_; }
+    // 最近一次切换的**静音窗口**（毫秒）——真正的听感指标，也是验收看的那个数。
+    // 开新设备期间旧设备仍在出声，所以它明显小于 lastSwitchMs()
+    double lastSilenceMs() const { return last_silence_ms_; }
+
+    // 设备热插拔事件位标志（pumpDeviceEvents 的返回值）
+    static constexpr unsigned kDevicesChanged = 1u; // 设备列表有增删，UI 应刷新下拉
+    static constexpr unsigned kCurrentRemoved = 2u; // 当前使用的设备已被移除，应切默认
+
+    // 轮询 SDL 音频设备事件（SDL_PollEvent 只能在主线程调）。
+    // 判据刻意不依赖事件里的 which（默认设备场景语义绕），而是查"当前设备名是否还在列表里"
+    unsigned pumpDeviceEvents();
+
 private:
     static void sdl_callback(void* userdata, uint8_t* stream, int len);
+
+    // 打开/关闭设备（不碰缓冲状态，buffers 由 open/switchDevice 按各自语义处理）。
+    // fallback_to_default：设备名打不开时是否退回系统默认。
+    //   open() 传 true —— 配置的设备被拔掉不该让"打开文件"整个失败；
+    //   switchDevice() 传 false —— 用户主动选的设备打不开必须报错，静默换设备更糟
+    bool openDeviceLocked(const std::string& device, bool fallback_to_default, std::string* err);
+    void closeDeviceLocked();
+    static bool ensureSubsystems(std::string* err);
+    static double nowMs();
 
     static constexpr int kBufSize = 1 << 20; // 1MB ≈ 5.9s（44100Hz 双声道 S16）
     static constexpr int kSdlLatencySamples = 2048; // 与 open() 的 samples 一致
@@ -76,12 +119,26 @@ private:
     std::atomic<uint64_t> underruns_{0};
     std::atomic<float> volume_{1.0f};
     std::atomic<float> speed_{1.0f};
+    // 设备切换期间置位：回调在**取 mu_ 之前**检查它并直接输出静音。
+    // 原因：SDL_CloseAudioDevice 会等待音频线程退出，而回调要拿 mu_；
+    // 若切换流程持有 mu_ 去关设备就是死锁。让回调提前退出即可解耦（见 PITFALLS §8）
+    std::atomic<bool> switching_{false};
     uint32_t dev_ = 0;
     bool open_flag_ = false;
+    bool paused_ = false;       // R27：切换设备后要恢复暂停态
     bool abort_ = false;        // write() 的可中断出口（停机时置位，open() 复位）
     int bps_ = 0;               // 每秒字节数 freq*ch*2
     double last_end_pts_ = 0.0; // 最近一次写入块末尾的 pts（秒）
     bool pts_valid_ = false;    // last_end_pts_ 是否已建立基准（续块靠它决定能否累计）
+    // R27 设备状态
+    // 请求的规格（switchDevice 重开设备要用；SDL 的 SDL_AudioSpec 不便放进头文件）
+    int want_rate_ = 0;
+    int want_channels_ = 0;
+    std::string device_name_;   // 空 = 系统默认
+    int device_rate_ = 0;
+    int device_channels_ = 0;
+    double last_switch_ms_ = 0.0;
+    double last_silence_ms_ = 0.0; // 切换时真正的静音窗口（开新设备阶段旧设备还在出声）
 };
 
 } // namespace core

@@ -5,6 +5,11 @@
 #include <QtQml/QtQml>
 #include <QTimer>
 
+// R27：热插拔验证钩子要注入 SDL 音频设备事件，故引入 SDL 头。
+// SDL_MAIN_HANDLED 必须先定义：否则 SDL_main.h 会把本文件的 main 重命名为 SDL_main
+#define SDL_MAIN_HANDLED
+#include <SDL.h>
+
 #include "bridge/MediaLibrary.h"
 #include "bridge/PlayerController.h"
 #include "bridge/UpdateChecker.h"
@@ -681,6 +686,75 @@ int main(int argc, char* argv[])
             });
             timer->start(200);
             fprintf(stderr, "[stress] 随机 seek 压力测试开始：%d 次\n", stressN);
+        }
+    }
+
+    // R27：WP_AUDIO_SWITCH=<延迟秒>:<设备名>：播放中热切换输出设备。
+    // 用于验证"切换不断播"——判据是切换前后的"未播秒数"不应归零（缓冲被保留），
+    // 以及 underruns 增量。设备名写"默认"表示切回系统默认。
+    // 例：WP_AUDIO_SWITCH="4:耳机 (2- Realtek(R) Audio)"
+    const QString audioSwitch = qEnvironmentVariable("WP_AUDIO_SWITCH");
+    if (!audioSwitch.isEmpty() && !engine.rootObjects().isEmpty()) {
+        const int colon = audioSwitch.indexOf(':');
+        bool okD = false;
+        const int delaySec = colon > 0 ? audioSwitch.left(colon).toInt(&okD) : -1;
+        const QString devName = colon > 0 ? audioSwitch.mid(colon + 1) : QString();
+        if (okD && delaySec >= 0 && !devName.isEmpty()) {
+            auto* dtimer = new QTimer(&controller);
+            dtimer->setSingleShot(true);
+            QObject::connect(dtimer, &QTimer::timeout, &controller,
+                             [&controller, devName, dtimer]() {
+                                 const QString target = (devName == QLatin1String("默认"))
+                                     ? QStringLiteral("系统默认") : devName;
+                                 const uint64_t before = controller.audioUnderruns();
+                                 fprintf(stderr, "[audio-test] 播放中切换输出设备 -> \"%s\"\n",
+                                         target.toUtf8().constData());
+                                 controller.setAudioDevice(target);
+                                 fprintf(stderr, "[audio-test] 结果: %s；underruns %llu -> %llu\n",
+                                         controller.audioStatus().toUtf8().constData(),
+                                         (unsigned long long)before,
+                                         (unsigned long long)controller.audioUnderruns());
+                                 dtimer->deleteLater();
+                             });
+            dtimer->start(delaySec * 1000);
+            fprintf(stderr, "[audio-test] %d 秒后切换到 \"%s\"\n", delaySec,
+                    devName.toUtf8().constData());
+        }
+    }
+
+    // R27：WP_SETTINGS=1：启动后自动打开设置对话框（配合 WP_SHOT 截图核对设置页布局）
+    if (qEnvironmentVariable("WP_SETTINGS") == "1" && !engine.rootObjects().isEmpty()) {
+        if (auto* win = qobject_cast<QQuickWindow*>(engine.rootObjects().first())) {
+            // openSettings() 定义在 QML 根对象（ApplicationWindow）上，而它本身就是这个窗口
+            QTimer::singleShot(900, win, [win]() {
+                QMetaObject::invokeMethod(win, "openSettings");
+            });
+        }
+    }
+
+    // R27：WP_AUDIO_FAKE_REMOVE=<延迟秒>：向 SDL 事件队列注入一个"设备被移除"事件，
+    // 用来验证热插拔处理**不会误切**——真实的设备还在列表里，判定逻辑应当按兵不动。
+    // （真拔设备需要物理条件，本机无法自动复现，故用注入事件压"假阳性"这一侧）
+    const QString fakeRemove = qEnvironmentVariable("WP_AUDIO_FAKE_REMOVE");
+    if (!fakeRemove.isEmpty() && !engine.rootObjects().isEmpty()) {
+        bool okF = false;
+        const int fakeSec = fakeRemove.toInt(&okF);
+        if (okF && fakeSec >= 0) {
+            auto* ftimer = new QTimer(&controller);
+            ftimer->setSingleShot(true);
+            QObject::connect(ftimer, &QTimer::timeout, &controller, [&controller, ftimer]() {
+                SDL_Event ev{};
+                ev.type = SDL_AUDIODEVICEREMOVED;
+                ev.adevice.which = 1;
+                SDL_PushEvent(&ev);
+                fprintf(stderr, "[audio-test] 已注入 AUDIODEVICEREMOVED（设备实际仍在，不应切换）\n");
+                QTimer::singleShot(1200, &controller, [&controller]() {
+                    fprintf(stderr, "[audio-test] 注入后仍在用: \"%s\"（应保持不变）\n",
+                            controller.currentAudioDevice().toUtf8().constData());
+                });
+                ftimer->deleteLater();
+            });
+            ftimer->start(fakeSec * 1000);
         }
     }
 
