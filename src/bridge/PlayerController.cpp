@@ -10,6 +10,7 @@
 #include <QStringDecoder>
 #include <QTimer>
 #include <algorithm>
+#include <cmath>
 
 namespace {
 
@@ -79,6 +80,12 @@ PlayerController::PlayerController(QObject* parent)
                 if (internalSubs_.size() > 60)
                     internalSubs_.erase(internalSubs_.begin());
             }
+#ifdef HAVE_LIBASS
+            // R25：内挂字幕同样要进 libass。否则 GPU 字幕层一旦接管（subtitleGpuActive），
+            // QML 文本层会被隐藏，而 libass 的 track 是空的 —— 内挂字幕整块消失（实测
+            // mov_text 与 subrip 两种内挂格式都会）。外挂优先的口径在函数内部判断。
+            feedInternalSubToAss(s, e, t);
+#endif
             emit positionChanged(); // 触发一次重取（长字幕静置时画面帧也在刷，冗余无害）
         }, Qt::QueuedConnection);
     });
@@ -120,7 +127,8 @@ PlayerController::PlayerController(QObject* parent)
     if (assRen_->ready()) {
         assRen_->setFonts("C:\\Windows\\Fonts", std::string(), std::string());
         assRen_->setScale(subScale_);
-        assRen_->setOffsetY(-subOffsetY_); // QML 与 libass 的偏移方向相反，见 setSubtitleOffsetY
+        // 偏移不在这里设：它的量纲要按视频显示区高度换算，而此时 attachRhiItem 还没发生
+        // （统一由 updateAssSubtitle 下发，见那里的注释）
         fprintf(stderr, "[ass] libass %d 就绪，特效字幕走 GPU 叠加层\n", ass_library_version());
     } else {
         fprintf(stderr, "[ass] libass 初始化失败，字幕回退纯文本路径\n");
@@ -178,10 +186,7 @@ bool PlayerController::open(const QString& path)
     player_.start();
     currentPath_ = path;
     pushRecent(path);
-    {
-        std::lock_guard<std::mutex> lk(subMu_);
-        internalSubs_.clear(); // 新文件的内挂字幕缓存从零开始
-    }
+    clearInternalSubs(); // 新文件的内挂字幕缓存从零开始（含 libass 侧）
     danmaku_.matchAndFetch(path); // R19：自动匹配弹幕
     dmIdx_ = 0;
     // R3：同名字幕自动加载（不存在则静默清空当前字幕）
@@ -330,8 +335,15 @@ QString PlayerController::snapshotsDir() const
 void PlayerController::attachRhiItem(QQuickItem* item)
 {
     rhiItem_ = qobject_cast<VideoRhiItem*>(item);
-    if (!rhiItem_)
+    if (!rhiItem_) {
         fprintf(stderr, "[rhi] attachRhiItem: 类型不是 VideoRhiItem，GPU 路径不可用\n");
+        return;
+    }
+    // R25：缓存视频显示区高度 —— 字幕垂直偏移的量纲换算要用（见 updateAssSubtitle）。
+    // 存成 atomic 而不是让视频线程每帧去读 QQuickItem::height()：GUI 对象不该跨线程碰。
+    videoAreaH_.store(rhiItem_->height());
+    connect(rhiItem_, &QQuickItem::heightChanged, this,
+            [this] { videoAreaH_.store(rhiItem_ ? rhiItem_->height() : 0.0); });
 }
 
 // ---- 字幕（R3）----
@@ -352,6 +364,7 @@ bool PlayerController::loadSubtitle(const QString& path)
         if (assRen_) {
             std::lock_guard<std::mutex> lk(assMu_);
             assRen_->clear();
+            assFedInternal_ = false; // libass 已空，交给后面的内挂字幕流接管
         }
 #endif
         emit subtitleChanged();
@@ -386,6 +399,7 @@ bool PlayerController::loadSubtitle(const QString& path)
     if (assRen_) {
         std::lock_guard<std::mutex> lk(assMu_);
         assOk = isAssFile ? assRen_->loadAss(txt.toStdString()) : assRen_->loadFromSrt(parsed);
+        assFedInternal_ = false; // 外挂接管 libass（无论装载成功与否）
     }
 #endif
 
@@ -436,15 +450,8 @@ void PlayerController::setSubtitleScale(double s)
 void PlayerController::setSubtitleOffsetY(int px)
 {
     subOffsetY_ = std::clamp(px, -200, 400);
-#ifdef HAVE_LIBASS
-    if (assRen_) {
-        std::lock_guard<std::mutex> lk(assMu_);
-        // 口径换算：QML 侧是 bottomMargin = 80 + offsetY，offsetY 越大字幕越靠上；
-        // libass 侧是"位图向下平移的像素数"。不取反的话设置页的"上移"会把字幕往下推
-        // （两端口径不匹配的典型形态：不报错，只是方向相反，靠肉眼才发现）
-        assRen_->setOffsetY(-subOffsetY_);
-    }
-#endif
+    // libass 侧的偏移统一在 updateAssSubtitle() 里换算后下发（要按视频显示区高度做
+    // 量纲换算），这里不能直接转下去，否则窗口像素会被当成视频帧像素用
     emit subtitleChanged();
 }
 
@@ -473,6 +480,16 @@ void PlayerController::updateAssSubtitle(double pos)
 
     std::lock_guard<std::mutex> lk(assMu_);
     assRen_->setFrameSize(vw, vh);
+    // R17 的 offsetY 量纲是**窗口像素**（QML 侧 bottomMargin = 80 + offsetY），
+    // 而 libass 的平移是**视频帧像素**，两者差一个 vh/itemH 的比例。不换算的话同一个
+    // 偏移值在两条路径下的视觉位移差好几倍 —— 实测 subOffsetY=-60、帧高 360、显示区高
+    // 约 600 时，不换算等于帧内平移 60px，字幕整行被推出画面（截图只剩一条细边），
+    // 而 QML 路径下同样 -60 只是让字幕贴近底边、依旧可见。
+    const double areaH = videoAreaH_.load();
+    const int offFrame = (areaH > 1.0)
+        ? (int)std::lround(double(subOffsetY_) * double(vh) / areaH)
+        : subOffsetY_;
+    assRen_->setOffsetY(-offFrame); // QML 与 libass 的偏移方向相反，故取负
 
     // 字幕总开关关闭 / libass 报告没有内容：下发一次"无字幕"把上一帧擦掉后就不再重复下发
     auto suppress = [this] {
@@ -500,7 +517,47 @@ void PlayerController::updateAssSubtitle(double pos)
         return;
     rhiItem_->presentSubtitle(f->w, f->h, f->rgba.data());
 }
+
+// R25：内挂字幕流喂给 libass。
+// 与外挂的区别：内挂是 demux 逐块到达、总条数不可预知，所以走"空 track + 增量追加事件"，
+// 而不是每来一条就重建整条 track（重建既浪费、又会打断当前正在显示的字幕）。
+void PlayerController::feedInternalSubToAss(double start, double end, const std::string& text)
+{
+    if (!assRen_ || text.empty())
+        return;
+    {
+        std::lock_guard<std::mutex> lk(subMu_);
+        // 与 updateSubtitle 的"外挂优先、内挂兜底"口径保持一致：
+        // 有外挂字幕时不把内挂塞进 libass，否则两者会在画面上叠字
+        if (!subs_.empty())
+            return;
+    }
+    std::lock_guard<std::mutex> lk(assMu_);
+    if (!assRen_->hasTrack())
+        assRen_->beginStream();
+    if (assRen_->appendEvent(start, end, text))
+        assFedInternal_ = true;
+}
 #endif
+
+// R25：清空内挂字幕缓存，并卸载 libass 里由内挂喂进去的内容。
+// 少了后一步的话，"切到无字幕轨 / 关闭内挂字幕"之后 libass 的 track 里还留着事件，
+// 画面上的字幕会赖着不走（QML 文本层已被 subtitleGpuActive 隐藏，也没人能顶替它）。
+void PlayerController::clearInternalSubs()
+{
+    {
+        std::lock_guard<std::mutex> lk(subMu_);
+        internalSubs_.clear();
+    }
+#ifdef HAVE_LIBASS
+    if (assFedInternal_) {
+        std::lock_guard<std::mutex> lk(assMu_);
+        if (assRen_)
+            assRen_->clear();
+        assFedInternal_ = false;
+    }
+#endif
+}
 
 void PlayerController::updateSubtitle(double pos)
 {
@@ -570,10 +627,7 @@ void PlayerController::reopenAt(double pos, int audioPref, int subPref)
         emit errorOccurred(error_);
         return;
     }
-    {
-        std::lock_guard<std::mutex> lk(subMu_);
-        internalSubs_.clear(); // 旧文件的内挂字幕行作废
-    }
+    clearInternalSubs(); // 旧文件的内挂字幕行作废（含 libass 侧）
     player_.start();
     if (pos > 0.5 && player_.duration() > 0 && pos < player_.duration() - 1)
         player_.seek(pos);

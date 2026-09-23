@@ -169,7 +169,47 @@ libass 侧是"位图**向下**平移的像素数"，必须取反 ——
 连带效应：srt 转换的字幕 `MarginV` 太贴底时，用户只要往下调一点偏移就整行出画，
 看起来像"字幕功能失效"。实测 `MarginV=12` + 持久化的 `subOffsetY=-60` 即触发
 （srt 字幕整行不见、而 .ass 素材因为字号大位置高不受影响，很容易误判成 srt 路径有 bug）。
-默认值已改为 `MarginV=25`（对齐 QML 文本层的视觉位置）。
+默认值已按 QML 口径对齐（见 §6.12 的量纲换算，最终取 `MarginV=38`）。
+
+### 6.11 GPU 字幕层接管后，内挂字幕流整块消失（补完过程中自己引入又自己发现的回归）
+
+`subtitleGpuActive` 的语义是"libass 接管了字幕绘制"，QML 据此隐藏纯文本字幕层。
+但 R25 首版只把**外挂**字幕（`loadSubtitle` 那条路）喂给了 libass，**内挂字幕流**
+（`internalSubs_`，由 demux 逐块经 `subtitle_callback` 到达）仍然只走到 QML 文本层 ——
+于是 GPU 路径生效时：QML 层被隐藏 + libass 的 track 是空的 = **内挂字幕完全不可见**。
+这类回归不报错、不崩、单测也测不到（它是"两个各自正确的模块拼起来的组合行为"）。
+
+验证方式（可复现）：
+```bash
+ffmpeg -i x.mp4 -i y.srt -c:v copy -c:s mov_text out.mp4   # SUBTITLE_TEXT 分支
+ffmpeg -i x.mp4 -i y.srt -c:v copy -c:s srt out.mkv        # r->ass 分支
+```
+截图后**数下半屏的近白像素**：修复前 **0**，修复后 **11729**（外挂参照 11743）。
+两种内挂格式都要试 —— 它们走的是 `VideoPlayer` 里两条不同的解码分支。
+
+修法：内挂字幕走"**空 track + 增量追加事件**"（`beginStream()` + `appendEvent()`），
+而不是每条都 `loadFromSrt()` 重建整条 track —— 内挂是流式到达、总条数不可预知，
+重建既浪费又会打断当前正在显示的字幕。口径仍保持"外挂优先"（有外挂时不喂内挂）。
+
+配套：`assFedInternal_` 标志 + `clearInternalSubs()`。切到无字幕轨 / 关闭内挂字幕时必须把
+libass 里的内挂事件一并卸掉，否则字幕会赖着不走 —— 而此时 QML 文本层已被隐藏，
+没有第二个人能顶替它把旧字幕擦掉。
+
+### 6.12 `offsetY` 的量纲：窗口像素 vs 视频帧像素（差约 2.5 倍）
+
+R17 的 `subtitleOffsetY` 在 QML 侧的用法是 `bottomMargin = 80 + offsetY`，单位是**窗口像素**；
+libass 侧的平移是**视频帧像素**。首版把同一个数值直接转下去，等于把窗口像素当帧像素用。
+
+实测现场（`subOffsetY = -60`、帧 640x360、显示区高约 600）：libass 路径下字幕整行被推出画面
+（截图只剩贴着底边的一条细边，近白像素 **234**），而同一设置在 QML 路径下只是让字幕贴近
+底边、依旧可见。用户侧的表现会是"GPU 字幕模式下字幕时有时无"。
+
+修法：按 `offsetY_frame = offsetY_win * frameH / videoAreaH` 换算。显示区高度由
+`attachRhiItem` 缓存成 atomic —— 不要图省事在视频线程直接读 `QQuickItem::height()`，
+GUI 对象的属性不该跨线程碰。
+连带把默认 `MarginV` 从 25 调到 **38**：25 是按"帧高比例"倒推的，38 才是按
+"80 窗口像素 ÷ 显示区 600 × 帧 360 = 48 帧像素 → 48 / (360/288) = 38.4"对齐 QML 的视觉位置。
+换算后同一份 `-60` 设置下，内挂/外挂两种来源的近白像素数一致（11729 vs 11743，差值即抗锯齿）。
 
 ### 6.10 本机构建：代理环境变量会让 MSBuild 直接崩
 

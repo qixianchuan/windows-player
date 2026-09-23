@@ -227,7 +227,11 @@ private:
 #ifdef HAVE_LIBASS
     // R25：视频线程每帧调用——驱动 libass 渲染并把位图喂给渲染件（assMu_ 保护 AssRenderer）
     void updateAssSubtitle(double pos);
+    // R25：把内挂字幕块喂给 libass（demux 逐块到达，走"空 track + 增量追加事件"）
+    void feedInternalSubToAss(double start, double end, const std::string& text);
 #endif
+    // R25：清空内挂字幕缓存；若 libass 当前内容正是内挂字幕喂进去的，一并卸载
+    void clearInternalSubs();
     // R4：换轨重开（绕过 open() 的续播/最近列表逻辑），pos 为回跳位置
     void reopenAt(double pos, int audioPref, int subPref);
 
@@ -271,11 +275,18 @@ private:
     // R25：字幕是否走 GPU 叠加层。声明在无条件区，因为 subtitleGpuActive() 的
     // inline getter 在任何编译配置下都要能编过（没有 libass 时恒为 false）
     std::atomic<bool> subtitleGpuActive_{false};
+    // R25：视频显示区在窗口里的高度。字幕垂直偏移要做量纲换算
+    // （QML 的 offsetY 是窗口像素，libass 的平移是视频帧像素），存 atomic 是为了
+    // 让视频线程不必去读 QQuickItem 的属性（GUI 对象不该跨线程碰）
+    std::atomic<double> videoAreaH_{0.0};
 #ifdef HAVE_LIBASS
     // R25 特效字幕：assRen_ 由视频线程 render、主线程装载与改样式，assMu_ 保护
     std::unique_ptr<AssRenderer> assRen_;
     std::mutex assMu_;
     // 已经向渲染件下发过"无字幕"，避免每帧重复下发（关闭字幕/离开字幕区时用）
     bool assSubSuppressed_ = false;
+    // libass 当前 track 的内容是否来自内挂字幕流（用来判断"关掉内挂字幕"时要不要卸载）。
+    // 只在主线程访问（装载/清空/切轨都在主线程），故用普通 bool。
+    bool assFedInternal_ = false;
 #endif
 };

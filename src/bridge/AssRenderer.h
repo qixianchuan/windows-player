@@ -66,6 +66,14 @@ public:
     bool loadAss(const std::string& content);
     // 外挂 srt 条目：内部拼成一份最小 ASS 文本后一次性装载
     bool loadFromSrt(const std::vector<core::SubtitleEntry>& entries);
+    // R25：以默认样式初始化一条**空** track，供流式字幕增量追加事件。
+    // 内挂字幕流是 demux 逐块到达的，每条都重建整条 track 既浪费、又会打断当前渲染，
+    // 所以走"初始化一次 + 逐条 appendEvent"。
+    bool beginStream();
+    // R25：向当前 track 追加一条事件（单位秒）。需要先 loadAss/loadFromSrt/beginStream。
+    // 追加后强制下一帧重合成 —— libass 的 detect_change 只跟踪 track 内部的时间轴推进，
+    // 对"外部往 track 里塞了新事件"完全无感，会一直返回 0。
+    bool appendEvent(double start, double end, const std::string& text);
     // 卸载当前 track
     void clear();
 

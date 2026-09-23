@@ -55,6 +55,60 @@ std::string pickDefaultFontFile(const std::string& fontsDir)
     return {};
 }
 
+// 默认样式头部：白字 + 黑描边 + 底部居中，与 R3 纯文本路径观感一致。
+// MarginV=38（PlayResY=288 的 ~13%）对齐 QML 文本层 bottomMargin=80 的视觉位置：
+// 80 窗口像素在典型"显示区 600 高 / 帧 360 高"下换算到帧内约 48px，48/(360/288)=38.4。
+// 早先用 12 时字幕几乎贴着画面底边，用户只要往下调一点偏移（R17 的 offsetY）
+// 就整行出画，看起来像"字幕功能失效"。
+const char* kDefaultAssHeader =
+    "[Script Info]\n"
+    "ScriptType: v4.00+\n"
+    "PlayResX: 384\n"
+    "PlayResY: 288\n"
+    "WrapStyle: 0\n"
+    "ScaledBorderAndShadow: yes\n"
+    "\n"
+    "[V4+ Styles]\n"
+    "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, "
+    "BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, "
+    "BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
+    "Style: Default,Arial,18,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,"
+    "0,0,0,0,100,100,0,0,1,2,0,2,10,10,38,1\n"
+    "\n"
+    "[Events]\n"
+    "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n";
+
+// 把任意文本转成可安全放进 ASS Dialogue 的形式：
+// 换行 -> \N；剥掉花括号 —— 否则正文里的 {...} 会被 ASS 当成覆盖标签（样式指令）
+std::string toAssText(const std::string& text)
+{
+    std::string out;
+    out.reserve(text.size() + 8);
+    for (char c : text) {
+        if (c == '\n')
+            out += "\\N";
+        else if (c == '\r')
+            continue;
+        else if (c == '{' || c == '}')
+            continue;
+        else
+            out += c;
+    }
+    return out;
+}
+
+std::string dialogueLine(double start, double end, const std::string& text)
+{
+    std::string line = "Dialogue: 0,";
+    line += core::assTimecode(start);
+    line += ',';
+    line += core::assTimecode(end);
+    line += ",Default,,0,0,0,,";
+    line += toAssText(text);
+    line += '\n';
+    return line;
+}
+
 } // namespace
 
 AssRenderer::AssRenderer()
@@ -164,52 +218,39 @@ bool AssRenderer::loadFromSrt(const std::vector<core::SubtitleEntry>& entries)
     // 而该函数每条都会重新解析一遍 [Script Info]/[V4+ Styles] 段 —— 千条 srt
     // 就是上千次重复解析，实测明显卡顿。
     std::string ass;
-    ass.reserve(entries.size() * 96 + 512);
-    ass += "[Script Info]\n"
-           "ScriptType: v4.00+\n"
-           "PlayResX: 384\n"
-           "PlayResY: 288\n"
-           "WrapStyle: 0\n"
-           "ScaledBorderAndShadow: yes\n"
-           "\n";
-    ass += "[V4+ Styles]\n"
-           "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, "
-           "BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, "
-           "BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
-           // 白字 + 黑描边 + 底部居中，与 R3 纯文本路径观感一致。
-           // MarginV=25（PlayResY=288 的 ~8.7%）对齐 QML 文本层 bottomMargin=80 的视觉位置；
-           // 早先用 12 时字幕几乎贴着画面底边，用户只要往下调一点偏移（R17 的 offsetY）
-           // 就整行出画，看起来像"字幕功能失效"。
-           "Style: Default,Arial,18,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,"
-           "0,0,0,0,100,100,0,0,1,2,0,2,10,10,25,1\n"
-           "\n";
-    ass += "[Events]\n"
-           "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n";
+    ass.reserve(entries.size() * 96 + 1024);
+    ass += kDefaultAssHeader;
 
-    for (const auto& e : entries) {
-        std::string text;
-        text.reserve(e.text.size() + 8);
-        for (char c : e.text) {
-            if (c == '\n') {
-                text += "\\N"; // srt 的换行在 ASS 里是 \N
-            } else if (c == '\r') {
-                continue;
-            } else if (c == '{' || c == '}') {
-                // srt 正文里的大括号会被 ASS 当成覆盖标签起始，直接丢弃以保持字面显示
-                continue;
-            } else {
-                text += c;
-            }
-        }
-        ass += "Dialogue: 0,";
-        ass += core::assTimecode(e.start);
-        ass += ',';
-        ass += core::assTimecode(e.end);
-        ass += ",Default,,0,0,0,,";
-        ass += text;
-        ass += '\n';
-    }
+    for (const auto& e : entries)
+        ass += dialogueLine(e.start, e.end, e.text);
     return loadAss(ass);
+}
+
+// R25：内挂字幕流用"初始化空 track + 增量追加事件"两条腿。
+// 与 loadFromSrt 的区别：后者是一次性全量重建（适合外挂文件，载入时就知道全部条目），
+// 前者适合 demux 逐块到达、无法预知总条数的内挂流。
+bool AssRenderer::beginStream()
+{
+    if (!lib_)
+        return false;
+    clear();
+    // 只喂头部、不喂事件：得到一个"样式已就绪但内容为空"的 track
+    std::string buf = kDefaultAssHeader;
+    track_ = ass_read_memory(lib_, buf.data(), (int)buf.size(), nullptr);
+    invalidate();
+    return track_ != nullptr;
+}
+
+bool AssRenderer::appendEvent(double start, double end, const std::string& text)
+{
+    if (!track_ || text.empty())
+        return false;
+    const std::string line = dialogueLine(start, end, text);
+    // 对已初始化的 track 追加单条事件：ass_process_data 支持"按片段喂"，
+    // 每条只解析自己这一行（不是把整份文件重解析一遍）
+    ass_process_data(track_, line.c_str(), (int)line.size());
+    invalidate();
+    return true;
 }
 
 void AssRenderer::clear()

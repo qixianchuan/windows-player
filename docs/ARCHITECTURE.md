@@ -229,8 +229,16 @@ seek/reopen 后 atempo 图重建的样本残留。**列入下批优先**。
 - **纯逻辑与 libass 解耦**：时间码格式化与位图合成放在 `src/core/AssCompose.{h,cpp}`
   （**不含** libass 头），使 `wp-ass-tests` 零依赖可跑、可做变异验证；
   libass 本体的语义由 `docs/PITFALLS.md` §6 的实测锚点负责。
-- **样式口径**：`subtitleScale` → `ass_set_font_scale`；`subtitleOffsetY` 在合成阶段
-  平移位图，**方向与 QML 的 `bottomMargin` 相反**（必须取反，见 PITFALLS §6.9）。
+- **内挂字幕走另一条腿**：内挂字幕流是 demux **逐块到达**、总条数不可预知，所以用
+  `beginStream()`（只建带样式的空 track）+ `appendEvent()`（逐条追加）的增量路径；
+  外挂文件则是载入时已知全部条目，用 `loadFromSrt()` 一次性全量装载。
+  两条腿不能混：一个 track 只服务一种来源（`assFedInternal_` 记录当前来源，切轨时据此卸载）。
+  > 这条腿是必须的：`subtitleGpuActive` 为真时 QML 文本层被隐藏，内挂字幕若不进 libass
+  > 就会**整块消失**（R25 首版的回归，见 PITFALLS §6.11）。
+- **样式口径**：`subtitleScale` → `ass_set_font_scale`；`subtitleOffsetY` 在合成阶段平移位图，
+  且要做**两重换算** —— 方向与 QML 的 `bottomMargin` 相反（取负），
+  量纲从窗口像素换算到视频帧像素（`× frameH / 显示区高度`），否则同一偏移值在两条路径下
+  的视觉位移差约 2.5 倍（见 PITFALLS §6.12）。
 - **双路径互斥**：`subtitleGpuActive` 为真时 QML 隐藏纯文本字幕层（否则同一句话画两遍）。
   该标志只在 GPU(YUV) 路径生效；RGB 回退路径下 QML 文本层继续兜底。
 - **运行时分发**：libass 是 MSYS2 构建，导入链 30+ 个 DLL，CMake POST_BUILD **整目录拷贝**
