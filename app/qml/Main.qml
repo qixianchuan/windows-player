@@ -2,14 +2,26 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Dialogs
 import QtQuick.Layouts
+import player // R39：Theme 单例
 
 ApplicationWindow {
     id: root
+    // R39：Theme 单例 ← controller 持久化状态（syncTheme 在 root 的 Component.onCompleted 里调用——
+    // QML 不允许重复定义 onCompleted，见 PITFALLS §10.4）
+    function syncTheme() {
+        Theme.light = controller.themeLight
+        if (controller.accentColor !== "")
+            Theme.accent = controller.accentColor
+    }
+    Connections {
+        target: controller
+        function onThemeChanged() { root.syncTheme() }
+    }
     width: 960
     height: 600
     visible: true
     title: root.windowTitle
-    color: "#141414"
+    color: Theme.bg
 
     // controller（PlayerController）由 main.cpp 以上下文属性注入
 
@@ -120,7 +132,7 @@ ApplicationWindow {
         visible: false
         color: "#cde8ff"
         text: tip
-        background: Rectangle { color: "#b0202d4a"; radius: 4 }
+        background: Rectangle { color: Theme.danmakuBg; radius: 4 }
         padding: 6
         font.pixelSize: 12
     }
@@ -165,6 +177,7 @@ ApplicationWindow {
         volumeBar.value = controller.initialVolume
         lastSpeed = controller.initialSpeed
         refreshHotkeys() // R35：键位表初始加载
+        syncTheme() // R39：主题初始同步
         if (controller.initialWidth > 0) {
             width = controller.initialWidth
             height = controller.initialHeight
@@ -227,7 +240,7 @@ ApplicationWindow {
             anchors.left: parent.left; anchors.leftMargin: 8
             anchors.verticalCenter: parent.verticalCenter
             width: parent.width - 60
-            color: "#bbb"; font.pixelSize: 11
+            color: Theme.text; font.pixelSize: 11
             elide: Text.ElideMiddle
             text: controller.currentFileName
         }
@@ -302,7 +315,7 @@ ApplicationWindow {
             visible: !controller.playing
             text: qsTr("打开视频开始播放\n拖拽文件进窗口 / Ctrl+O 打开文件")
             horizontalAlignment: Text.AlignHCenter
-            color: "#888"
+            color: Theme.textDim
             font.pixelSize: 16
         }
 
@@ -321,7 +334,7 @@ ApplicationWindow {
             Text {
                 id: perfText
                 anchors.centerIn: parent
-                color: "#7ee787"
+                color: Theme.ok
                 font.family: "Consolas"
                 font.pixelSize: 11
                 text: ""
@@ -573,12 +586,12 @@ ApplicationWindow {
             Behavior on opacity { NumberAnimation { duration: 180 } }
 
             background: Rectangle {
-                color: "#c8181818"
+                color: Theme.barBg
                 // 顶部到按钮区稍微加深的纵向渐变，缓解硬边
                 gradient: Gradient {
                     GradientStop { position: 0; color: "#00181818" }
-                    GradientStop { position: 0.25; color: "#c8181818" }
-                    GradientStop { position: 1; color: "#c8181818" }
+                    GradientStop { position: 0.25; color: Theme.barBg }
+                    GradientStop { position: 1; color: Theme.barBg }
                 }
             }
 
@@ -636,7 +649,7 @@ ApplicationWindow {
                             id: previewTip
                             visible: previewImage.status !== Image.Ready
                             anchors.centerIn: parent
-                            color: "#888"; font.pixelSize: 11
+                            color: Theme.textDim; font.pixelSize: 11
                             text: seekBar.hoverFrac >= 0 ? resumeTip.fmtTime(seekBar.hoverFrac * controller.duration) : ""
                         }
                         // 时间戳常驻底部
@@ -645,7 +658,7 @@ ApplicationWindow {
                             anchors.horizontalCenter: parent.horizontalCenter
                             anchors.bottom: parent.bottom
                             anchors.bottomMargin: 2
-                            color: "#eee"; font.pixelSize: 11
+                            color: Theme.textBright; font.pixelSize: 11
                             text: seekBar.hoverFrac >= 0 ? resumeTip.fmtTime(seekBar.hoverFrac * controller.duration) : ""
                         }
                     }
@@ -692,7 +705,7 @@ ApplicationWindow {
                             width: seekBar.visualPosition * parent.width
                             height: parent.height
                             radius: 2
-                            color: "#4a9eda"
+                            color: Theme.accent
                         }
                     }
                 }
@@ -742,7 +755,7 @@ ApplicationWindow {
                     }
                     Label {
                         anchors.verticalCenter: parent.verticalCenter
-                        color: "#ccc"
+                        color: Theme.text
                         text: {
                             function fmt(s) {
                                 if (s <= 0) return "00:00"
@@ -754,7 +767,7 @@ ApplicationWindow {
                     }
                     Label {
                         anchors.verticalCenter: parent.verticalCenter
-                        color: "#888"
+                        color: Theme.textDim
                         visible: controller.playing
                         text: controller.videoWidth + "×" + controller.videoHeight
                     }
@@ -765,7 +778,7 @@ ApplicationWindow {
                         spacing: 4
                         Label {
                             anchors.verticalCenter: parent.verticalCenter
-                            color: "#888"
+                            color: Theme.textDim
                             text: qsTr("音量")
                         }
                         Slider {
@@ -778,7 +791,7 @@ ApplicationWindow {
                         }
                         Label {
                             anchors.verticalCenter: parent.verticalCenter
-                            color: "#888"
+                            color: Theme.textDim
                             text: Math.round(volumeBar.value * 100) + "%"
                         }
 
@@ -847,7 +860,7 @@ ApplicationWindow {
                             }
                             Label {
                                 anchors.verticalCenter: parent.verticalCenter
-                                color: "#888"
+                                color: Theme.textDim
                                 font.pixelSize: 11
                                 visible: controller.subtitleEnabled && controller.subtitleDelay !== 0
                                 text: (controller.subtitleDelay > 0 ? "+" : "") + controller.subtitleDelay.toFixed(1) + "s"
@@ -1080,9 +1093,42 @@ ApplicationWindow {
             width: parent.width
             spacing: 10
 
-            Label { text: qsTr("关于"); color: "#7ec3f0"; font.bold: true }
+            Label { text: qsTr("关于"); color: Theme.accent; font.bold: true }
+            // R39：主题（亮/暗 + 强调色，运行时热切，settings.json 持久化）
+            Switch {
+                text: qsTr("亮色主题")
+                checked: controller.themeLight
+                onToggled: controller.setThemeLight(checked)
+            }
+            RowLayout {
+                width: parent.width
+                Label { text: qsTr("强调色"); Layout.preferredWidth: 60 }
+                ComboBox {
+                    id: accentBox
+                    Layout.preferredWidth: 140
+                    model: [
+                        { name: qsTr("默认蓝"), hex: "" },
+                        { name: qsTr("青绿"),   hex: "#7ee787" },
+                        { name: qsTr("暖橙"),   hex: "#ffd479" },
+                        { name: qsTr("樱粉"),   hex: "#ff9ecd" },
+                        { name: qsTr("紫罗兰"), hex: "#c792ea" }
+                    ]
+                    textRole: "name"
+                    valueRole: "hex"
+                    currentIndex: {
+                        for (let i = 0; i < model.length; ++i)
+                            if (model[i].hex === controller.accentColor) return i
+                        return 0
+                    }
+                    onActivated: (i) => controller.setAccentColor(model[i].hex)
+                }
+                Rectangle {
+                    width: 18; height: 18; radius: 9
+                    color: controller.accentColor !== "" ? controller.accentColor : Theme.accent
+                }
+            }
             Label {
-                color: "#888"
+                color: Theme.textDim
                 font.pixelSize: 12
                 // 长文本必须给有限宽度并换行，否则 implicitWidth 撑宽整列（Dialog 宽度 420
                 // 减去左右 padding 16 后约 388，取 360 留出余量）
@@ -1094,7 +1140,7 @@ ApplicationWindow {
             Label {
                 visible: latestVersion !== ""
                 property string latestVersion: ""
-                color: "#ffd479"
+                color: Theme.warn
                 font.pixelSize: 12
                 text: latestVersion === "" ? "" :
                       qsTr("发现新版本 %1，点击前往下载页").arg(latestVersion)
@@ -1118,7 +1164,7 @@ ApplicationWindow {
                 onToggled: updater.enabled = checked
             }
 
-            Label { text: qsTr("播放"); color: "#7ec3f0"; font.bold: true }
+            Label { text: qsTr("播放"); color: Theme.accent; font.bold: true }
             Switch {
                 text: qsTr("硬件加速解码（D3D11VA，换片后生效）")
                 checked: controller.hwDecode
@@ -1131,7 +1177,7 @@ ApplicationWindow {
             }
 
             // ---- R27：音频输出（设备热切换 + 重采样参数）----
-            Label { text: qsTr("音频输出"); color: "#7ec3f0"; font.bold: true }
+            Label { text: qsTr("音频输出"); color: Theme.accent; font.bold: true }
             RowLayout {
                 width: parent.width
                 Label { text: qsTr("输出设备"); Layout.preferredWidth: 60 }
@@ -1234,7 +1280,7 @@ ApplicationWindow {
             Label {
                 Layout.preferredWidth: 360
                 wrapMode: Text.WordWrap
-                color: "#ffd479"
+                color: Theme.warn
                 font.pixelSize: 11
                 visible: controller.audioResampler === "soxr" && !controller.audioResamplingActive
                 text: qsTr("当前源采样率与输出相同，走同率直通链路，soxr 不参与运算。"
@@ -1245,13 +1291,13 @@ ApplicationWindow {
                 // 也带进列宽计算，列宽被撑到比 Dialog 还宽 → 右侧文字被裁。只用有限 preferredWidth
                 Layout.preferredWidth: 360
                 wrapMode: Text.WordWrap
-                color: "#888"
+                color: Theme.textDim
                 font.pixelSize: 11
                 visible: controller.audioStatus !== ""
                 text: controller.audioStatus
             }
 
-            Label { text: qsTr("画面"); color: "#7ec3f0"; font.bold: true }
+            Label { text: qsTr("画面"); color: Theme.accent; font.bold: true }
             RowLayout {
                 width: parent.width
                 Label { text: qsTr("亮度"); Layout.preferredWidth: 60 }
@@ -1261,7 +1307,7 @@ ApplicationWindow {
                     value: controller.videoBrightness
                     onMoved: controller.setVideoBrightness(value)
                 }
-                Label { text: controller.videoBrightness.toFixed(2); color: "#888" }
+                Label { text: controller.videoBrightness.toFixed(2); color: Theme.textDim }
             }
             RowLayout {
                 width: parent.width
@@ -1272,7 +1318,7 @@ ApplicationWindow {
                     value: controller.videoContrast
                     onMoved: controller.setVideoContrast(value)
                 }
-                Label { text: controller.videoContrast.toFixed(2); color: "#888" }
+                Label { text: controller.videoContrast.toFixed(2); color: Theme.textDim }
             }
             RowLayout {
                 width: parent.width
@@ -1283,7 +1329,7 @@ ApplicationWindow {
                     value: controller.videoSaturation
                     onMoved: controller.setVideoSaturation(value)
                 }
-                Label { text: controller.videoSaturation.toFixed(2); color: "#888" }
+                Label { text: controller.videoSaturation.toFixed(2); color: Theme.textDim }
             }
             RowLayout {
                 width: parent.width
@@ -1294,10 +1340,10 @@ ApplicationWindow {
                     value: controller.videoTemp
                     onMoved: controller.setVideoTemp(value)
                 }
-                Label { text: controller.videoTemp.toFixed(2); color: "#888" }
+                Label { text: controller.videoTemp.toFixed(2); color: Theme.textDim }
             }
 
-            Label { text: qsTr("键位"); color: "#7ec3f0"; font.bold: true }
+            Label { text: qsTr("键位"); color: Theme.accent; font.bold: true }
             // R35：可视化改键——点击"改"进入捕获态，按任意键完成；冲突时提示占用者
             property var hkActions: [
                 ["pause", "暂停/播放"], ["seekFwd5", "快进 5s"], ["seekBack5", "后退 5s"],
@@ -1317,9 +1363,9 @@ ApplicationWindow {
                     model: settingsDialog.hkActions
                     delegate: RowLayout {
                         Layout.fillWidth: true
-                        Label { text: modelData[1]; color: "#bbb"; Layout.preferredWidth: 90 }
+                        Label { text: modelData[1]; color: Theme.text; Layout.preferredWidth: 90 }
                         Label {
-                            color: "#7ec3f0"
+                            color: Theme.accent
                             text: {
                                 const s = controller.hotkeySequence(modelData[0])
                                 return s === "" ? qsTr("未设") : s
@@ -1337,7 +1383,7 @@ ApplicationWindow {
                     }
                 }
             }
-            Label { id: hkTip; color: "#ffd479"; font.pixelSize: 11 }
+            Label { id: hkTip; color: Theme.warn; font.pixelSize: 11 }
             Button {
                 flat: true; font.pixelSize: 11
                 text: qsTr("恢复默认键位")
@@ -1353,7 +1399,7 @@ ApplicationWindow {
                 }
             }
 
-            Label { text: qsTr("字幕"); color: "#7ec3f0"; font.bold: true }
+            Label { text: qsTr("字幕"); color: Theme.accent; font.bold: true }
             RowLayout {
                 width: parent.width
                 Label { text: qsTr("字号"); Layout.preferredWidth: 60 }
@@ -1364,7 +1410,7 @@ ApplicationWindow {
                     value: controller.subtitleScale
                     onMoved: controller.setSubtitleScale(value)
                 }
-                Label { text: subScaleSlider.value.toFixed(1) + "x"; color: "#888" }
+                Label { text: subScaleSlider.value.toFixed(1) + "x"; color: Theme.textDim }
             }
             RowLayout {
                 width: parent.width
@@ -1375,7 +1421,7 @@ ApplicationWindow {
                     value: controller.subtitleDelay
                     onMoved: controller.setSubtitleDelay(value)
                 }
-                Label { text: controller.subtitleDelay.toFixed(1) + "s"; color: "#888" }
+                Label { text: controller.subtitleDelay.toFixed(1) + "s"; color: Theme.textDim }
             }
             RowLayout {
                 width: parent.width
@@ -1388,7 +1434,7 @@ ApplicationWindow {
                 }
             }
 
-            Label { text: qsTr("弹幕显示"); color: "#7ec3f0"; font.bold: true }
+            Label { text: qsTr("弹幕显示"); color: Theme.accent; font.bold: true }
             RowLayout {
                 width: parent.width
                 Label { text: qsTr("字号"); Layout.preferredWidth: 60 }
@@ -1398,7 +1444,7 @@ ApplicationWindow {
                     value: controller.danmakuScale
                     onMoved: controller.setDanmakuScale(value)   // R26：即时生效
                 }
-                Label { text: controller.danmakuScale.toFixed(1) + "x"; color: "#888"; Layout.preferredWidth: 44 }
+                Label { text: controller.danmakuScale.toFixed(1) + "x"; color: Theme.textDim; Layout.preferredWidth: 44 }
             }
             RowLayout {
                 width: parent.width
@@ -1409,7 +1455,7 @@ ApplicationWindow {
                     value: controller.danmakuOpacity
                     onMoved: controller.setDanmakuOpacity(value)
                 }
-                Label { text: Math.round(controller.danmakuOpacity * 100) + "%"; color: "#888"; Layout.preferredWidth: 44 }
+                Label { text: Math.round(controller.danmakuOpacity * 100) + "%"; color: Theme.textDim; Layout.preferredWidth: 44 }
             }
             RowLayout {
                 width: parent.width
@@ -1420,7 +1466,7 @@ ApplicationWindow {
                     value: controller.danmakuAreaPercent
                     onMoved: controller.setDanmakuAreaPercent(value)
                 }
-                Label { text: controller.danmakuAreaPercent + "%"; color: "#888"; Layout.preferredWidth: 44 }
+                Label { text: controller.danmakuAreaPercent + "%"; color: Theme.textDim; Layout.preferredWidth: 44 }
             }
             RowLayout {
                 width: parent.width
@@ -1431,7 +1477,7 @@ ApplicationWindow {
                     value: controller.danmakuMaxOnScreen
                     onMoved: controller.setDanmakuMaxOnScreen(value)
                 }
-                Label { text: qsTr("%1 条").arg(controller.danmakuMaxOnScreen); color: "#888"; Layout.preferredWidth: 44 }
+                Label { text: qsTr("%1 条").arg(controller.danmakuMaxOnScreen); color: Theme.textDim; Layout.preferredWidth: 44 }
             }
             CheckBox {
                 text: qsTr("弹幕避让字幕")
@@ -1447,7 +1493,7 @@ ApplicationWindow {
                 onEditingFinished: controller.setDanmakuBlockWords(text)
             }
 
-            Label { text: qsTr("弹弹play（弹幕匹配）"); color: "#7ec3f0"; font.bold: true }
+            Label { text: qsTr("弹弹play（弹幕匹配）"); color: Theme.accent; font.bold: true }
             TextField {
                 id: dmAppIdField
                 Layout.fillWidth: true
@@ -1473,7 +1519,7 @@ ApplicationWindow {
                 id: savedTip
                 visible: false
                 text: qsTr("已保存，打开视频时自动匹配弹幕")
-                color: "#7ec3f0"
+                color: Theme.accent
                 font.pixelSize: 11
             }
             Timer { id: tipTimer; interval: 2500; onTriggered: savedTip.visible = false }
@@ -1541,7 +1587,7 @@ ApplicationWindow {
 
         Rectangle {
             anchors.fill: parent
-            color: "#1a1a1a"
+            color: Theme.surface
 
             ColumnLayout {
                 anchors.fill: parent
@@ -1552,7 +1598,7 @@ ApplicationWindow {
                     width: parent.width
                     Label {
                         text: qsTr("媒体库 (%1)").arg(library.entries.length)
-                        color: "#ccc"
+                        color: Theme.text
                         font.bold: true
                     }
                     Item { Layout.fillWidth: true }
@@ -1564,7 +1610,7 @@ ApplicationWindow {
                     Label {
                         visible: library.scanning
                         text: qsTr("生成缩略图…")
-                        color: "#7ec3f0"
+                        color: Theme.accent
                         font.pixelSize: 11
                     }
                 }
@@ -1590,7 +1636,7 @@ ApplicationWindow {
 
                         Rectangle {
                             anchors.fill: parent
-                            color: ma.containsMouse ? "#2d4a63" : "#242424"
+                            color: ma.containsMouse ? Theme.surfaceHi : Theme.surface2
                             radius: 4
 
                             Image {
@@ -1624,7 +1670,7 @@ ApplicationWindow {
                                     width: parent.width * Math.min(1, modelData.pos / modelData.duration)
                                     height: parent.height
                                     radius: 2
-                                    color: "#4a9eda"
+                                    color: Theme.accent
                                 }
                             }
                             Label {
@@ -1633,7 +1679,7 @@ ApplicationWindow {
                                 anchors.right: parent.right
                                 anchors.margins: 4
                                 text: modelData.title
-                                color: "#bbb"
+                                color: Theme.text
                                 font.pixelSize: 11
                                 elide: Text.ElideMiddle
                             }
@@ -1673,7 +1719,7 @@ ApplicationWindow {
 
         Rectangle {
             anchors.fill: parent
-            color: "#1a1a1a"
+            color: Theme.surface
 
             ColumnLayout {
                 anchors.fill: parent
@@ -1684,7 +1730,7 @@ ApplicationWindow {
                     width: parent.width
                     Label {
                         text: qsTr("播放列表 (%1)").arg(controller.playlist.length)
-                        color: "#ccc"
+                        color: Theme.text
                         font.bold: true
                     }
                     Item { Layout.fillWidth: true }
@@ -1707,7 +1753,7 @@ ApplicationWindow {
                         width: listView.width
                         height: 36
                         radius: 4
-                        color: index === controller.currentIndex ? "#2d4a63" : "#242424"
+                        color: index === controller.currentIndex ? Theme.surfaceHi : Theme.surface2
                         // R32：拖拽中高亮插放位置
                         opacity: plDrag.active ? 0.4 : 1.0
                         Label {
@@ -1716,7 +1762,7 @@ ApplicationWindow {
                             anchors.verticalCenter: parent.verticalCenter
                             width: parent.width - 60
                             elide: Text.ElideMiddle
-                            color: index === controller.currentIndex ? "#7ec3f0" : "#bbb"
+                            color: index === controller.currentIndex ? Theme.accent : Theme.text
                             text: modelData.substring(modelData.lastIndexOf("/") + 1)
                         }
                         // R32：收藏星标（收藏条目置顶分组）
@@ -1770,7 +1816,7 @@ ApplicationWindow {
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.bottomMargin: 40
         visible: controller.error !== ""
-        color: "#ff6b6b"
+        color: Theme.error
         text: controller.error
     }
 }

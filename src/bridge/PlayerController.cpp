@@ -227,6 +227,11 @@ void PlayerController::loadState()
         for (auto it = hk.begin(); it != hk.end(); ++it)
             hotkeys_.insert(it.key(), it.value().toString());
     }
+    // R39：恢复主题
+    if (s.contains("themeLight"))
+        themeLight_ = s.value("themeLight").toBool();
+    if (s.contains("accentColor"))
+        accentColor_ = s.value("accentColor").toString();
     // R26：弹幕体验设置（范围与 setter 保持一致，落盘值被手改过也不会越界）
     if (s.contains("dmScale"))
         dmScale_ = std::clamp(s.value("dmScale").toDouble(), 0.5, 2.0);
@@ -1059,6 +1064,10 @@ void PlayerController::saveAllState()
     for (auto it = hotkeys_.cbegin(); it != hotkeys_.cend(); ++it)
         hkObj.insert(it.key(), it.value());
     s.insert("hotkeys", hkObj);
+    // R39：主题
+    s.insert("themeLight", themeLight_);
+    if (!accentColor_.isEmpty())
+        s.insert("accentColor", accentColor_);
     // R26：弹幕体验设置
     s.insert("dmScale", dmScale_);
     s.insert("dmOpacity", dmOpacity_);

@@ -132,6 +132,13 @@ public:
     int bookmarkCount() const { return bookmarks_.size(); }
     // R37 内部：open 时按文件恢复书签列表
     void loadBookmarksFor(const QString& path);
+    // ---- R39：主题（亮/暗 + 强调色；settings.json 持久化，Theme 单例 QML 侧读）----
+    Q_PROPERTY(bool themeLight READ themeLight WRITE setThemeLight NOTIFY themeChanged)
+    Q_PROPERTY(QString accentColor READ accentColor WRITE setAccentColor NOTIFY themeChanged)
+    bool themeLight() const { return themeLight_; }
+    void setThemeLight(bool on) { themeLight_ = on; emit themeChanged(); saveAllState(); }
+    QString accentColor() const { return accentColor_; }
+    void setAccentColor(const QString& c) { accentColor_ = c; emit themeChanged(); saveAllState(); }
     // ---- R37：章节（内核 fmt_->chapters；codec 字段挪作起始秒字符串）----
     Q_INVOKABLE QVariantList chaptersList() const;
     Q_PROPERTY(int chapterCount READ chapterCount NOTIFY tracksChanged)
@@ -326,6 +333,7 @@ signals:
     void clipChanged(); // R30：片段起止点变化
     void loopChanged(); // R37：A-B 循环状态变化
     void bookmarksChanged(); // R37：书签变化
+    void themeChanged(); // R39：主题变化
     void hotkeyCaptured(const QString& action, const QString& conflict); // R35：捕获完成（conflict 空=成功）
     void previewTickChanged(); // R36：一张预览图抽好了（QML 重查 previewTick）
     void stateChanged();
@@ -413,6 +421,9 @@ private:
     // R35：键位表（action→sequence；空 = 用默认）与捕获态
     QHash<QString, QString> hotkeys_;
     QString captureAction_; // 非空 = 正在为该 action 捕获下一个按键
+    // R39：主题（settings.json 持久化；Theme 单例 QML 侧经 Connections 同步）
+    bool themeLight_ = false;
+    QString accentColor_; // 空 = 用 Theme 默认
     // R36：预览抽帧（ffmpeg 子进程串行；最后请求优先，悬停快速划过不排队旧请求）
     QProcess* previewProc_ = nullptr;
     QString previewCurKey_;   // 正在抽的桶 key（"path|bucket"）

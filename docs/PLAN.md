@@ -495,9 +495,9 @@
 - [x] mini 窗口模式：置顶 + 精简控制；与 R21 单实例机制的共存设计。（v1 方案=主窗口变身而非第二窗口：VideoRhiItem 已被 attachRhiItem 独占、第二窗口拿不到渲染项——togglePip() 切换 WindowStaysOnTopHint|FramelessWindowHint + 480×(16:9+44) 几何记忆/恢复；PiP 顶条（文件名/拖动/双击还原/⧉ 按钮）；主控制栏 PiP 下整条隐藏；Ctrl+P 切换）
 - 验收：PiP 下播放控制完整；主/PiP 可互切。
 
-### R39 — 主题 2.0
+### R39 — 主题 2.0 ✅ 2026-09-23
 
-- [ ] 亮色主题 + 自定义强调色（QML 单例主题对象，运行时热切）。
+- [x] 亮色主题 + 自定义强调色（QML 单例主题对象，运行时热切）。（Theme.qml 单例（pragma Singleton + qt_add_qml_module 注册）：light 布尔切全组色板，accent 独立可覆写；Main.qml 55+ 处硬编码色值 → Theme.xxx（表面/文本/强调/功能色四组）；controller themeLight/accentColor Q_PROPERTY 经 syncTheme() 单向推给单例 + settings.json 持久化；设置页"亮色主题"开关 + 强调色 ComboBox（5 色）；坑重踩：Component.onCompleted 重复定义（PITFALLS §10.4 已记，本次合并进 root 既有块）+ 新增 QML_FILES 后须重跑 cmake 再 MSBuild（qmlcache loader 链接错误））
 - 验收：全部页面无双套样式漏网；对比度可达标。
 
 ### R40 — 界面国际化

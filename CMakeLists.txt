@@ -155,7 +155,9 @@ if(Qt6_FOUND AND HAVE_FFMPEG)
     qt_add_qml_module(player-app
         URI player
         VERSION 1.0
-        QML_FILES app/qml/Main.qml
+        QML_FILES
+            app/qml/Main.qml
+            app/qml/Theme.qml   # R39：主题单例（pragma Singleton）
     )
     if(HAVE_SDL2)
         target_compile_definitions(player-app PRIVATE HAVE_SDL2=1)
