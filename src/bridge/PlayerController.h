@@ -108,6 +108,41 @@ public:
                    .arg(hwDecode_ ? "硬解 D3D11VA" : "软解")
              + net;
     }
+    // R48：视频信息面板（F4）——容器/流/渲染三层结构化信息，等宽展示
+    Q_INVOKABLE QString infoText() const
+    {
+        if (currentPath_.isEmpty())
+            return QStringLiteral("未打开文件");
+        QFileInfo fi(currentPath_);
+        QString s = QStringLiteral("文件      %1\n").arg(fi.fileName());
+        // 容器层
+        const int64_t br = player_.streamBitRate();
+        if (br > 0)
+            s += QStringLiteral("容器码率  %1 kbps\n").arg(br / 1000);
+        // 视频流
+        s += QStringLiteral("视频      %1 %2x%3@%4fps %5\n")
+                 .arg(QString::fromStdString(player_.videoCodecName()))
+                 .arg(player_.width()).arg(player_.height())
+                 .arg(player_.real_fps(), 0, 'f', 2)
+                 .arg(QString::fromStdString(player_.videoPixFmtName()));
+        // HDR 元数据（R28 判定结果）
+        const int hdr = player_.hdrMode();
+        s += QStringLiteral("传递函数  %1\n")
+                 .arg(hdr == 1 ? "PQ (HDR10)" : hdr == 2 ? "HLG" : "SDR");
+        // 音频流
+        s += QStringLiteral("音频      %1 %2Hz\n")
+                 .arg(QString::fromStdString(player_.audioCodecName()))
+                 .arg(player_.audio_sample_rate());
+        // 直播语义（R34）
+        if (player_.isLive())
+            s += "直播      是（拖动已禁用）\n";
+        // 轨道数
+        s += QStringLiteral("轨道      音频 %1 / 字幕 %2 / 章节 %3\n")
+                 .arg(player_.audioTracks().size())
+                 .arg(player_.subtitleTracks().size())
+                 .arg(player_.chapters().size());
+        return s;
+    }
     // M3 诊断统计（给 main 的定时打印用）
     uint64_t audioUnderruns() const { return player_.audio_underruns(); }
     uint64_t videoDropped() const { return player_.video_dropped(); }

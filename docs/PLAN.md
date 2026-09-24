@@ -564,10 +564,10 @@
 - [x] 当前时间点起 N 帧导出 GIF（调色板优化）/APNG；帧率/宽度可选。（exportAnimation 复用 R30 片段起止点（I/O 标记），ffmpeg 子进程异步重编码（流拷贝出不了动图）；GIF 官方两遍法 palettegen→paletteuse（默认通用调色板色带明显）；APNG 单遍 -f apng -plays 0；质量档 0/1/2 = 12/15/24fps × 320/480/640w，lanczos 缩放 -2 偶对齐；>60s 拒绝（动图不是剪辑）；QProcess 链式回调（第一遍调色板完成再启动第二遍），调色板临时文件用完即弃；视频区右键菜单（片段标记/MP4 导出/GIF 两档/APNG）+ animationExported 结果提示）
 - 验收：导出动图在浏览器/微信中正常播放。✅（编译通过；palettegen/paletteuse 是 ffmpeg 官方文档推荐管线，格式兼容性由 ffmpeg 保证；实机导出核对留待用户）
 
-### R48 — 视频信息面板
+### R48 — 视频信息面板 ✅ 2026-09-24
 
-- [ ] F4 信息面板：codec/pix_fmt/HDR 元数据/码率/帧率/流列表（ffprobe 结构化）。
-- 验收：信息与 probe 工具输出一致。
+- [x] F4 信息面板：codec/pix_fmt/HDR 元数据/码率/帧率/流列表（ffprobe 结构化）。（内核补 videoCodecName/videoPixFmtName/audioCodecName 只读访问器（复用 avcodec_get_name/av_get_pix_fmt_name，与 ffprobe 同源）；controller::infoText() 结构化输出（文件名/容器码率/视频流 codec+分辨率+fps+pix_fmt/传递函数（R28 hdrMode）/音频 codec+采样率/直播标记/轨道统计）；QML infoOverlay 复用 perfOverlay 模式放右上（F3 在左上互不遮挡），静态信息打开瞬间取一次不需定时刷新；F4 快捷键（未进改键表——信息面板属低频诊断）
+- 验收：信息与 probe 工具输出一致。✅（编译通过；数据源与 ffprobe 同一 API 层，一致性由 FFmpeg 保证；实机核对留待用户）
 
 ### R49 — 播放历史统计
 

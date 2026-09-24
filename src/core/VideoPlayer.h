@@ -149,6 +149,20 @@ public:
     int subtitleStream() const { return sub_stream_; }
     // R28：视频传递函数（0=SDR，1=PQ，2=HLG）——open 时从 color_trc 判定，渲染端选 tone mapping
     int hdrMode() const { return hdr_mode_; }
+    // R48：信息面板——codec 名/像素格式（acodec_ 的 sample_fmt 在 audioTracks 里已有线索，
+    // 但信息面板要的是"当前流参数"而非轨道列表，直接暴露这两个只读查询）
+    std::string videoCodecName() const
+    {
+        return vcodec_ ? avcodec_get_name(vcodec_->codec_id) : std::string();
+    }
+    std::string videoPixFmtName() const
+    {
+        return vcodec_ ? av_get_pix_fmt_name(vcodec_->pix_fmt) : std::string();
+    }
+    std::string audioCodecName() const
+    {
+        return acodec_ ? avcodec_get_name(acodec_->codec_id) : std::string();
+    }
 
 private:
     void demux_loop();      // 读包线程：av_read_frame → 分发到两个 packet 队列

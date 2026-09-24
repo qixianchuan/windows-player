@@ -355,6 +355,32 @@ ApplicationWindow {
             Timer { id: perfTimer2; interval: 500; repeat: true; running: perfOverlay.visible
                     onTriggered: perfText.text = controller.perfText() }
         }
+        // R48：视频信息面板（F4）——静态流信息，打开时取一次即可（播放中不变）
+        Frame {
+            id: infoOverlay
+            anchors.top: parent.top
+            anchors.right: parent.right // F3 性能面板在左上，信息面板放右上互不遮挡
+            anchors.margins: 8
+            width: infoText.implicitWidth + 16
+            height: infoText.implicitHeight + 12
+            radius: 4
+            visible: false
+            color: "#B0000000"
+
+            Text {
+                id: infoText
+                anchors.centerIn: parent
+                color: Theme.ok
+                font.family: "Consolas"
+                font.pixelSize: 11
+                text: ""
+            }
+            // 打开瞬间取数（静态信息不需要定时刷新；换片后下次打开自然更新）
+            Connections {
+                target: infoOverlay
+                function onVisibleChanged() { if (infoOverlay.visible) infoText.text = controller.infoText() }
+            }
+        }
         // 弹幕层（R19 起，R26 重写）
         // 三个轨道池分开管：滚动 / 顶部固定 / 底部固定。模式分类在 C++ 侧完成
         // （`DanmakuFilter::classify`），信号里传的就是分类值：0=滚动 1=顶部 2=底部，
@@ -983,6 +1009,7 @@ ApplicationWindow {
     Shortcut { sequence: root.hk.open !== undefined ? root.hk.open : "Ctrl+O";       onActivated: fileDialog.open() }
     Shortcut { sequence: root.hk.settings !== undefined ? root.hk.settings : "Ctrl+,";       onActivated: settingsDialog.open() } // R18
     Shortcut { sequence: root.hk.perf !== undefined ? root.hk.perf : "F3";           onActivated: perfOverlay.visible = !perfOverlay.visible } // R20
+    Shortcut { sequence: "F4";                                                       onActivated: infoOverlay.visible = !infoOverlay.visible } // R48：信息面板
     Shortcut { sequence: root.hk.url !== undefined ? root.hk.url : "Ctrl+U";       onActivated: urlDialog.open() } // R10B：网络流
     Shortcut { sequence: root.hk.prev !== undefined ? root.hk.prev : "PgUp";         enabled: !root.keysBlocked; onActivated: controller.playAt(controller.currentIndex - 1) }
     Shortcut { sequence: root.hk.next !== undefined ? root.hk.next : "PgDown";       enabled: !root.keysBlocked; onActivated: controller.playAt(controller.currentIndex + 1) }
