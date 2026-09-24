@@ -39,7 +39,7 @@ std::string tempo_chain(float tempo)
 
 bool AudioTempo::init(int in_rate, int out_rate, const AVChannelLayout& ch_layout,
                       AVSampleFormat in_fmt, float tempo, Resampler resampler, double precision,
-                      std::string* err)
+                      std::string* err, const std::string& preFilters)
 {
     destroy();
     auto fail = [&](const std::string& msg) {
@@ -77,6 +77,38 @@ bool AudioTempo::init(int in_rate, int out_rate, const AVChannelLayout& ch_layou
     // atempo 链（可能多级）
     const std::string chain = tempo_chain(tempo);
     AVFilterContext* prev = src_;
+
+    // R46：前置滤镜链（loudnorm 等）——插在 atempo 之前：loudnorm 的响度统计
+    // 要按原始时间轴算，变速后再统计会失真；前置也不影响 atempo 的时间压缩语义
+    if (!preFilters.empty()) {
+        // 多个滤镜用逗号分隔逐个建（每个独立命名，便于日志定位）
+        size_t start = 0;
+        int pidx = 0;
+        while (start <= preFilters.size()) {
+            const size_t comma = preFilters.find(',', start);
+            const std::string one = preFilters.substr(start, comma == std::string::npos
+                                                             ? std::string::npos
+                                                             : comma - start);
+            if (!one.empty()) {
+                // 滤镜名 = 描述串首段（"loudnorm=I=-16:..." → "loudnorm"）
+                const size_t eq = one.find('=');
+                const std::string fname = one.substr(0, eq == std::string::npos ? one.size() : eq);
+                AVFilterContext* f = nullptr;
+                const int pr = avfilter_graph_create_filter(
+                    &f, avfilter_get_by_name(fname.c_str()),
+                    ("pre" + std::to_string(pidx++)).c_str(),
+                    one.c_str(), nullptr, graph_);
+                if (pr < 0 || !f)
+                    return fail("前置滤镜创建失败(" + one + "): " + ferr(pr));
+                if (avfilter_link(prev, 0, f, 0) < 0)
+                    return fail("前置滤镜链接失败");
+                prev = f;
+            }
+            if (comma == std::string::npos) break;
+            start = comma + 1;
+        }
+    }
+
     size_t start = 0;
     int idx = 0;
     while (start <= chain.size()) {

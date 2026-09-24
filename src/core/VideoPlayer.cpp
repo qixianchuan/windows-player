@@ -366,6 +366,9 @@ void VideoPlayer::audio_loop()
         // H2：在循环头（此处必然不在 write() 内，拿 speed_mu_ 安全）消费异步倍速请求
         if (const float s = speed_req_.exchange(0.f); s > 0.f)
             apply_tempo(s);
+        // R46：loudnorm/均衡器 开关或参数变更 → 按当前速度重建滤镜图（同在此线程，无锁竞争）
+        if (ln_req_.exchange(false) || eq_req_.exchange(false))
+            apply_tempo(audio_.speed());
 
         if (aflush_req_.exchange(false))
             avcodec_flush_buffers(acodec_); // R11：本线程内 flush
@@ -675,10 +678,26 @@ done:;
 
 // 倍速切换（M4）：speed≠1 时建/重建 atempo 滤镜链（变速不变调），
 // speed==1 时销毁滤镜图回到 swr 直通。swr_ 只负责 1x 的格式转换，不再变速
+// ---- R46：均衡器预置曲线 ----
+// 10 段：31/62/125/250/500/1k/2k/4k/8k/16k Hz，增益 dB。
+// 定义在 apply_tempo 之前——滤镜描述生成处要引用 kEqFreqs
+namespace {
+const int kEqFreqs[10] = { 31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000 };
+
+// 人声：抬 200~2k（对白频段），压低频轰头与高频齿音
+const int kEqVocal[10] = { -3, -2, 1, 3, 3, 2, 1, 0, -1, -2 };
+// 音乐：V 形曲线（低高频各抬，中频让位）
+const int kEqMusic[10] = { 4, 3, 1, 0, -1, 0, 1, 2, 3, 4 };
+// 电影：低频震撼 + 对白清晰
+const int kEqMovie[10] = { 5, 4, 1, 2, 1, 0, 0, 1, 2, 2 };
+}
+
 bool VideoPlayer::apply_tempo(float speed)
 {
     std::lock_guard<std::mutex> lk(speed_mu_);
-    if (speed == 1.0f) {
+    // R46：loudnorm 开启时 1x 不能走 swr 直通——滤镜图（含 loudnorm）会被销毁。
+    // 此时仍建图，atempo=1.0 是无代价占位，loudnorm 才能持续生效
+    if (speed == 1.0f && !loudnorm_.load()) {
         tempo_.destroy();
         audio_.setSpeed(1.0f);
         fprintf(stderr, "[speed] 回到 1x 直通\n");
@@ -690,8 +709,27 @@ bool VideoPlayer::apply_tempo(float speed)
     const int out_rate = audio_.deviceRate() > 0 ? audio_.deviceRate() : audio_rate_;
     // R27：变速路径的输出采样率必须与设备的（=1x 路径 swr 的目标率）一致，
     // 否则切速瞬间设备率变了、时钟换算与缓冲语义全部对不上（爆音 + 进度跳变）
+    // R46：loudnorm 开启时生成前置滤镜描述（插在 atempo 前——响度统计须按原始时间轴）
+    std::string pre;
+    if (loudnorm_.load())
+        pre = "loudnorm=I=" + std::to_string(loudnormI_.load()) +
+              ":TP=-1.5:LRA=11"; // TP 真峰值 -1.5dBTP 防 DAC 削波；LRA 响度范围 11LU 常规值
+    // R46：均衡器——非 0 档时按 eqGains_ 生成 10 段 equalizer（peaking 滤镜，Q=1.4）。
+    // 增益全 0 时跳过（省 CPU）；追加在 loudnorm 之后、atempo 之前
+    if (eqPreset_.load() != 0) {
+        bool any = false;
+        for (int i = 0; i < 10; ++i) {
+            const int g = eqGains_[i].load();
+            if (g == 0) continue;
+            any = true;
+            if (!pre.empty()) pre += ",";
+            pre += "equalizer=f=" + std::to_string(kEqFreqs[i]) +
+                   ":t=q:w=1.4:g=" + std::to_string(g);
+        }
+        if (!any) { /* 全 0：不加 */ }
+    }
     if (!tempo_.init(audio_rate_, out_rate, acodec_->ch_layout, acodec_->sample_fmt, speed,
-                     audio_cfg_.resampler, clampPrecision(audio_cfg_.precision), &err)) {
+                     audio_cfg_.resampler, clampPrecision(audio_cfg_.precision), &err, pre)) {
         fprintf(stderr, "[speed] atempo 建图失败: %s\n", err.c_str());
         return false;
     }
@@ -815,6 +853,54 @@ bool VideoPlayer::set_playback_speed(float speed)
     // 由 audio_loop 循环头消费（暂停时自然延到恢复播放后生效，符合直觉）
     speed_req_.store(speed);
     return true;
+}
+
+// ---- R46：loudnorm 开关/目标响度 ----
+// 只改 atomics + 投递重建请求；audio_loop 循环头消费（同 set_speed 的防死锁模式）。
+// 未播放时请求挂到下次 apply_tempo/open——开关状态本身即时生效
+void VideoPlayer::setLoudnorm(bool on)
+{
+    if (loudnorm_.exchange(on) == on)
+        return;
+    ln_req_.store(true);
+}
+
+void VideoPlayer::setLoudnormI(int i)
+{
+    i = std::clamp(i, -30, 0);
+    if (loudnormI_.exchange(i) == i)
+        return;
+    if (loudnorm_.load()) // 关着时只记值，开的时候自然用新目标
+        ln_req_.store(true);
+}
+
+// ---- R46：均衡器 setter ----
+void VideoPlayer::setEqPreset(int p)
+{
+    p = std::clamp(p, 0, 4);
+    if (eqPreset_.exchange(p) == p)
+        return;
+    // 预置切换：把曲线写入 eqGains_（自定义档不动用户数据）
+    const int* src = p == 1 ? kEqVocal : p == 2 ? kEqMusic : p == 3 ? kEqMovie : nullptr;
+    if (src)
+        for (int i = 0; i < 10; ++i)
+            eqGains_[i].store(src[i]);
+    eq_req_.store(true);
+}
+
+void VideoPlayer::setEqBand(int i, int db)
+{
+    if (i < 0 || i >= 10)
+        return;
+    if (eqGains_[i].exchange(std::clamp(db, -12, 12)) == db)
+        return;
+    eqPreset_.store(4); // 手动改某段 → 进入自定义档
+    eq_req_.store(true);
+}
+
+int VideoPlayer::eqBand(int i) const
+{
+    return (i >= 0 && i < 10) ? eqGains_[i].load() : 0;
 }
 
 // ---- seek：UI/任意线程只投递请求，真正执行在 demux 线程 ----

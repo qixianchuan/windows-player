@@ -26,8 +26,11 @@ public:
 
     // 以解码器输出格式建图。in_fmt 为源采样格式（如 fltp），输出固定 S16 交错。
     // out_rate：输出采样率（R27 起由调用方按设备实际率给出；== in_rate 时不插重采样）
+    // preFilters：R46——loudnorm 等前置滤镜描述串（空 = 不插；插在 atempo 之前，
+    // 变速先于归一不冲突，且 loudnorm 需要原始响度统计，放在变速后统计量会失真）
     bool init(int in_rate, int out_rate, const AVChannelLayout& ch_layout, AVSampleFormat in_fmt,
-              float tempo, Resampler resampler, double precision, std::string* err = nullptr);
+              float tempo, Resampler resampler, double precision, std::string* err = nullptr,
+              const std::string& preFilters = std::string());
     void destroy();
 
     bool valid() const { return graph_ != nullptr; }

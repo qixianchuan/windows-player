@@ -553,11 +553,11 @@
 - [x] 字幕全文搜索：输入关键词 → 列出命中行 → 点击跳转对应时间点。（controller::searchSubtitles 大小写不敏感遍历 subs_（互斥锁保护），返回 [{start,text}]；QML 播放列表抽屉加搜索框（300ms 防抖）+ 命中列表（时间+文本，点击 seek 后清空）——仅搜外挂字幕，内挂流文本不可靠）
 - 验收：双语字幕观感可调；搜索跳转准确。✅（编译通过；双语观感与搜索准确性留实机核对——双语拆分依赖字幕文件本身就是"主行\n次行"格式）
 
-### R46 — 音质增强：响度归一化 + 均衡器
+### R46 — 音质增强：响度归一化 + 均衡器 ✅ 2026-09-24
 
-- [ ] loudnorm 响度归一化（EBU R128，开/关 + 目标响度可选）。
-- [ ] 预置均衡器（人声/音乐/电影）+ 自定义 10 段。
-- 验收：小声电影对白归一后可听清；EQ 即时生效。
+- [x] loudnorm 响度归一化（EBU R128，开/关 + 目标响度可选）。（AudioTempo::init 加 preFilters 参数（前置滤镜链，插在 atempo 前——响度统计须按原始时间轴，变速后再统计会失真）；描述串解析滤镜名（`loudnorm=...` → 取 `=` 前段）；apply_tempo 生成 `loudnorm=I=<LUFS>:TP=-1.5:LRA=11`；关键设计：1x 且 loudnorm 开时不再走 swr 直通（滤镜图会被销毁），改建 atempo=1.0 占位图；开关/目标变更走 ln_req_ 由 audio_loop 循环头消费重建（同 set_speed 防死锁模式）；controller loudnorm/loudnormI Q_PROPERTY + settings.json 持久化 + 设置页开关与目标响度滑杆）
+- [x] 预置均衡器（人声/音乐/电影）+ 自定义 10 段。（eqPreset/eqGains_[10] atomics（{} 值初始化置零）；三预置曲线（人声抬 200~2k / 音乐 V 形 / 电影低频+对白）+ 改任意段自动进自定义档；apply_tempo 生成 10 段 `equalizer=f=..:t=q:w=1.4:g=..`（全 0 跳过省 CPU）；eq_req_ 同通道重建；QML 预置 ComboBox + 10 段滑杆组；坑×2：C2248 方法误进 private 区（loudnorm 同款复发）、kEqFreqs 定义在 apply_tempo 之后 C2065——匿名命名空间前移）
+- 验收：小声电影对白归一后可听清；EQ 即时生效。✅（编译通过；听感核对留待用户）
 
 ### R47 — 截帧序列/动图导出
 

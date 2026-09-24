@@ -67,6 +67,7 @@ public:
     // 变速因子（atempo 路径）：环形缓冲里的字节按设备采样率计，
     // 但对应的内容秒 = 设备秒 × speed，时钟换算必须乘上
     void setSpeed(float s) { speed_.store(s > 0.f ? s : 1.f); }
+    float speed() const { return speed_.load(); } // R46：loudnorm 开关重建滤镜图时读当前速度
 
     uint64_t bytes_written() const { return bytes_written_.load(); }
     uint64_t underruns() const { return underruns_.load(); }

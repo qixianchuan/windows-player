@@ -1192,6 +1192,63 @@ ApplicationWindow {
 
             // ---- R27：音频输出（设备热切换 + 重采样参数）----
             Label { text: qsTr("音频输出"); color: Theme.accent; font.bold: true }
+            // R46：响度归一化（loudnorm，EBU R128）——对白忽大忽小时开启可拉平响度
+            Switch {
+                text: qsTr("响度归一化")
+                checked: controller.loudnorm
+                onToggled: controller.setLoudnorm(checked)
+            }
+            RowLayout {
+                width: parent.width
+                visible: controller.loudnorm
+                Label { text: qsTr("目标响度"); Layout.preferredWidth: 60 }
+                Slider {
+                    id: lnISlider
+                    Layout.fillWidth: true
+                    from: -30; to: -10; stepSize: 1
+                    value: controller.loudnormI
+                    onMoved: controller.setLoudnormI(value)
+                }
+                Label { color: Theme.textDim; text: lnISlider.value + " LUFS" }
+            }
+            // R46：均衡器——预置四档 + 自定义 10 段（改任意段自动进自定义档）
+            RowLayout {
+                width: parent.width
+                Label { text: qsTr("均衡器"); Layout.preferredWidth: 60 }
+                ComboBox {
+                    id: eqPresetBox
+                    Layout.preferredWidth: 140
+                    textRole: "name"
+                    model: [
+                        { name: qsTr("关"), p: 0 },
+                        { name: qsTr("人声"), p: 1 },
+                        { name: qsTr("音乐"), p: 2 },
+                        { name: qsTr("电影"), p: 3 },
+                        { name: qsTr("自定义"), p: 4 }
+                    ]
+                    currentIndex: controller.eqPreset
+                    onActivated: (i) => controller.setEqPreset(model[i].p)
+                }
+            }
+            ColumnLayout {
+                width: parent.width
+                visible: controller.eqPreset > 0
+                Repeater {
+                    model: ["31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"]
+                    delegate: RowLayout {
+                        width: parent.width
+                        Label { text: modelData + "Hz"; color: Theme.textDim; font.pixelSize: 10; Layout.preferredWidth: 60 }
+                        Slider {
+                            id: bandSlider
+                            Layout.fillWidth: true
+                            from: -12; to: 12; stepSize: 1
+                            value: controller.eqBand(index)
+                            onMoved: controller.setEqBand(index, value)
+                        }
+                        Label { color: Theme.textDim; font.pixelSize: 10; text: bandSlider.value + "dB" }
+                    }
+                }
+            }
             RowLayout {
                 width: parent.width
                 Label { text: qsTr("输出设备"); Layout.preferredWidth: 60 }

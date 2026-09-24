@@ -73,6 +73,17 @@ public:
     void setLoopAB(double a, double b) { loop_a_ = a; loop_b_ = b; }
     double loopA() const { return loop_a_; }
     double loopB() const { return loop_b_; }
+    // R46：loudnorm 开关/目标响度——audio_loop 循环头消费重建请求（同 set_speed 的
+    // 异步模式：UI 线程绝不抢 speed_mu_，暂停时延到恢复播放生效）
+    void setLoudnorm(bool on);
+    void setLoudnormI(int i);
+    bool loudnorm() const { return loudnorm_.load(); }
+    int loudnormI() const { return loudnormI_.load(); }
+    // R46：均衡器——0=关 1=人声 2=音乐 3=电影 4=自定义
+    void setEqPreset(int p);
+    void setEqBand(int i, int db);
+    int eqPreset() const { return eqPreset_.load(); }
+    int eqBand(int i) const;
     // R34：容器级总码率（bit_rate；本地封装常为 0，网络流/MP4/MKV 多有标注）
     int64_t streamBitRate() const { return fmt_ ? fmt_->bit_rate : 0; }
     double position() const { return position_sec_.load(); }
@@ -184,6 +195,14 @@ private:
     int hdr_mode_ = 0;         // R28：0=SDR 1=PQ(HDR10) 2=HLG（open 时从 color_trc 判定）
     bool is_live_ = false;     // R34：直播流（无时长且输入不可 seek）
     double loop_a_ = -1.0, loop_b_ = -1.0; // R37：A-B 循环区间（秒；b<=0 未启用）
+    // R46：响度归一化（loudnorm；开/关 + 目标响度 LUFS，-30~0）
+    std::atomic<bool> loudnorm_{false};
+    std::atomic<int> loudnormI_{-16}; // EBU R128 常见目标：-16（流媒体）/ -23（广播）
+    std::atomic<bool> ln_req_{false}; // 开关/目标变更 → audio_loop 循环头重建滤镜图
+    // R46：均衡器——0=关 1=人声 2=音乐 3=电影 4=自定义；自定义 10 段增益（dB，-12~+12）
+    std::atomic<int> eqPreset_{0};
+    std::atomic<int> eqGains_[10] = {}; // {} 值初始化：atomic<int> 全部置 0（C++17 起合法）
+    std::atomic<bool> eq_req_{false};
     int width_ = 0, height_ = 0;
     double fps_ = 25.0;
     double duration_sec_ = 0.0;

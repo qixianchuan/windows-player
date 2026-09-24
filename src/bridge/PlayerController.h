@@ -67,6 +67,19 @@ public:
     Q_INVOKABLE float volume() const { return volume_; }
     // 倍速（M4）：0.25~4.0，atempo 变速不变调；R2 起由本类记忆
     Q_INVOKABLE void setSpeed(float s);
+    // R46：响度归一化（loudnorm）——开关 + 目标响度（EBU R128 LUFS），随 settings 持久化
+    Q_PROPERTY(bool loudnorm READ loudnorm WRITE setLoudnorm NOTIFY settingsChanged)
+    Q_PROPERTY(int loudnormI READ loudnormI WRITE setLoudnormI NOTIFY settingsChanged)
+    bool loudnorm() const { return player_.loudnorm(); }
+    void setLoudnorm(bool on) { player_.setLoudnorm(on); saveAllState(); emit settingsChanged(); }
+    int loudnormI() const { return player_.loudnormI(); }
+    void setLoudnormI(int i) { player_.setLoudnormI(i); saveAllState(); emit settingsChanged(); }
+    // R46：均衡器——0=关 1=人声 2=音乐 3=电影 4=自定义；eqBand(i) 读段增益
+    Q_PROPERTY(int eqPreset READ eqPreset WRITE setEqPreset NOTIFY settingsChanged)
+    Q_INVOKABLE int eqBand(int i) const { return player_.eqBand(i); }
+    Q_INVOKABLE void setEqBand(int i, int db) { player_.setEqBand(i, db); saveAllState(); }
+    int eqPreset() const { return player_.eqPreset(); }
+    void setEqPreset(int p) { player_.setEqPreset(p); saveAllState(); emit settingsChanged(); }
     Q_INVOKABLE double audioClock() const { return player_.audio_clock(); } // M3 诊断
     // R20：性能面板多行文本（等宽字体直接展示）
     Q_INVOKABLE QString perfText() const
