@@ -139,6 +139,10 @@ public:
     void setThemeLight(bool on) { themeLight_ = on; emit themeChanged(); saveAllState(); }
     QString accentColor() const { return accentColor_; }
     void setAccentColor(const QString& c) { accentColor_ = c; emit themeChanged(); saveAllState(); }
+    // ---- R40：语言（false=中文 true=英文；settings.json 持久化，Lang 单例 QML 侧读）----
+    Q_PROPERTY(bool langEn READ langEn WRITE setLangEn NOTIFY langChanged)
+    bool langEn() const { return langEn_; }
+    void setLangEn(bool on) { langEn_ = on; emit langChanged(); saveAllState(); }
     // ---- R37：章节（内核 fmt_->chapters；codec 字段挪作起始秒字符串）----
     Q_INVOKABLE QVariantList chaptersList() const;
     Q_PROPERTY(int chapterCount READ chapterCount NOTIFY tracksChanged)
@@ -334,6 +338,7 @@ signals:
     void loopChanged(); // R37：A-B 循环状态变化
     void bookmarksChanged(); // R37：书签变化
     void themeChanged(); // R39：主题变化
+    void langChanged(); // R40：语言变化
     void hotkeyCaptured(const QString& action, const QString& conflict); // R35：捕获完成（conflict 空=成功）
     void previewTickChanged(); // R36：一张预览图抽好了（QML 重查 previewTick）
     void stateChanged();
@@ -424,6 +429,8 @@ private:
     // R39：主题（settings.json 持久化；Theme 单例 QML 侧经 Connections 同步）
     bool themeLight_ = false;
     QString accentColor_; // 空 = 用 Theme 默认
+    // R40：语言（false=中文 true=英文）
+    bool langEn_ = false;
     // R36：预览抽帧（ffmpeg 子进程串行；最后请求优先，悬停快速划过不排队旧请求）
     QProcess* previewProc_ = nullptr;
     QString previewCurKey_;   // 正在抽的桶 key（"path|bucket"）

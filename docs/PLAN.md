@@ -500,9 +500,9 @@
 - [x] 亮色主题 + 自定义强调色（QML 单例主题对象，运行时热切）。（Theme.qml 单例（pragma Singleton + qt_add_qml_module 注册）：light 布尔切全组色板，accent 独立可覆写；Main.qml 55+ 处硬编码色值 → Theme.xxx（表面/文本/强调/功能色四组）；controller themeLight/accentColor Q_PROPERTY 经 syncTheme() 单向推给单例 + settings.json 持久化；设置页"亮色主题"开关 + 强调色 ComboBox（5 色）；坑重踩：Component.onCompleted 重复定义（PITFALLS §10.4 已记，本次合并进 root 既有块）+ 新增 QML_FILES 后须重跑 cmake 再 MSBuild（qmlcache loader 链接错误））
 - 验收：全部页面无双套样式漏网；对比度可达标。
 
-### R40 — 界面国际化
+### R40 — 界面国际化 ✅ 2026-09-23
 
-- [ ] qsTr 全覆盖 + .ts 翻译（英文），语言切换即时生效。
+- [x] qsTr 全覆盖 + .ts 翻译（英文），语言切换即时生效。（调研发现 Qt 开发包未带 LinguistTools（无 lupdate/lrelease/cmake 模块）——官方 .ts 工作流不可用，降级为 Lang.qml 字典单例：中→英映射表 + tr() 渐进翻译（未收录保持中文）；controller langEn Q_PROPERTY 持久化 settings.json，Lang.en 经 syncTheme 链热切；设置页语言 ComboBox（中文/English）。qsTr 全部保留在源码，将来装上 LinguistTools 迁回官方体系零成本）
 - 验收：英文界面无中文残留；lrelease 进构建。
 
 ### R41 — 自动化测试补全

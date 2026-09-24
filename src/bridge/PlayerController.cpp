@@ -232,6 +232,9 @@ void PlayerController::loadState()
         themeLight_ = s.value("themeLight").toBool();
     if (s.contains("accentColor"))
         accentColor_ = s.value("accentColor").toString();
+    // R40：恢复语言
+    if (s.contains("langEn"))
+        langEn_ = s.value("langEn").toBool();
     // R26：弹幕体验设置（范围与 setter 保持一致，落盘值被手改过也不会越界）
     if (s.contains("dmScale"))
         dmScale_ = std::clamp(s.value("dmScale").toDouble(), 0.5, 2.0);
@@ -1068,6 +1071,8 @@ void PlayerController::saveAllState()
     s.insert("themeLight", themeLight_);
     if (!accentColor_.isEmpty())
         s.insert("accentColor", accentColor_);
+    // R40：语言
+    s.insert("langEn", langEn_);
     // R26：弹幕体验设置
     s.insert("dmScale", dmScale_);
     s.insert("dmOpacity", dmOpacity_);

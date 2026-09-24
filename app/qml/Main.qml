@@ -6,16 +6,18 @@ import player // R39：Theme 单例
 
 ApplicationWindow {
     id: root
-    // R39：Theme 单例 ← controller 持久化状态（syncTheme 在 root 的 Component.onCompleted 里调用——
+    // R39/R40：Theme/Lang 单例 ← controller 持久化状态（syncTheme 在 root 的 Component.onCompleted 里调用——
     // QML 不允许重复定义 onCompleted，见 PITFALLS §10.4）
     function syncTheme() {
         Theme.light = controller.themeLight
         if (controller.accentColor !== "")
             Theme.accent = controller.accentColor
+        Lang.en = controller.langEn // R40：语言热切
     }
     Connections {
         target: controller
         function onThemeChanged() { root.syncTheme() }
+        function onLangChanged() { root.syncTheme() } // R40
     }
     width: 960
     height: 600
@@ -1099,6 +1101,18 @@ ApplicationWindow {
                 text: qsTr("亮色主题")
                 checked: controller.themeLight
                 onToggled: controller.setThemeLight(checked)
+            }
+            // R40：界面语言（热切；Lang 字典未收录的串保持中文）
+            RowLayout {
+                width: parent.width
+                Label { text: Lang.tr("界面语言"); Layout.preferredWidth: 60 }
+                ComboBox {
+                    Layout.preferredWidth: 140
+                    textRole: "name"
+                    model: [ { name: "中文", en: false }, { name: "English", en: true } ]
+                    currentIndex: controller.langEn ? 1 : 0
+                    onActivated: (i) => controller.setLangEn(model[i].en)
+                }
             }
             RowLayout {
                 width: parent.width

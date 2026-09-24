@@ -158,6 +158,7 @@ if(Qt6_FOUND AND HAVE_FFMPEG)
         QML_FILES
             app/qml/Main.qml
             app/qml/Theme.qml   # R39：主题单例（pragma Singleton）
+            app/qml/Lang.qml    # R40：语言字典单例（LinguistTools 缺失的降级方案）
     )
     if(HAVE_SDL2)
         target_compile_definitions(player-app PRIVATE HAVE_SDL2=1)
