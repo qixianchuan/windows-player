@@ -215,6 +215,15 @@ add_executable(wp-audio-tests EXCLUDE_FROM_ALL
 target_include_directories(wp-audio-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_compile_options(wp-audio-tests PRIVATE /utf-8)
 
+# ---------- wp-packet-tests：PacketQueue 单测（R41）——零 Qt 依赖，仅 FFmpeg 头 ----------
+# 覆盖 R22 评审修复的世代计数语义（flush 唤醒阻塞生产者丢弃旧包）
+add_executable(wp-packet-tests EXCLUDE_FROM_ALL
+    tests/test_packet_queue.cpp
+)
+target_include_directories(wp-packet-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_options(wp-packet-tests PRIVATE /utf-8)
+target_link_libraries(wp-packet-tests PRIVATE ffmpeg::ffmpeg)
+
 # ---------- wp-srt-tests：SRT 解析单测（R3）——零依赖，无需 SDL2/FFmpeg/Qt ----------
 add_executable(wp-srt-tests EXCLUDE_FROM_ALL
     tests/test_srt.cpp

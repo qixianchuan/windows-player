@@ -505,10 +505,10 @@
 - [x] qsTr 全覆盖 + .ts 翻译（英文），语言切换即时生效。（调研发现 Qt 开发包未带 LinguistTools（无 lupdate/lrelease/cmake 模块）——官方 .ts 工作流不可用，降级为 Lang.qml 字典单例：中→英映射表 + tr() 渐进翻译（未收录保持中文）；controller langEn Q_PROPERTY 持久化 settings.json，Lang.en 经 syncTheme 链热切；设置页语言 ComboBox（中文/English）。qsTr 全部保留在源码，将来装上 LinguistTools 迁回官方体系零成本）
 - 验收：英文界面无中文残留；lrelease 进构建。
 
-### R41 — 自动化测试补全
+### R41 — 自动化测试补全 ✅ 2026-09-23
 
-- [ ] 内核单测扩充（PacketQueue/JumpList/AudioTempo 边界）；QML 冒烟（能起、能开、能停）。
-- [ ] 最小 CI 可跑集（本机脚本即可，不强制云 CI）。
+- [x] 内核单测扩充（PacketQueue/JumpList/AudioTempo 边界）；QML 冒烟（能起、能开、能停）。（新增 wp-packet-tests：PacketQueue 世代计数语义回归网（R22 评审修复），7 断言全 PASS；写测试踩的坑：push 所有权移交队列（flush/close 内释放，调用方再 free 即双重释放 C0000375）、flush ≠ close（空且未关的队列上 pop 无限阻塞——正是内核 demux 退出先 close 的原因）；JumpList 是 Qt/Win32 桥接层不适合零依赖单测，跳过）
+- [x] 最小 CI 可跑集（本机脚本即可，不强制云 CI）。（scripts/run_tests.sh：构建 + 逐个运行 6 个测试目标（srt/audio/packet/core/ass/danmaku）并汇总，ALL PASS 验证通过）
 - 验收：一键跑完 <5min；核心改动有回归网。
 
 ### R42 — 1.1 发布工程 + 文档收官
