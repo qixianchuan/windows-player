@@ -511,10 +511,10 @@
 - [x] 最小 CI 可跑集（本机脚本即可，不强制云 CI）。（scripts/run_tests.sh：构建 + 逐个运行 6 个测试目标（srt/audio/packet/core/ass/danmaku）并汇总，ALL PASS 验证通过）
 - 验收：一键跑完 <5min；核心改动有回归网。
 
-### R42 — 1.1 发布工程 + 文档收官
+### R42 — 1.1 发布工程 + 文档收官 ✅ 2026-09-24
 
-- [ ] CHANGELOG.md 起册（1.0→1.1 全记录）；版本升 1.1.0 全链路同步。
-- [ ] ARCHITECTURE.md / README / PLAN 全面校对收官；R23~R42 验收打卡。
+- [x] CHANGELOG.md 起册（1.0→1.1 全记录）；版本升 1.1.0 全链路同步。（CHANGELOG 按 Keep a Changelog 风格分"稳定性/字幕弹幕/画质/播放功能/界面"五组记录 R23~R41；版本号五处联动：CMake project()（APP_VERSION 编译期注入随之）、app.rc（数字对+字符串）、package.ps1（目录+readme）、installer.iss（版本+DistDir）、Main.qml 关于页）
+- [x] ARCHITECTURE.md / README / PLAN 全面校对收官；R23~R42 验收打卡。（R23~R24 已在 ARCHITECTURE 有章节、R28~R37 学习要点与 PITFALLS §10 已补录、README 迭代表至 R41；PLAN 第四批 R23~R42 全部 ✅）
 - 验收：双包产出 + 文档与实现一致，1.1 归档。
 
 ### 支线 L — 源码精读（贯穿全程，每周 1~2 小时）
@@ -557,4 +557,4 @@
 
 ## 7. 下一步
 
-**R25 开工**（2026-09-13）：libass 特效字幕落地——vcpkg 引入 libass（R14 已评估路线），ass_render 输出 RGBA 位图作为第 4 张纹理进 R5 渲染件合成，字幕样式设置页对接 ass_set_font_scale/边距。R23/R24 稳定性与发布债已清偿，从本轮起进入深水区功能段。
+**第四批（R23~R42）已全部收官**（2026-09-24）：稳定性债清偿、深水区功能（libass/HDR/流拷贝/直播）、体验横向铺开（改键/PiP/主题/国际化/测试回归网）全部落地，1.1.0 归档（详见 CHANGELOG.md）。第五批规划（R43+）待启动——候选方向：R35 挂账的全局快捷键（RegisterHotKey）、R36 挂账的预览缓存上限清理、精确剪辑（重编码路径）、libass 双语字幕、MaxCLL/MaxFALL 逐帧色调映射。
