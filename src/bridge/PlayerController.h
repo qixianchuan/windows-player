@@ -215,6 +215,10 @@ public:
     Q_INVOKABLE void clipMarkStart();  // 标记入点（当前播放位置）
     Q_INVOKABLE void clipMarkEnd();    // 标记出点
     Q_INVOKABLE QString clipExport();  // 导出 [入点,出点) 到同目录 <原名>_clip_<起>-<止>.mp4，返回提示文案
+    // R47：动图导出——复用片段起止点，ffmpeg 子进程重编码（fmt "gif"/"apng"，质量档 0/1/2）。
+    // 异步执行（GUI 不阻塞），完成后发 animationExported(msg)
+    Q_INVOKABLE void exportAnimation(const QString& fmt, int quality);
+    QString ffmpegExe() const; // R36/R47 共用：exe 旁 → third_party 逐处探测
     Q_PROPERTY(double clipStart READ clipStart NOTIFY clipChanged)
     Q_PROPERTY(double clipEnd READ clipEnd NOTIFY clipChanged)
     double clipStart() const { return clipStart_; }
@@ -384,6 +388,7 @@ signals:
     void langChanged(); // R40：语言变化
     void hotkeyCaptured(const QString& action, const QString& conflict); // R35：捕获完成（conflict 空=成功）
     void previewTickChanged(); // R36：一张预览图抽好了（QML 重查 previewTick）
+    void animationExported(const QString& msg); // R47：动图导出完成（msg 含结果路径或失败原因）
     void stateChanged();
     void positionChanged();
     void errorOccurred(const QString& message);

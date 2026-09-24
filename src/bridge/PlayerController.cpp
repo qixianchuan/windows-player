@@ -242,6 +242,11 @@ void PlayerController::loadState()
     // R40：恢复语言
     if (s.contains("langEn"))
         langEn_ = s.value("langEn").toBool();
+    // R46：恢复响度归一化（open 时 apply_tempo/open 建图自然生效）
+    if (s.contains("loudnorm"))
+        player_.setLoudnorm(s.value("loudnorm").toBool());
+    if (s.contains("loudnormI"))
+        player_.setLoudnormI(s.value("loudnormI").toInt());
     // R26：弹幕体验设置（范围与 setter 保持一致，落盘值被手改过也不会越界）
     if (s.contains("dmScale"))
         dmScale_ = std::clamp(s.value("dmScale").toDouble(), 0.5, 2.0);
@@ -691,6 +696,106 @@ QString PlayerController::clipExport()
     if (!r.ok)
         return QStringLiteral("导出失败：%1").arg(QString::fromStdString(r.err));
     return QStringLiteral("已导出：%1").arg(out);
+}
+
+// R36/R47 共用：ffmpeg.exe 定位（exe 旁 → third_party → PATH 兜底）
+QString PlayerController::ffmpegExe() const
+{
+    const QString app = QCoreApplication::applicationDirPath();
+    for (const QString& base : { app, QDir::cleanPath(app + "/../../third_party/ffmpeg/bin") }) {
+        const QString p = QDir(base).filePath("ffmpeg.exe");
+        if (QFileInfo::exists(p))
+            return p;
+    }
+    return QStringLiteral("ffmpeg.exe");
+}
+
+// ---- R47：动图导出（GIF/APNG）----
+// 复用 R30 的片段起止点；ffmpeg 子进程重编码（流拷贝出不了动图）。
+// GIF 用官方两遍法：先 palettegen 从片段采样生成最优调色板，再 paletteuse 上色——
+// 默认单遍的通用调色板在动画面面上色带明显，两遍法是画质与成本的最佳平衡。
+// APNG 无调色板概念，单遍直出。quality 档定帧率/宽度：0=12fps/320w，1=15fps/480w，2=24fps/640w。
+void PlayerController::exportAnimation(const QString& fmt, int quality)
+{
+    if (clipStart_ < 0 || clipEnd_ < 0 || clipEnd_ <= clipStart_) {
+        emit animationExported(QStringLiteral("请先用 I / O 标记入点和出点"));
+        return;
+    }
+    if (currentPath_.isEmpty()) {
+        emit animationExported(QStringLiteral("没有正在播放的文件"));
+        return;
+    }
+    const double dur = clipEnd_ - clipStart_;
+    if (dur > 60.0) { // 动图不是视频剪辑：超 60s 基本是误操作，直接拒绝省得占满磁盘
+        emit animationExported(QStringLiteral("片段过长（%1s），动图请控制在 60s 内").arg((int)dur));
+        return;
+    }
+
+    const bool isGif = fmt.compare("gif", Qt::CaseInsensitive) == 0;
+    const int fps = quality <= 0 ? 12 : quality == 1 ? 15 : 24;
+    const int width = quality <= 0 ? 320 : quality == 1 ? 480 : 640;
+    QFileInfo fi(currentPath_);
+    const QString out = fi.absolutePath() + "/" + fi.completeBaseName()
+        + QStringLiteral("_anim_%1s-%2s.%3").arg((int)clipStart_).arg((int)clipEnd_)
+              .arg(isGif ? "gif" : "apng");
+
+    // scale 高度用 -2 保持偶数对齐（sws 要求）；fps 统一 -r；lanczos 高质量缩放
+    const QString vf = QStringLiteral("fps=%1,scale=%2:-2:flags=lanczos").arg(fps).arg(width);
+    auto* proc = new QProcess(this);
+    proc->setProcessChannelMode(QProcess::MergedChannels);
+
+    if (!isGif) {
+        // APNG 单遍
+        connect(proc, &QProcess::finished, this,
+                [this, proc, out](int code, QProcess::ExitStatus) {
+                    proc->deleteLater();
+                    if (code == 0 && QFile::exists(out))
+                        emit animationExported(QStringLiteral("已导出：%1").arg(out));
+                    else
+                        emit animationExported(QStringLiteral("导出失败（exit %1）").arg(code));
+                });
+        proc->start(ffmpegExe(), {
+            "-y", "-v", "error",
+            "-ss", QString::number(clipStart_), "-to", QString::number(clipEnd_),
+            "-i", currentPath_,
+            "-vf", vf, "-plays", "0", out });
+    } else {
+        // GIF 两遍法：链式两进程（第一遍调色板完成后再启动第二遍上色）
+        const QString palette =
+            QDir::temp().filePath(QStringLiteral("wp_palette_%1.png").arg(QCoreApplication::applicationPid()));
+        connect(proc, &QProcess::finished, this,
+                [this, proc, vf, palette, out](int code, QProcess::ExitStatus) {
+                    proc->deleteLater();
+                    if (code != 0) {
+                        emit animationExported(QStringLiteral("调色板生成失败（exit %1）").arg(code));
+                        return;
+                    }
+                    QProcess* p2 = new QProcess(this);
+                    p2->setProcessChannelMode(QProcess::MergedChannels);
+                    connect(p2, &QProcess::finished, this,
+                            [this, p2, out, palette](int c2, QProcess::ExitStatus) {
+                                p2->deleteLater();
+                                QFile::remove(palette); // 调色板是中间产物，用完即弃
+                                if (c2 == 0 && QFile::exists(out))
+                                    emit animationExported(QStringLiteral("已导出：%1").arg(out));
+                                else
+                                    emit animationExported(QStringLiteral("导出失败（exit %1）").arg(c2));
+                            });
+                    p2->start(ffmpegExe(), {
+                        "-y", "-v", "error",
+                        "-ss", QString::number(clipStart_), "-to", QString::number(clipEnd_),
+                        "-i", currentPath_,
+                        "-i", palette,
+                        "-lavfi", vf + " [x]; [x][1:v] paletteuse",
+                        out });
+                });
+        proc->start(ffmpegExe(), {
+            "-y", "-v", "error",
+            "-ss", QString::number(clipStart_), "-to", QString::number(clipEnd_),
+            "-i", currentPath_,
+            "-vf", vf + ",palettegen", palette });
+    }
+    emit animationExported(QStringLiteral("导出中…（%1s 片段）").arg((int)dur));
 }
 
 // R5：QML Component.onCompleted 时把 VideoRhiItem 交进来（所有权仍在 QML）
@@ -1144,6 +1249,9 @@ void PlayerController::saveAllState()
         s.insert("accentColor", accentColor_);
     // R40：语言
     s.insert("langEn", langEn_);
+    // R46：响度归一化
+    s.insert("loudnorm", player_.loudnorm());
+    s.insert("loudnormI", player_.loudnormI());
     // R26：弹幕体验设置
     s.insert("dmScale", dmScale_);
     s.insert("dmOpacity", dmOpacity_);

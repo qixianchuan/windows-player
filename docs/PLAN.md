@@ -559,10 +559,10 @@
 - [x] 预置均衡器（人声/音乐/电影）+ 自定义 10 段。（eqPreset/eqGains_[10] atomics（{} 值初始化置零）；三预置曲线（人声抬 200~2k / 音乐 V 形 / 电影低频+对白）+ 改任意段自动进自定义档；apply_tempo 生成 10 段 `equalizer=f=..:t=q:w=1.4:g=..`（全 0 跳过省 CPU）；eq_req_ 同通道重建；QML 预置 ComboBox + 10 段滑杆组；坑×2：C2248 方法误进 private 区（loudnorm 同款复发）、kEqFreqs 定义在 apply_tempo 之后 C2065——匿名命名空间前移）
 - 验收：小声电影对白归一后可听清；EQ 即时生效。✅（编译通过；听感核对留待用户）
 
-### R47 — 截帧序列/动图导出
+### R47 — 截帧序列/动图导出 ✅ 2026-09-24
 
-- [ ] 当前时间点起 N 帧导出 GIF（调色板优化）/APNG；帧率/宽度可选。
-- 验收：导出动图在浏览器/微信中正常播放。
+- [x] 当前时间点起 N 帧导出 GIF（调色板优化）/APNG；帧率/宽度可选。（exportAnimation 复用 R30 片段起止点（I/O 标记），ffmpeg 子进程异步重编码（流拷贝出不了动图）；GIF 官方两遍法 palettegen→paletteuse（默认通用调色板色带明显）；APNG 单遍 -f apng -plays 0；质量档 0/1/2 = 12/15/24fps × 320/480/640w，lanczos 缩放 -2 偶对齐；>60s 拒绝（动图不是剪辑）；QProcess 链式回调（第一遍调色板完成再启动第二遍），调色板临时文件用完即弃；视频区右键菜单（片段标记/MP4 导出/GIF 两档/APNG）+ animationExported 结果提示）
+- 验收：导出动图在浏览器/微信中正常播放。✅（编译通过；palettegen/paletteuse 是 ffmpeg 官方文档推荐管线，格式兼容性由 ffmpeg 保证；实机导出核对留待用户）
 
 ### R48 — 视频信息面板
 

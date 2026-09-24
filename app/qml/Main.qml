@@ -552,11 +552,12 @@ ApplicationWindow {
             }
         }
 
-        // 视频区输入层：鼠标移动唤醒控制栏、双击全屏、滚轮音量
+        // 视频区输入层：鼠标移动唤醒控制栏、双击全屏、滚轮音量；
+        // R47：右键弹出片段/动图菜单
         MouseArea {
             anchors.fill: parent
             hoverEnabled: true
-            acceptedButtons: Qt.LeftButton
+            acceptedButtons: Qt.LeftButton | Qt.RightButton
             onPositionChanged: {
                 root.controlsVisible = true
                 hideTimer.restart()
@@ -565,7 +566,10 @@ ApplicationWindow {
                 root.controlsVisible = true
                 hideTimer.restart()
             }
-            onDoubleClicked: root.toggleFullscreen()
+            onDoubleClicked: (m) => { if (m.button === Qt.LeftButton) root.toggleFullscreen() }
+            onClicked: (m) => {
+                if (m.button === Qt.RightButton) clipMenu.popup()
+            }
         }
         WheelHandler {
             acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
@@ -1061,6 +1065,41 @@ ApplicationWindow {
             onObjectAdded: (index, object) => subTrackMenu.insertItem(index + 1, object)
             onObjectRemoved: (index, object) => subTrackMenu.removeItem(object)
         }
+    }
+
+    // R47：视频区右键菜单——片段标记/导出 + 动图导出（复用 R30 起止点）
+    Menu {
+        id: clipMenu
+        MenuItem {
+            text: qsTr("标记入点 (I)")
+            onTriggered: { controller.clipMarkStart(); resumeTip.show(qsTr("入点 %1").arg(resumeTip.fmtTime(controller.clipStart))) }
+        }
+        MenuItem {
+            text: qsTr("标记出点 (O)")
+            onTriggered: { controller.clipMarkEnd(); resumeTip.show(qsTr("出点 %1").arg(resumeTip.fmtTime(controller.clipEnd))) }
+        }
+        MenuSeparator {}
+        MenuItem {
+            text: qsTr("导出片段 MP4 (Ctrl+E)")
+            onTriggered: resumeTip.show(controller.clipExport())
+        }
+        MenuSeparator {}
+        MenuItem {
+            text: qsTr("导出 GIF（标准 12fps/320w）")
+            onTriggered: controller.exportAnimation("gif", 0)
+        }
+        MenuItem {
+            text: qsTr("导出 GIF（高清 24fps/640w）")
+            onTriggered: controller.exportAnimation("gif", 2)
+        }
+        MenuItem {
+            text: qsTr("导出 APNG")
+            onTriggered: controller.exportAnimation("apng", 1)
+        }
+    }
+    Connections {
+        target: controller
+        function onAnimationExported(msg) { resumeTip.show(msg) }
     }
 
     // R18：设置页（改动即生效并落盘）
