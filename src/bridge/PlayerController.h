@@ -5,6 +5,12 @@
 //     main.cpp 在事件循环结束后调 saveAllState()，不依赖 QML 的窗口关闭时机
 #pragma once
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX // R43：windows.h 的 min/max 宏会打断 std::max/std::min（PITFALLS 同坑再现）
+#endif
+#include <windows.h> // R43：HWND/RegisterHotKey（仅头文件声明用）
+#endif
 #include <QQuickImageProvider>
 #include <QQuickItem>
 #include <QString>
@@ -143,6 +149,17 @@ public:
     Q_PROPERTY(bool langEn READ langEn WRITE setLangEn NOTIFY langChanged)
     bool langEn() const { return langEn_; }
     void setLangEn(bool on) { langEn_ = on; emit langChanged(); saveAllState(); }
+    // ---- R43：全局热键（RegisterHotKey；仅"暂停/下一集"两动作）----
+    // 返回空串=注册成功；否则返回失败原因（冲突/系统保留）。key 格式 "Ctrl+Alt+P" 等
+    Q_INVOKABLE QString registerGlobalHotkey(const QString& action, const QString& key);
+    Q_INVOKABLE void unregisterGlobalHotkey(const QString& action);
+    Q_INVOKABLE QString globalHotkey(const QString& action) const
+    {
+        return globalHotkeys_.value(action);
+    }
+    // main() 注入主窗口句柄（RegisterHotKey 的目标）；WM_HOTKEY 由过滤器转发到 onGlobalHotkey
+    void setHotkeyWindow(HWND hwnd) { hotkeyHwnd_ = hwnd; }
+    void onGlobalHotkey(int id); // id: 0=pause 1=next
     // ---- R37：章节（内核 fmt_->chapters；codec 字段挪作起始秒字符串）----
     Q_INVOKABLE QVariantList chaptersList() const;
     Q_PROPERTY(int chapterCount READ chapterCount NOTIFY tracksChanged)
@@ -431,6 +448,9 @@ private:
     QString accentColor_; // 空 = 用 Theme 默认
     // R40：语言（false=中文 true=英文）
     bool langEn_ = false;
+    // R43：全局热键（RegisterHotKey；action→"Ctrl+Alt+X"；注册表持久化到 settings.json）
+    QHash<QString, QString> globalHotkeys_;
+    HWND hotkeyHwnd_ = nullptr; // main() 注入；0=不可注册（如未初始化）
     // R36：预览抽帧（ffmpeg 子进程串行；最后请求优先，悬停快速划过不排队旧请求）
     QProcess* previewProc_ = nullptr;
     QString previewCurKey_;   // 正在抽的桶 key（"path|bucket"）

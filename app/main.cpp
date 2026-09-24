@@ -68,6 +68,24 @@ constexpr PROPERTYKEY kPKEY_AppUserModelId = {
 #include <QPainter>
 #include <QPolygon>
 
+// R43：全局热键——WM_HOTKEY 转发（id 0=暂停 1=下一集，由 controller 注册时约定）
+class GlobalHotkeyFilter : public QAbstractNativeEventFilter {
+public:
+    explicit GlobalHotkeyFilter(PlayerController* c) : controller_(c) {}
+
+    bool nativeEventFilter(const QByteArray& type, void* msg, qintptr*) override
+    {
+        if (type != "windows_generic_MSG") return false;
+        MSG* m = static_cast<MSG*>(msg);
+        if (m->message != WM_HOTKEY) return false;
+        controller_->onGlobalHotkey((int)m->wParam);
+        return true; // 已消费，不进窗口过程
+    }
+
+private:
+    PlayerController* controller_;
+};
+
 // R21-1：首实例监听 WM_COPYDATA，接收第二实例转发的文件路径并播放
 class FileForwardFilter : public QAbstractNativeEventFilter {
 public:
@@ -536,6 +554,13 @@ int main(int argc, char* argv[])
         static FileForwardFilter* forward_filter = nullptr;
         forward_filter = new FileForwardFilter(&controller, main_win);
         app.installNativeEventFilter(forward_filter);
+
+        // R43：全局热键——注入主窗口 HWND（RegisterHotKey 目标），
+        // WM_HOTKEY 经此过滤器分发回 controller（最小化时也生效）
+        controller.setHotkeyWindow((HWND)main_win->winId());
+        static GlobalHotkeyFilter* hk_filter = nullptr;
+        hk_filter = new GlobalHotkeyFilter(&controller);
+        app.installNativeEventFilter(hk_filter);
 
         // R21-2：任务栏缩略图按钮（上一集/播放暂停/下一集），随播放状态换图标
         static ThumbBar* thumb_bar = nullptr;

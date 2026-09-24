@@ -1403,6 +1403,55 @@ ApplicationWindow {
                 text: qsTr("恢复默认键位")
                 onClicked: { controller.resetHotkeys(); hkTip.text = qsTr("已恢复默认键位") }
             }
+
+            Label { text: qsTr("全局热键"); color: Theme.accent; font.bold: true }
+            // R43：最小化也生效的系统级热键（RegisterHotKey）。
+            // 预设组合（Ctrl+Alt+P / Ctrl+Alt+N）；注销 = 选"无"。冲突时提示占用。
+            GridLayout {
+                width: parent.width
+                columns: 3
+                columnSpacing: 8
+                Repeater {
+                    model: [
+                        ["pause", qsTr("全局暂停/播放")],
+                        ["next", qsTr("全局下一集")],
+                    ]
+                    delegate: RowLayout {
+                        Layout.fillWidth: true
+                        Label { text: modelData[1]; color: Theme.text; Layout.preferredWidth: 110 }
+                        Label {
+                            color: Theme.accent
+                            text: controller.globalHotkey(modelData[0]) === "" ? qsTr("未注册") : controller.globalHotkey(modelData[0])
+                        }
+                        Row {
+                            spacing: 4
+                            Button {
+                                flat: true; font.pixelSize: 11; text: qsTr("Ctrl+Alt+P")
+                                visible: modelData[0] === "pause"
+                                onClicked: {
+                                    const err = controller.registerGlobalHotkey("pause", "Ctrl+Alt+P")
+                                    hkTip.text = err === "" ? qsTr("全局热键已注册") : err
+                                }
+                            }
+                            Button {
+                                flat: true; font.pixelSize: 11; text: qsTr("Ctrl+Alt+N")
+                                visible: modelData[0] === "next"
+                                onClicked: {
+                                    const err = controller.registerGlobalHotkey("next", "Ctrl+Alt+N")
+                                    hkTip.text = err === "" ? qsTr("全局热键已注册") : err
+                                }
+                            }
+                            Button {
+                                flat: true; font.pixelSize: 11; text: qsTr("注销")
+                                onClicked: {
+                                    controller.unregisterGlobalHotkey(modelData[0])
+                                    hkTip.text = qsTr("已注销")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             Connections {
                 target: controller
                 function onHotkeyCaptured(action, conflict) {

@@ -1180,6 +1180,90 @@ void PlayerController::resetHotkeys()
     emit settingsChanged();
 }
 
+// ---- R43：全局热键（RegisterHotKey）----
+// key 形如 "Ctrl+Alt+P"；解析出修饰符与 VK 后向主窗口注册。
+// WM_HOTKEY(id) 由 main.cpp 的过滤器转发回 onGlobalHotkey(id)。
+namespace {
+// 解析 "Ctrl+Alt+P" → (modifiers, vk)。返回 false 表示无法解析
+bool parseHotkey(const QString& key, UINT& mods, UINT& vk)
+{
+    mods = 0;
+    QString last;
+    const QStringList parts = key.split('+', Qt::SkipEmptyParts);
+    for (const QString& p : parts) {
+        last = p.trimmed();
+        if (last.compare("Ctrl", Qt::CaseInsensitive) == 0) mods |= MOD_CONTROL;
+        else if (last.compare("Alt", Qt::CaseInsensitive) == 0) mods |= MOD_ALT;
+        else if (last.compare("Shift", Qt::CaseInsensitive) == 0) mods |= MOD_SHIFT;
+        else if (last.compare("Win", Qt::CaseInsensitive) == 0) mods |= MOD_WIN;
+    }
+    if (last.isEmpty())
+        return false;
+    // 主键：单字符用 VkKeyScan；特殊键查表（F1~F12/PgUp/PgDn/Space 等）
+    if (last.size() == 1) {
+        const SHORT r = VkKeyScanW(last.at(0).unicode());
+        vk = r == -1 ? 0 : LOBYTE(r);
+        return vk != 0;
+    }
+    static const QHash<QString, UINT> kSpecial = {
+        { "Space", VK_SPACE }, { "PgUp", VK_PRIOR }, { "PgDown", VK_NEXT },
+        { "Home", VK_HOME }, { "End", VK_END },
+        { "F1", VK_F1 }, { "F2", VK_F1 + 1 }, { "F3", VK_F1 + 2 }, { "F4", VK_F1 + 3 },
+        { "F5", VK_F1 + 4 }, { "F6", VK_F1 + 5 }, { "F7", VK_F1 + 6 }, { "F8", VK_F1 + 7 },
+        { "F9", VK_F1 + 8 }, { "F10", VK_F1 + 9 }, { "F11", VK_F1 + 10 }, { "F12", VK_F1 + 11 },
+    };
+    vk = kSpecial.value(last, 0);
+    return vk != 0;
+}
+}
+
+QString PlayerController::registerGlobalHotkey(const QString& action, const QString& key)
+{
+#ifdef _WIN32
+    if (!hotkeyHwnd_)
+        return QStringLiteral("窗口未就绪");
+    // 先注销旧注册（同 action 重设）
+    const int id = action == "pause" ? 0 : 1;
+    UnregisterHotKey(hotkeyHwnd_, id);
+    if (key.isEmpty()) {
+        globalHotkeys_.remove(action);
+        saveAllState();
+        return QString(); // 清空 = 注销，成功
+    }
+    UINT mods = 0, vk = 0;
+    if (!parseHotkey(key, mods, vk))
+        return QStringLiteral("无法识别的按键：%1").arg(key);
+    if (!RegisterHotKey(hotkeyHwnd_, id, mods, vk))
+        return QStringLiteral("注册失败（可能已被其他程序占用）");
+    globalHotkeys_.insert(action, key);
+    saveAllState();
+    return QString();
+#else
+    return QStringLiteral("仅支持 Windows");
+#endif
+}
+
+void PlayerController::unregisterGlobalHotkey(const QString& action)
+{
+#ifdef _WIN32
+    if (hotkeyHwnd_) {
+        const int id = action == "pause" ? 0 : 1;
+        UnregisterHotKey(hotkeyHwnd_, id);
+    }
+#endif
+    globalHotkeys_.remove(action);
+    saveAllState();
+}
+
+void PlayerController::onGlobalHotkey(int id)
+{
+    // 全局热键动作只在播放中有效；窗口不可见时也要响应（全局的意义所在）
+    if (id == 0)
+        togglePause();
+    else if (id == 1 && !playlist_.isEmpty())
+        playAt((current_ + 1) % playlist_.size());
+}
+
 // ---- R36：进度条悬停缩略图预览 ----
 // 缓存粒度：5 秒一桶（seekBar 宽度 ~600px 时一桶 ≈ 一屏拖动的最小可辨间隔）。
 // 磁盘缓存：AppData/thumbs/preview/<md5(path+bucket)>.png；命中直接返回，未命中异步抽帧。

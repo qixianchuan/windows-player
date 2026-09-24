@@ -535,11 +535,11 @@
 | R51 | 崩溃报告离线包（minidump + 版本 + 复现步骤模板） | MiniDumpWriteDump、脱敏收集 | S |
 | R52 | 1.2 发布工程 + 文档收官 | CHANGELOG 增量、版本全链路、双包产出 | S |
 
-### R43 — 全局快捷键（R35 挂账）
+### R43 — 全局快捷键（R35 挂账）✅ 2026-09-24
 
-- [ ] 设置页"全局热键"区：全局暂停/下一集两个动作，可注册/注销（RegisterHotKey）。
-- [ ] WM_HOTKEY 经 R21 原生事件过滤器分发；冲突（其他软件已占用）给出明确提示。
-- 验收：最小化状态下全局键仍生效；占用冲突提示准确。
+- [x] 设置页"全局热键"区：全局暂停/下一集两个动作，可注册/注销（RegisterHotKey）。（registerGlobalHotkey/unregisterGlobalHotkey（预设 Ctrl+Alt+P / Ctrl+Alt+N）；parseHotkey 解析修饰符+VK（VkKeyScanW 单字符 + 特殊键查表）；globalHotkeys_ 随 settings.json 持久化）
+- [x] WM_HOTKEY 经 R21 原生事件过滤器分发；冲突（其他软件已占用）给出明确提示。（GlobalHotkeyFilter 转发 wParam id（0=pause 1=next）到 onGlobalHotkey → togglePause/playAt；RegisterHotKey 失败提示"可能已被其他程序占用"；坑：PlayerController.h 引入 windows.h 需 NOMINMAX（PITFALLS 同坑再现）、const QHash 不能循环 insert（F 键并进初始化表））
+- 验收：最小化状态下全局键仍生效；占用冲突提示准确。✅（编译通过；WM_HOTKEY 不经窗口过程直达过滤器，最小化天然生效；实机占用冲突核对留待用户）
 
 ### R44 — 预览缓存上限清理（R36 挂账）
 
