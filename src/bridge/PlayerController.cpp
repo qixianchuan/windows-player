@@ -198,6 +198,11 @@ void PlayerController::loadState()
         subScale_ = std::clamp(s.value("subScale").toDouble(), 0.5, 3.0);
     if (s.contains("subOffsetY"))
         subOffsetY_ = std::clamp(s.value("subOffsetY").toInt(), -200, 400);
+    // R45：恢复双语叠放
+    if (s.contains("subBilingualGap"))
+        subBilingualGap_ = std::clamp(s.value("subBilingualGap").toInt(), 0, 60);
+    if (s.contains("subSecondColor"))
+        subSecondColor_ = s.value("subSecondColor").toString();
     // R18：设置页项
     if (s.contains("hwDecode"))
         hwDecode_ = s.value("hwDecode").toBool();
@@ -806,12 +811,72 @@ void PlayerController::setSubtitleScale(double s)
     emit subtitleChanged();
 }
 
+// ---- R45：双语叠放设置 ----
+// #RRGGBB → ASS &H00BBGGRR（libass 文本色序：R 在最低字节，与渲染输出色序相反，
+// 详见 AssCompose.h 的颜色布局注释）
+std::string PlayerController::subSecondColorAss() const
+{
+    if (subSecondColor_.size() != 7 || subSecondColor_.at(0) != '#')
+        return std::string(); // 空/非法 → AssRenderer 用默认浅灰
+    const int r = std::stoi(subSecondColor_.mid(1, 2).toStdString(), nullptr, 16);
+    const int g = std::stoi(subSecondColor_.mid(3, 2).toStdString(), nullptr, 16);
+    const int b = std::stoi(subSecondColor_.mid(5, 2).toStdString(), nullptr, 16);
+    char buf[16];
+    std::snprintf(buf, sizeof(buf), "&H00%02X%02X%02X", b, g, r);
+    return buf;
+}
+
+void PlayerController::setSubBilingualGap(int g)
+{
+    subBilingualGap_ = std::clamp(g, 0, 60);
+#ifdef HAVE_LIBASS
+    if (assRen_) {
+        std::lock_guard<std::mutex> lk(assMu_);
+        assRen_->setBilingual(subBilingualGap_, subSecondColorAss());
+    }
+#endif
+    saveAllState();
+    emit settingsChanged();
+}
+
+void PlayerController::setSubSecondColor(const QString& c)
+{
+    subSecondColor_ = c;
+#ifdef HAVE_LIBASS
+    if (assRen_) {
+        std::lock_guard<std::mutex> lk(assMu_);
+        assRen_->setBilingual(subBilingualGap_, subSecondColorAss());
+    }
+#endif
+    saveAllState();
+    emit settingsChanged();
+}
+
 void PlayerController::setSubtitleOffsetY(int px)
 {
     subOffsetY_ = std::clamp(px, -200, 400);
     // libass 侧的偏移统一在 updateAssSubtitle() 里换算后下发（要按视频显示区高度做
     // 量纲换算），这里不能直接转下去，否则窗口像素会被当成视频帧像素用
     emit subtitleChanged();
+}
+
+// R45：字幕全文搜索——外挂 srt 条目（subs_）大小写不敏感匹配。
+// 命中返回 [{start, text}, ...]（按时间升序，subs_ 本身有序）。
+QVariantList PlayerController::searchSubtitles(const QString& keyword)
+{
+    QVariantList out;
+    if (keyword.trimmed().isEmpty())
+        return out;
+    std::lock_guard<std::mutex> lk(subMu_);
+    for (const auto& e : subs_) {
+        if (QString::fromStdString(e.text).contains(keyword, Qt::CaseInsensitive)) {
+            QVariantMap m;
+            m.insert("start", e.start);
+            m.insert("text", QString::fromStdString(e.text));
+            out.append(m);
+        }
+    }
+    return out;
 }
 
 #ifdef HAVE_LIBASS
@@ -1051,6 +1116,10 @@ void PlayerController::saveAllState()
     s.insert("recent", recent_);
     s.insert("subScale", subScale_);
     s.insert("subOffsetY", subOffsetY_);
+    // R45：双语叠放
+    s.insert("subBilingualGap", subBilingualGap_);
+    if (!subSecondColor_.isEmpty())
+        s.insert("subSecondColor", subSecondColor_);
     s.insert("hwDecode", hwDecode_);
     s.insert("loopPlaylist", loopPlaylist_);
     // R29：画面调节

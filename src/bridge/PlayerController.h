@@ -218,7 +218,18 @@ public:
     Q_INVOKABLE void setSubtitleEnabled(bool on);
     Q_INVOKABLE void setSubtitleDelay(double sec); // 秒，可负
     Q_INVOKABLE void setSubtitleScale(double s);   // R17：字号缩放 0.5~3.0
+    // R45：双语叠放（间距 0~60 PlayRes 像素，0=关；次行颜色 #RRGGBB）。随 settings 持久化
+    Q_PROPERTY(int subBilingualGap READ subBilingualGap WRITE setSubBilingualGap NOTIFY settingsChanged)
+    Q_PROPERTY(QString subSecondColor READ subSecondColor WRITE setSubSecondColor NOTIFY settingsChanged)
+    int subBilingualGap() const { return subBilingualGap_; }
+    void setSubBilingualGap(int g);
+    QString subSecondColor() const { return subSecondColor_; }
+    void setSubSecondColor(const QString& c);
+    // R45 内部：#RRGGBB → ASS &H00BBGGRR（libass 文本色序，见 AssCompose.h 注释）
+    std::string subSecondColorAss() const;
     Q_INVOKABLE void setSubtitleOffsetY(int px);   // R17：垂直位置偏移（±，px）
+    // R45：字幕全文搜索——返回 [{start, text}, ...]（大小写不敏感，空关键词 = 空列表）
+    Q_INVOKABLE QVariantList searchSubtitles(const QString& keyword);
     // R25：特效字幕（libass）是否接管了字幕绘制。为 true 时 QML 必须隐藏纯文本字幕层，
     // 否则同一句话会被画两遍（QML Text 一层 + GPU 字幕一层）。
     // 只有 GPU(YUV) 渲染路径 + libass 可用时才为 true；RGB 回退路径下仍走 QML 文本层。
@@ -434,6 +445,9 @@ private:
     bool subEnabled_ = true;
     double subDelay_ = 0.0;
     double subScale_ = 1.0;
+    // R45：双语叠放（间距 0=关；次行颜色空=默认浅灰）
+    int subBilingualGap_ = 0;
+    QString subSecondColor_;
     // R30：片段截取起止点（<0 = 未标记）
     double clipStart_ = -1.0, clipEnd_ = -1.0;
     // R37：A-B 循环（<0 = 未标记；B> A 时内核门卫启用）

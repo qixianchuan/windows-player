@@ -1475,6 +1475,43 @@ ApplicationWindow {
                 }
                 Label { text: subScaleSlider.value.toFixed(1) + "x"; color: Theme.textDim }
             }
+            // R45：双语叠放（双语字幕的次行间距与颜色；间距 0=不拆行）
+            RowLayout {
+                width: parent.width
+                Label { text: qsTr("双语间距"); Layout.preferredWidth: 60 }
+                Slider {
+                    id: biGapSlider
+                    Layout.fillWidth: true
+                    from: 0; to: 60; stepSize: 5
+                    value: controller.subBilingualGap
+                    onMoved: controller.setSubBilingualGap(value)
+                }
+                Label {
+                    color: Theme.textDim
+                    text: biGapSlider.value === 0 ? qsTr("关") : biGapSlider.value.toFixed(0)
+                }
+            }
+            RowLayout {
+                width: parent.width
+                Label { text: qsTr("次行颜色"); Layout.preferredWidth: 60 }
+                ComboBox {
+                    id: subColorBox
+                    Layout.preferredWidth: 140
+                    textRole: "name"
+                    model: [
+                        { name: qsTr("浅灰"), hex: "" },
+                        { name: qsTr("青绿"), hex: "#7ee787" },
+                        { name: qsTr("暖黄"), hex: "#ffd479" },
+                        { name: qsTr("天蓝"), hex: "#7ec3f0" },
+                    ]
+                    currentIndex: {
+                        for (let i = 0; i < model.length; ++i)
+                            if (model[i].hex === controller.subSecondColor) return i
+                        return 0
+                    }
+                    onActivated: (i) => controller.setSubSecondColor(model[i].hex)
+                }
+            }
             RowLayout {
                 width: parent.width
                 Label { text: qsTr("延迟"); Layout.preferredWidth: 60 }
@@ -1802,6 +1839,76 @@ ApplicationWindow {
                         font.pixelSize: 11
                         onClicked: controller.clearPlaylist()
                     }
+                }
+
+                // R45：字幕全文搜索——命中列表点击跳转到对应时间点
+                TextField {
+                    id: subSearchBox
+                    width: parent.width
+                    placeholderText: qsTr("搜索字幕内容…")
+                    font.pixelSize: 12
+                    onTextChanged: subSearchTimer.restart()
+                    Timer {
+                        id: subSearchTimer
+                        interval: 300 // 防抖：输入停 300ms 再搜
+                        onTriggered: {
+                            subSearchModel.clear()
+                            if (subSearchBox.text.trimmed() === "") return
+                            const hits = controller.searchSubtitles(subSearchBox.text)
+                            for (const h of hits)
+                                subSearchModel.append({ "start": h.start, "text": h.text })
+                        }
+                    }
+                }
+                Label {
+                    visible: subSearchBox.text !== "" && subSearchModel.count === 0
+                    text: qsTr("无匹配字幕（仅搜外挂字幕）")
+                    color: Theme.textDim
+                    font.pixelSize: 11
+                }
+                ListView {
+                    id: subSearchList
+                    visible: subSearchBox.text !== ""
+                    width: parent.width
+                    height: Math.min(180, subSearchModel.count * 40)
+                    clip: true
+                    model: ListModel { id: subSearchModel }
+                    delegate: Rectangle {
+                        width: subSearchList.width
+                        height: 40
+                        radius: 4
+                        color: ma.containsMouse ? Theme.surfaceHi : Theme.surface2
+                        MouseArea {
+                            id: ma
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                controller.seek(start)
+                                subSearchBox.text = ""
+                            }
+                        }
+                        ColumnLayout {
+                            anchors.fill: parent
+                            anchors.margins: 6
+                            Label {
+                                Layout.fillWidth: true
+                                color: Theme.text
+                                font.pixelSize: 11
+                                elide: Text.ElideRight
+                                text: text
+                            }
+                            Label {
+                                color: Theme.textDim
+                                font.pixelSize: 10
+                                text: resumeTip.fmtTime(start)
+                            }
+                        }
+                    }
+                }
+                Label {
+                    text: qsTr("播放列表 (%1)").arg(controller.playlist.length)
+                    color: Theme.text
+                    font.bold: true
                 }
 
                 ListView {

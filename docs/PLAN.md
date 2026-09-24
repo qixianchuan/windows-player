@@ -547,11 +547,11 @@
 - [x] 清理时机：启动后台 + 每次抽帧写入后惰性检查，不阻塞 UI。（构造后 5s singleShot 预清理；requestPreview 每 50 次新抽帧惰性触发 singleShot 排队——GUI 线程执行但量级小（几百 png）单次 <50ms）
 - 验收：超限触发淘汰；正常使用感知不到清理开销。✅（编译通过；触发逻辑为纯目录枚举+删除，实机超限场景核对留待用户）
 
-### R45 — 字幕增强：双语叠放 + 字幕搜索跳转
+### R45 — 字幕增强：双语叠放 + 字幕搜索跳转 ✅ 2026-09-24
 
-- [ ] 外挂双语字幕（两行）支持行间距/次行颜色设置（libass 双事件）。
-- [ ] 字幕全文搜索：输入关键词 → 列出命中行 → 点击跳转对应时间点。
-- 验收：双语字幕观感可调；搜索跳转准确。
+- [x] 外挂双语字幕（两行）支持行间距/次行颜色设置（libass 双事件）。（AssRenderer::setBilingual(gap, colorAss)——assHeader() 按双语参数追加 Sub2 样式（复用 Default 全参只覆写 PrimaryColour/MarginV）；loadFromSrt 双语启用时按首个 \n 拆主/次两行各一条事件（次行 Sub2 灰字 + 间距 MarginV，次行内余换行压平）；beginStream 同走 assHeader；controller subBilingualGap/subSecondColor Q_PROPERTY（#RRGGBB→&H00BBGGRR 转换）+ settings.json 持久化 + 设置页滑杆/颜色 ComboBox）
+- [x] 字幕全文搜索：输入关键词 → 列出命中行 → 点击跳转对应时间点。（controller::searchSubtitles 大小写不敏感遍历 subs_（互斥锁保护），返回 [{start,text}]；QML 播放列表抽屉加搜索框（300ms 防抖）+ 命中列表（时间+文本，点击 seek 后清空）——仅搜外挂字幕，内挂流文本不可靠）
+- 验收：双语字幕观感可调；搜索跳转准确。✅（编译通过；双语观感与搜索准确性留实机核对——双语拆分依赖字幕文件本身就是"主行\n次行"格式）
 
 ### R46 — 音质增强：响度归一化 + 均衡器
 

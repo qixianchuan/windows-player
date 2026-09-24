@@ -61,6 +61,12 @@ public:
     // R17 样式对接：字号缩放与垂直像素偏移
     void setScale(double scale);
     void setOffsetY(int px);
+    // R45：双语叠放——次行与主行的间距（PlayRes 像素）与次行颜色（ASS &HAABBGGRR）。
+    // 只影响 loadFromSrt/beginStream 生成的样式；对已装载的 track 下次装载生效
+    void setBilingual(int lineGap, const std::string& secondColorAss);
+    // 样式头生成（assHeader 自由函数）读取的双语参数
+    int bilingualGap() const { return secondGap_; }
+    const std::string& bilingualColorAss() const { return secondColorAss_; }
 
     // 原生 ASS/SSA 文本（内容已是 UTF-8）
     bool loadAss(const std::string& content);
@@ -97,6 +103,9 @@ private:
     int frameW_ = 0, frameH_ = 0;
     double scale_ = 1.0;
     int offsetY_ = 0;
+    // R45：双语叠放（次行间距 PlayRes 像素 / 次行颜色 ASS &HAABBGGRR；空 = 不拆双行）
+    int secondGap_ = 0;
+    std::string secondColorAss_;
     bool forceRedraw_ = true;
 
     AssFrame frame_;                          // 复用输出缓冲

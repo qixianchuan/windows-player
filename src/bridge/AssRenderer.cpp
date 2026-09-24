@@ -73,10 +73,30 @@ const char* kDefaultAssHeader =
     "BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, "
     "BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
     "Style: Default,Arial,18,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,"
-    "0,0,0,0,100,100,0,0,1,2,0,2,10,10,38,1\n"
-    "\n"
-    "[Events]\n"
-    "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n";
+    "0,0,0,0,100,100,0,0,1,2,0,2,10,10,38,1\n";
+
+// R45：双语次行样式——颜色/边距可配（MarginV 减小 gap 让次行贴在主行上方内测）。
+// 第二条 Style 复用 Default 全部参数，只覆写 PrimaryColour 与 MarginV。
+std::string secondStyleLine(int gap, const std::string& secondColorAss)
+{
+    const std::string color =
+        secondColorAss.empty() ? "&H00D3D3D3" : secondColorAss; // 默认浅灰次行
+    const int marginV = gap > 0 ? 38 + gap : 38;
+    return "Style: Sub2,Arial,18," + color + ",&H000000FF,&H00000000,&H80000000,"
+           "0,0,0,0,100,100,0,0,1,2,0,2,10,10," + std::to_string(marginV) + ",1\n";
+}
+
+// 双语样式头：Default（主行）+ Sub2（次行，仅启用双语时追加）
+std::string assHeader(const AssRenderer& r)
+{
+    // 通过 Renderer 暴露的双语参数取值（成员私有，用友元太重——直接经两个 getter）
+    std::string h = kDefaultAssHeader;
+    if (r.bilingualGap() > 0)
+        h += secondStyleLine(r.bilingualGap(), r.bilingualColorAss());
+    h += "\n[Events]\n"
+         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n";
+    return h;
+}
 
 // 把任意文本转成可安全放进 ASS Dialogue 的形式：
 // 换行 -> \N；剥掉花括号 —— 否则正文里的 {...} 会被 ASS 当成覆盖标签（样式指令）
@@ -97,13 +117,25 @@ std::string toAssText(const std::string& text)
     return out;
 }
 
+// R45：带样式名的 Dialogue 行（双语次行走 Sub2）；dialogueLine 是其 Default 特例
+std::string dialogueStyled(double start, double end, const std::string& text,
+                           const std::string& style);
 std::string dialogueLine(double start, double end, const std::string& text)
+{
+    return dialogueStyled(start, end, text, "Default");
+}
+
+// R45：带样式名的 Dialogue 行（双语次行走 Sub2）
+std::string dialogueStyled(double start, double end, const std::string& text,
+                           const std::string& style)
 {
     std::string line = "Dialogue: 0,";
     line += core::assTimecode(start);
     line += ',';
     line += core::assTimecode(end);
-    line += ",Default,,0,0,0,,";
+    line += ',';
+    line += style;
+    line += ",,0,0,0,,";
     line += toAssText(text);
     line += '\n';
     return line;
@@ -190,6 +222,17 @@ void AssRenderer::setOffsetY(int px)
     invalidate(); // 偏移是我们在合成阶段做的，libass 完全不知情
 }
 
+// R45：双语叠放参数——次行间距（PlayRes 像素）与次行颜色。
+// 只改成员，invalidate 让当前合成重出；样式头在下次 loadFromSrt/beginStream 时再生
+void AssRenderer::setBilingual(int lineGap, const std::string& secondColorAss)
+{
+    if (lineGap == secondGap_ && secondColorAss == secondColorAss_)
+        return;
+    secondGap_ = lineGap;
+    secondColorAss_ = secondColorAss;
+    invalidate();
+}
+
 bool AssRenderer::loadAss(const std::string& content)
 {
     if (!lib_)
@@ -219,10 +262,30 @@ bool AssRenderer::loadFromSrt(const std::vector<core::SubtitleEntry>& entries)
     // 就是上千次重复解析，实测明显卡顿。
     std::string ass;
     ass.reserve(entries.size() * 96 + 1024);
-    ass += kDefaultAssHeader;
+    ass += assHeader(*this);
 
-    for (const auto& e : entries)
-        ass += dialogueLine(e.start, e.end, e.text);
+    const bool bilingual = bilingualGap() > 0;
+    for (const auto& e : entries) {
+        if (!bilingual) {
+            ass += dialogueLine(e.start, e.end, e.text);
+            continue;
+        }
+        // R45：双语拆分——文本按首个 \n 分成主/次两行，各用一条事件
+        //（主行 Style=Default 白字，次行 Style=Sub2 灰字 + 间距 MarginV）。
+        // 单行文本不拆（没有次行）。
+        const std::string::size_type nl = e.text.find('\n');
+        if (nl == std::string::npos) {
+            ass += dialogueLine(e.start, e.end, e.text);
+            continue;
+        }
+        const std::string main = e.text.substr(0, nl);
+        std::string second = e.text.substr(nl + 1);
+        // 次行内剩余换行压平（双语场景最多两行）
+        std::replace(second.begin(), second.end(), '\n', ' ');
+        ass += dialogueLine(e.start, e.end, main);
+        // 次行走 Sub2 样式（Layer 0 同层即可：MarginV 已错开，不会重叠）
+        ass += dialogueStyled(e.start, e.end, second, "Sub2");
+    }
     return loadAss(ass);
 }
 
@@ -235,7 +298,8 @@ bool AssRenderer::beginStream()
         return false;
     clear();
     // 只喂头部、不喂事件：得到一个"样式已就绪但内容为空"的 track
-    std::string buf = kDefaultAssHeader;
+    // R45：经 assHeader 生成——双语参数启用时会带上 Sub2 次行样式
+    std::string buf = assHeader(*this);
     track_ = ass_read_memory(lib_, buf.data(), (int)buf.size(), nullptr);
     invalidate();
     return track_ != nullptr;
