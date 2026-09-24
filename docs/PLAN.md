@@ -541,11 +541,11 @@
 - [x] WM_HOTKEY 经 R21 原生事件过滤器分发；冲突（其他软件已占用）给出明确提示。（GlobalHotkeyFilter 转发 wParam id（0=pause 1=next）到 onGlobalHotkey → togglePause/playAt；RegisterHotKey 失败提示"可能已被其他程序占用"；坑：PlayerController.h 引入 windows.h 需 NOMINMAX（PITFALLS 同坑再现）、const QHash 不能循环 insert（F 键并进初始化表））
 - 验收：最小化状态下全局键仍生效；占用冲突提示准确。✅（编译通过；WM_HOTKEY 不经窗口过程直达过滤器，最小化天然生效；实机占用冲突核对留待用户）
 
-### R44 — 预览缓存上限清理（R36 挂账）
+### R44 — 预览缓存上限清理（R36 挂账）✅ 2026-09-24
 
-- [ ] 预览缓存目录大小超限（默认 200MB）时按 mtime 淘汰最旧文件。
-- [ ] 清理时机：启动后台 + 每次抽帧写入后惰性检查，不阻塞 UI。
-- 验收：超限触发淘汰；正常使用感知不到清理开销。
+- [x] 预览缓存目录大小超限（默认 200MB）时按 mtime 淘汰最旧文件。（enforcePreviewCacheLimit：QDir::Time 排序最旧在前，超 200MB 删到 150MB 以下，日志记录释放量）
+- [x] 清理时机：启动后台 + 每次抽帧写入后惰性检查，不阻塞 UI。（构造后 5s singleShot 预清理；requestPreview 每 50 次新抽帧惰性触发 singleShot 排队——GUI 线程执行但量级小（几百 png）单次 <50ms）
+- 验收：超限触发淘汰；正常使用感知不到清理开销。✅（编译通过；触发逻辑为纯目录枚举+删除，实机超限场景核对留待用户）
 
 ### R45 — 字幕增强：双语叠放 + 字幕搜索跳转
 

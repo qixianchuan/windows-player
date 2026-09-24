@@ -172,6 +172,8 @@ public:
     // R36 内部：缓存路径与抽帧泵
     QString previewCachePath(const QString& path, int bucket) const;
     void pumpPreview();
+    // R44：预览缓存上限清理——超 200MB 按 mtime 淘汰最旧，直到 150MB 以下
+    void enforcePreviewCacheLimit();
     // 目录枚举：返回按名称排序的视频文件（QML FolderDialog 回调用）
     Q_INVOKABLE QStringList lsDir(const QString& dir, const QStringList& exts) const;
 

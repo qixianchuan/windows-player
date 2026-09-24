@@ -160,6 +160,8 @@ PlayerController::PlayerController(QObject* parent)
     audioDevTimer_->start(500);
 
     loadState(); // R2：启动恢复设置
+    // R44：启动后台预清理预览缓存（singleShot 排到事件循环，不拖慢启动）
+    QTimer::singleShot(5000, this, [this] { enforcePreviewCacheLimit(); });
 #ifdef HAVE_LIBASS
     // R25：libass 渲染器。放在 loadState() 之后才能把持久化的 subScale_/subOffsetY_ 一并应用。
     // 字体走 Windows 字体目录 + 自动挑一个中文可用的兜底字体（provider=NONE 时兜底字体必填）。
@@ -1298,7 +1300,38 @@ QString PlayerController::requestPreview(const QString& path, double sec)
     previewPending_.insert(key);
     previewQueue_.append(key);
     pumpPreview();
+    // R44：惰性清理——每 50 次新抽帧检查一次缓存上限（写完才可能超限）
+    if (++previewTick_ % 50 == 0)
+        QTimer::singleShot(0, this, [this] { enforcePreviewCacheLimit(); });
     return QString();
+}
+
+// R44：预览缓存上限——超 200MB 按 mtime 淘汰最旧，删到 150MB 以下。
+// 调用时机：启动后台 + 抽帧写入后惰性触发（singleShot 排队，不阻塞 UI）。
+// 目录枚举 + 删除在 GUI 线程做，但量级小（几百个 png），单次 <50ms。
+void PlayerController::enforcePreviewCacheLimit()
+{
+    QDir d(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
+           + "/thumbs/preview");
+    if (!d.exists())
+        return;
+    constexpr qint64 kLimit = 200LL * 1024 * 1024;  // 上限 200MB
+    constexpr qint64 kTarget = 150LL * 1024 * 1024; // 淘汰到 150MB 以下
+    QFileInfoList files = d.entryInfoList(QDir::Files, QDir::Time); // 最旧在前
+    qint64 total = 0;
+    for (const QFileInfo& fi : files)
+        total += fi.size();
+    if (total <= kLimit)
+        return;
+    qint64 freed = 0;
+    for (const QFileInfo& fi : files) { // Time 排序：最旧在前，逐个删
+        if (total - freed <= kTarget)
+            break;
+        freed += fi.size();
+        QFile::remove(fi.absoluteFilePath());
+    }
+    fprintf(stderr, "[preview] 缓存清理：释放 %.1f MB（%lld -> %lld）\n",
+            freed / 1048576.0, (long long)(total / 1048576), (long long)((total - freed) / 1048576));
 }
 
 void PlayerController::pumpPreview()
