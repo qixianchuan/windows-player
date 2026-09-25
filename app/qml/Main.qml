@@ -424,6 +424,40 @@ ApplicationWindow {
         // 与 core::DanmakuMode 一致 —— QML 不重复实现这套约定。
         // 旧实现只有一个滚动池、固定 4 条轨道、且轨道要占满 9.2 秒才释放，
         // 实际同屏最多 4 条（这就是它看起来"弹幕很稀"的原因）。
+        // R69：音频频谱条（视频区底部装饰层）——Canvas 以 50ms 轮询 controller.spectrumBands()
+        // （C++ 侧已完成 attack 即时/decay 0.82 平滑，QML 只画不缓存）；FFT 在音频回调线程，
+        // 轮询只是读 16 个原子 float，零锁。开关 spectrumEnabled 持久化、默认关
+        Canvas {
+            id: spectrumCanvas
+            anchors.bottom: parent.bottom
+            anchors.left: parent.left
+            anchors.right: parent.right
+            height: Math.min(64, Math.max(20, parent.height * 0.1))
+            visible: controller.spectrumEnabled
+            opacity: 0.75
+            onPaint: {
+                const ctx = getContext("2d")
+                ctx.clearRect(0, 0, width, height)
+                const b = controller.spectrumBands()
+                const n = b.length
+                if (n === 0) return
+                const gap = 2
+                const bw = (width - gap * (n - 1)) / n
+                for (let i = 0; i < n; ++i) {
+                    const v = Math.max(0.04, b[i]) // 基线：全静音时留一点可见底线
+                    const h = v * (height - 2)
+                    const grad = ctx.createLinearGradient(0, height, 0, height - h)
+                    grad.addColorStop(0, Theme.accent)
+                    grad.addColorStop(1, Qt.lighter(Theme.accent, 1.6))
+                    ctx.fillStyle = grad
+                    ctx.fillRect(i * (bw + gap), height - h, bw, h)
+                }
+            }
+            Timer {
+                interval: 50; repeat: true; running: spectrumCanvas.visible
+                onTriggered: spectrumCanvas.requestPaint()
+            }
+        }
         Item {
             id: danmakuLayer
             anchors.top: parent.top

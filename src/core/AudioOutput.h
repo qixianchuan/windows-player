@@ -83,6 +83,13 @@ public:
     // 否则重采样职责会悄悄落到 SDL 内部、用户配的 soxr 就白配了）
     int deviceRate() const { return device_rate_; }
     int deviceChannels() const { return device_channels_; }
+    // R69：频谱可视化——16 个对数频带能量（0~1，sdl_callback 采样线程写入）。
+    // 原子单 float 数组：QML 轮询读无需加锁；写覆盖竞态只影响一帧显示（可视化可容忍）
+    static constexpr int kSpectrumBands = 16;
+    float spectrumBand(int i) const
+    {
+        return (i >= 0 && i < kSpectrumBands) ? spectrum_[i].load(std::memory_order_relaxed) : 0.f;
+    }
     // 最近一次设备切换耗时（毫秒，含新设备端点唤醒，因设备而异 70~300ms）
     double lastSwitchMs() const { return last_switch_ms_; }
     // 最近一次切换的**静音窗口**（毫秒）——真正的听感指标，也是验收看的那个数。
@@ -120,6 +127,10 @@ private:
     std::atomic<uint64_t> underruns_{0};
     std::atomic<float> volume_{1.0f};
     std::atomic<float> speed_{1.0f};
+    // R69：频谱带能量（sdl_callback 线程写 / QML 经 controller 轮询读，relaxed 即可——
+    // 可视化容忍读写竞态读到半新值）
+    std::atomic<float> spectrum_[kSpectrumBands] = {};
+    void updateSpectrum(const int16_t* s, int frames); // R69：输出采样→FFT→频带能量
     // 设备切换期间置位：回调在**取 mu_ 之前**检查它并直接输出静音。
     // 原因：SDL_CloseAudioDevice 会等待音频线程退出，而回调要拿 mu_；
     // 若切换流程持有 mu_ 去关设备就是死锁。让回调提前退出即可解耦（见 PITFALLS §8）

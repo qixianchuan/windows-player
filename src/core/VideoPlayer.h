@@ -92,6 +92,9 @@ public:
     double fps() const { return fps_; }
     // M3 诊断：音频主时钟与供料统计
     double audio_clock() const { return audio_.clock(); }
+    // R69：频谱带透传（QML 经 controller 轮询；n 越界返回 0）
+    float spectrum_band(int n) const { return audio_.spectrumBand(n); }
+    static constexpr int kSpectrumBands = AudioOutput::kSpectrumBands;
     // M4：软件音量
     void set_audio_volume(float v) { audio_.setVolume(v); }
     float audio_volume() const { return audio_.volume(); }

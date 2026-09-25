@@ -8,6 +8,14 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <algorithm> // R69：std::clamp/std::max/std::min
+#include <cmath>     // R69：FFT（三角/幂/开方）
+// R69：MSVC 的 <cmath> 只在定义 _USE_MATH_DEFINES 时才有 M_PI——与其动全局宏，
+// 不如本文件自带常量（radix-2 只用 π 和 2π）
+namespace {
+constexpr float kPi = 3.14159265358979323846f;
+constexpr float kTwoPi = 2.f * kPi;
+}
 
 #include "AudioConfig.h"
 
@@ -381,6 +389,77 @@ void AudioOutput::sdl_callback(void* userdata, uint8_t* stream, int len)
     }
     memset(stream + n, 0, (size_t)len - n);
     self->space_cv_.notify_one();
+
+    // R69：频谱采样——对刚送进设备的样本做 FFT（在回调线程，16 频带 × 每 ~10ms
+    // 一次的 256 点 radix-2 仅微秒级，不影响供数）。取输出流（含音量/补零）：
+    // 静音/暂停时频谱自然落零，无需额外状态
+    if (n >= (size_t)len / 2) // 半满以下跳过（underrun 边缘的谱没意义）
+        self->updateSpectrum(reinterpret_cast<const int16_t*>(stream),
+                             (int)(len / (sizeof(int16_t) * (size_t)std::max(1, self->device_channels_))));
+}
+
+// ---- R69：频谱提取（输出样本 → 256 点 FFT → 16 个对数频带能量）----
+void AudioOutput::updateSpectrum(const int16_t* s, int frames)
+{
+    constexpr int kN = 256;
+    if (frames < kN / 2 || device_rate_ <= 0)
+        return;
+    const int ch = std::max(1, device_channels_);
+    const int take = std::min(frames, kN);
+
+    // 取首声道 + Hann 窗（频带泄漏压边瓣；幅度补偿窗损 ×2）
+    static float re[kN], im[kN];
+    for (int i = 0; i < take; ++i) {
+        const float w = 0.5f * (1.f - std::cos(kTwoPi * i / (take - 1)));
+        re[i] = (s[(size_t)i * ch] / 32768.f) * w;
+        im[i] = 0.f;
+    }
+    for (int i = take; i < kN; ++i) { re[i] = 0.f; im[i] = 0.f; }
+
+    // 位反转置换 + 迭代 radix-2（无递归、无动态分配——音频回调线程纪律）
+    for (int i = 1, j = 0; i < kN; ++i) {
+        int bit = kN >> 1;
+        for (; j & bit; bit >>= 1) j ^= bit;
+        j ^= bit;
+        if (i < j) { std::swap(re[i], re[j]); std::swap(im[i], im[j]); }
+    }
+    for (int len = 2; len <= kN; len <<= 1) {
+        const float ang = -kTwoPi / len;
+        const float wr = std::cos(ang), wi = std::sin(ang);
+        for (int i = 0; i < kN; i += len) {
+            float cr = 1.f, ci = 0.f;
+            for (int k = 0; k < len / 2; ++k) {
+                const float ur = re[i + k], ui = im[i + k];
+                const float vr = re[i + k + len / 2] * cr - im[i + k + len / 2] * ci;
+                const float vi = re[i + k + len / 2] * ci + im[i + k + len / 2] * cr;
+                re[i + k] = ur + vr; im[i + k] = ui + vi;
+                re[i + k + len / 2] = ur - vr; im[i + k + len / 2] = ui - vi;
+                const float ncr = cr * wr - ci * wi;
+                ci = cr * wi + ci * wr; cr = ncr;
+            }
+        }
+    }
+
+    // 16 个对数频带（~40Hz ~ 16kHz 上限随设备率钳制）：每带取区间内最大 bin 幅度。
+    // 归一化到 0~1（÷(N/2·窗增益)，sqrt 压缩让低能量可见），attack 立即/decay 0.82
+    // 平滑——频谱条跳动太"电子"不好看，缓落更像播放器
+    const float nyquist = device_rate_ / 2.f;
+    for (int b = 0; b < kSpectrumBands; ++b) {
+        const float f0 = 40.f * std::pow(400.f, b / (float)kSpectrumBands);      // 40~16000Hz 对数切
+        const float f1 = 40.f * std::pow(400.f, (b + 1) / (float)kSpectrumBands);
+        const int bin0 = std::min(kN / 2 - 1, (int)(f0 / nyquist * (kN / 2)));
+        const int bin1 = std::max(bin0 + 1, std::min(kN / 2, (int)(f1 / nyquist * (kN / 2))));
+        float peak = 0.f;
+        for (int k = bin0; k < bin1; ++k) {
+            const float mag = std::sqrt(re[k] * re[k] + im[k] * im[k]);
+            peak = std::max(peak, mag);
+        }
+        float v = std::sqrt(peak * 2.f * (float)kN / 4.f); // 窗损≈½，粗归一
+        v = std::clamp(v, 0.f, 1.f);
+        const float old = spectrum_[b].load(std::memory_order_relaxed);
+        const float out = v > old ? v : old * 0.82f;       // attack 即时，decay 缓落
+        spectrum_[b].store(out, std::memory_order_relaxed);
+    }
 }
 
 } // namespace core

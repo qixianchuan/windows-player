@@ -253,6 +253,18 @@ public:
     // R68：截图格式选项——QML grabToImage 的 QImage 交来，按持久化格式/质量落盘
     //（grabToImage 的 saveToFile 无质量参数，JPEG 质量必须走 QImage::save）
     Q_INVOKABLE QString saveSnapshotImage(const QImage& img);
+    // R69：频谱带查询（0~1 × 16，QML Canvas 50ms 轮询；越界索引由内核侧挡回 0）
+    Q_INVOKABLE QVariantList spectrumBands() const
+    {
+        QVariantList out;
+        for (int i = 0; i < core::VideoPlayer::kSpectrumBands; ++i)
+            out.append(player_.spectrum_band(i));
+        return out;
+    }
+    // R69：频谱可视化开关（装饰性功能默认关；持久化）
+    Q_PROPERTY(bool spectrumEnabled READ spectrumEnabled WRITE setSpectrumEnabled NOTIFY settingsChanged)
+    bool spectrumEnabled() const { return spectrum_enabled_; }
+    void setSpectrumEnabled(bool on);
     Q_PROPERTY(QString snapshotFormat READ snapshotFormat WRITE setSnapshotFormat NOTIFY settingsChanged) // "png"/"jpg"
     Q_PROPERTY(int snapshotQuality READ snapshotQuality WRITE setSnapshotQuality NOTIFY settingsChanged)   // 仅 JPEG 生效
     QString snapshotFormat() const { return snapshot_format_; }
@@ -543,6 +555,7 @@ private:
     QString subPath_; // R67：当前外挂字幕源路径（偏移导出用；空=无外挂或内挂）
     QString snapshot_format_ = "png"; // R68：截图格式（png/jpg）
     int snapshot_quality_ = 90;       // R68：JPEG 质量（1~99，PNG 忽略）
+    bool spectrum_enabled_ = false;   // R69：频谱可视化（默认关）
     mutable std::mutex subMu_;
     QString subtitleText_;
     bool subEnabled_ = true;
