@@ -1511,6 +1511,13 @@ ApplicationWindow {
                 checked: controller.preventSleep
                 onToggled: controller.setPreventSleep(checked)
             }
+            // R79：自动跳过片头/片尾——open 后台黑帧预扫（前90s/后60s，结果缓存）；
+            // 片头黑段自动越过、片尾提示。默认关（预扫有 IO 成本），网络流不扫
+            Switch {
+                text: qsTr("自动跳过片头片尾")
+                checked: controller.skipIntroOutro
+                onToggled: controller.setSkipIntroOutro(checked)
+            }
 
             // ---- R27：音频输出（设备热切换 + 重采样参数）----
             Label { text: qsTr("音频输出"); color: Theme.accent; font.bold: true }

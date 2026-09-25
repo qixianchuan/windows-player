@@ -177,6 +177,10 @@ PlayerController::PlayerController(QObject* parent)
     // 语义，置位与清除必须同线程；DirectConnection 会跨线程错乱）
     connect(this, &PlayerController::stateChanged, this,
             &PlayerController::updateSleepPrevention, Qt::QueuedConnection);
+    // R79：片尾提示检查——positionChanged 由视频线程发射，auto 连接自动落队列到
+    // GUI 线程执行（animationExported toast 也因此安全）
+    connect(this, &PlayerController::positionChanged, this,
+            &PlayerController::checkOutroNotice);
 #ifdef HAVE_LIBASS
     // R25：libass 渲染器。放在 loadState() 之后才能把持久化的 subScale_/subOffsetY_ 一并应用。
     // 字体走 Windows 字体目录 + 自动挑一个中文可用的兜底字体（provider=NONE 时兜底字体必填）。
@@ -318,6 +322,8 @@ void PlayerController::loadState()
         burst_frames_ = std::clamp(s.value("burstFrames").toInt(), 2, 30);
     if (s.contains("burstFps"))
         burst_fps_ = std::clamp(s.value("burstFps").toDouble(), 1.0, 24.0);
+    if (s.contains("skipIntroOutro")) // R79：跳过片头片尾开关读回
+        skip_intro_outro_ = s.value("skipIntroOutro").toBool();
     syncAudioConfigToPlayer();
     refreshAudioDevices();
 }
@@ -336,6 +342,7 @@ bool PlayerController::open(const QString& path)
     currentPath_ = path;
     cancelShutdownCountdown(); // R59：用户开了新片 = 反悔了，撤掉倒数
     chapter_marks_.clear(); // R75：章节标记是会话级，换片即清空（头文件注释的承诺）
+    startBlackScan(path); // R79：黑帧预扫（开关开着才实际扫；缓存命中直接应用）
     pushRecent(path);
     // R49：打开即计一次播放（心跳只累积时长，次数在此记录）
     {
@@ -1255,6 +1262,124 @@ void PlayerController::setBurstFps(double f)
     emit settingsChanged();
 }
 
+// ---- R79：自动跳过片头/片尾（黑帧检测）----
+void PlayerController::setSkipIntroOutro(bool on)
+{
+    if (skip_intro_outro_ == on)
+        return;
+    skip_intro_outro_ = on;
+    saveAllState();
+    emit settingsChanged();
+    // 开启时不回头扫当前片（预扫挂在 open 流程）；下次换片生效
+}
+
+// blackdetect 结果缓存（md5 key，同 R36 模式）："introEnd|outroStart"，负数=无黑段
+static QString blackCachePath(const QString& path)
+{
+    QDir d(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/thumbs/black");
+    if (!d.exists())
+        d.mkpath(".");
+    return d.filePath(QString::fromUtf8(
+        QCryptographicHash::hash(path.toUtf8(), QCryptographicHash::Md5).toHex().left(16)) + ".txt");
+}
+
+// 解析 blackdetect 输出行（black_start:X black_end:Y；stderr 行经 MergedChannels 并入 stdout）。
+// head=true 取黑段结束点（片头），false 取起点（片尾）；offset 还原 -ss 窗口的绝对时间
+static double parseBlackLine(const QString& out, bool head, double offset)
+{
+    static const QRegularExpression re(R"(black_start:(\d+\.?\d*) black_end:(\d+\.?\d*))");
+    const auto m = re.match(out);
+    if (!m.hasMatch())
+        return -1.0;
+    return (head ? m.captured(2).toDouble() : m.captured(1).toDouble()) + offset;
+}
+
+void PlayerController::startBlackScan(const QString& path)
+{
+    if (!skip_intro_outro_ || path.isEmpty() || path.startsWith("http")) return; // 网络流不预扫（IO/时效）
+    introEnd_ = outroStart_ = -1.0;
+    outroNotified_ = false;
+    blackScanPath_ = path;
+
+    // 读缓存：命中直接应用（自动 seek 片头 + 允许片尾提示），不命中后台扫
+    QFile cf(blackCachePath(path));
+    if (cf.open(QIODevice::ReadOnly)) {
+        const QStringList v = QString::fromUtf8(cf.readAll()).trimmed().split('|');
+        if (v.size() == 2) {
+            introEnd_ = v[0].toDouble();
+            outroStart_ = v[1].toDouble();
+            applyBlackResult();
+            return;
+        }
+    }
+
+    QFileInfo fi(path);
+    Q_UNUSED(fi);
+    // 窗口定界用文件探测时长（open 同步探测已完成，此处应已就绪；兜底 600s）
+    const double total = player_.duration() > 0 ? player_.duration() : 600.0;
+    const double headSpan = std::min(90.0, total);
+    const double tailSpan = std::min(60.0, total);
+    const double tailFrom = std::max(0.0, total - tailSpan);
+    const QString ffmpeg = ffmpegExe();
+
+    // 两窗口串行（头→尾），全程异步：头窗口 finished 回调里再启动尾窗口（避免双进程
+    // 抢同一磁盘）；绝不 waitForFinished——那会冻死 GUI 线程。blackdetect 日志走
+    // stderr，MergedChannels 并入 stdout 才读得到
+    auto* headProc = new QProcess(this);
+    blackProc_ = headProc;
+    headProc->setProcessChannelMode(QProcess::MergedChannels);
+    connect(headProc, &QProcess::finished, this,
+            [this, headProc, path, ffmpeg, tailFrom, tailSpan](int) {
+        headProc->deleteLater();
+        if (blackProc_ == headProc)
+            blackProc_ = nullptr;
+        if (blackScanPath_ != path)
+            return; // 换片竞态：结果丢弃
+        introEnd_ = parseBlackLine(QString::fromUtf8(headProc->readAll()), true, 0.0);
+
+        auto* tailProc = new QProcess(this);
+        tailProc->setProcessChannelMode(QProcess::MergedChannels);
+        connect(tailProc, &QProcess::finished, this,
+                [this, tailProc, path, tailFrom](int) {
+            tailProc->deleteLater();
+            if (blackScanPath_ != path)
+                return;
+            outroStart_ = parseBlackLine(QString::fromUtf8(tailProc->readAll()), false, tailFrom);
+            QFile cf(blackCachePath(path));
+            if (cf.open(QIODevice::WriteOnly | QIODevice::Truncate))
+                cf.write(QStringLiteral("%1|%2").arg(introEnd_).arg(outroStart_).toUtf8());
+            applyBlackResult();
+        });
+        tailProc->start(ffmpeg, { "-v", "info", "-ss", QString::number(tailFrom),
+                                  "-t", QString::number(tailSpan), "-i", path,
+                                  "-vf", "blackdetect=d=2:pix_th=0.10", "-an", "-f", "null", "-" });
+    });
+    headProc->start(ffmpeg, { "-v", "info", "-ss", "0",
+                              "-t", QString::number(headSpan), "-i", path,
+                              "-vf", "blackdetect=d=2:pix_th=0.10", "-an", "-f", "null", "-" });
+}
+
+// 预扫结果应用：播放位置还落在片头黑段内 → seek 越过黑段结束点
+void PlayerController::applyBlackResult()
+{
+    if (blackScanPath_ != currentPath_ || introEnd_ <= 0)
+        return;
+    if (player_.position() < introEnd_ - 1.0) { // 还没播出黑段（容差 1s）
+        player_.seek(introEnd_);
+        emit animationExported(QStringLiteral("已跳过片头（黑场至 %1s）").arg((int)introEnd_));
+    }
+}
+
+void PlayerController::checkOutroNotice() // positionChanged 每次调用；一次性提示后置位
+{
+    if (outroNotified_ || outroStart_ <= 0 || blackScanPath_ != currentPath_)
+        return;
+    if (player_.position() >= outroStart_ - 1.0) {
+        outroNotified_ = true;
+        emit animationExported(QStringLiteral("片尾正片已结束（黑场自 %1s）").arg((int)outroStart_));
+    }
+}
+
 // ---- R75：章节标记（EDL 简版）----
 void PlayerController::markChapter()
 {
@@ -1915,6 +2040,7 @@ void PlayerController::saveAllState()
     s.insert("preventSleep", prevent_sleep_); // R73：播放防休眠开关
     s.insert("burstFrames", burst_frames_); // R74：连拍最近帧数
     s.insert("burstFps", burst_fps_); // R74：连拍最近采样率
+    s.insert("skipIntroOutro", skip_intro_outro_); // R79：跳过片头片尾开关
     // R29：画面调节
     s.insert("videoBrightness", videoBrightness_);
     s.insert("videoContrast", videoContrast_);

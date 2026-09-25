@@ -311,6 +311,11 @@ public:
     // R76：设置导出/导入（settings.json 迁移）——导出补 schemaVersion，导入校验后热应用
     Q_INVOKABLE QString exportSettings();       // 返回提示文案（成功含路径）
     Q_INVOKABLE QString importSettings(const QString& path); // 校验失败返回原因；成功热应用
+    // R79：自动跳过片头/片尾——open 后台 blackdetect 预扫（前 90s/后 60s 窗口），
+    // 结果 md5 缓存；片头黑段内自动 seek 越过，片尾黑段起点提示。默认关（预扫有 IO 成本）
+    Q_PROPERTY(bool skipIntroOutro READ skipIntroOutro WRITE setSkipIntroOutro NOTIFY settingsChanged)
+    bool skipIntroOutro() const { return skip_intro_outro_; }
+    void setSkipIntroOutro(bool on);
     // R67：字幕偏移导出（R57 挂账）——当前外挂 srt 按 subDelay_ 平移重写落盘
     Q_INVOKABLE QString exportShiftedSrt();
     Q_PROPERTY(double clipStart READ clipStart NOTIFY clipChanged)
@@ -586,6 +591,15 @@ private:
     double burst_fps_ = 6.0;          // R74：连拍最近采样率
     // R75：章节标记（会话级，按时间升序；换片清空）
     std::vector<std::pair<double, QString>> chapter_marks_;
+    // R79：黑帧预扫（片头/片尾跳过）——blackScanPath_ 守护换片竞态（结果只对当前片生效）
+    bool skip_intro_outro_ = false;
+    QProcess* blackProc_ = nullptr;
+    QString blackScanPath_;
+    double introEnd_ = -1.0, outroStart_ = -1.0; // <0 = 无黑段/未扫
+    bool outroNotified_ = false;
+    void startBlackScan(const QString& path); // 预扫两窗口（头/尾链式），完成落缓存+应用
+    void applyBlackResult();                 // 预扫结果应用（片头黑段内自动 seek 越过）
+    void checkOutroNotice(); // positionChanged 一次性提示"实质播完"
     void updateSleepPrevention();     // R73：stateChanged → 单点重算电源请求
     mutable std::mutex subMu_;
     QString subtitleText_;

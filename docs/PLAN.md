@@ -741,11 +741,11 @@
 | R83 | 拖拽转发到已有实例 | WM_COPYDATA 已有，补 QML drop 路径判断 | S |
 | R84 | 1.6 发布工程 + 文档收官 | CHANGELOG 增量、版本全链路、双包产出 | S |
 
-### R79 — 自动跳过片头/片尾（黑帧检测）
+### R79 — 自动跳过片头/片尾（黑帧检测）✅ 2026-09-24
 
-- [ ] open() 后台 ffmpeg blackdetect 预扫（`-vf blackdetect=d=2:pix_th=0.10`，仅前 90s + 后 60s 窗口）→ 片头黑段结束点/片尾黑段起点，结果缓存（md5 key，同 R36 模式）。
-- [ ] 播放起点落在片头黑段内自动 seek 越过；接近片尾黑段起点提示"实质播完"。开关持久化（默认关——预扫有 IO 成本）。
-- 验收：带黑场片头的视频自动跳过；无黑帧视频无副作用。
+- [x] open() 后台 ffmpeg blackdetect 预扫（`-vf blackdetect=d=2:pix_th=0.10`，仅前 90s + 后 60s 窗口）→ 片头黑段结束点/片尾黑段起点，结果缓存（md5 key，同 R36 模式）。（调研：seek API=PlayerController::seek/player_.seek 直接复用；后台触发点=open() 内 startBlackScan（R44 singleShot 同模式）；缓存键=md5(path).left(16)（blackCachePath，AppData/thumbs/black/*.txt "introEnd|outroStart"）；实现=startBlackScan 全异步链式（头窗口 finished 回调里再启尾窗口，避免双进程抢同一磁盘）——初版曾在回调里同步 waitForFinished×45s 重扫两窗口（会冻死 GUI 线程），自查后重写；blackdetect 日志走 stderr，进程必须 MergedChannels 否则 stdout 读不到；parseBlackLine 正则解析 + -ss 窗口 offset 还原绝对时间；网络流跳过（IO/时效）；blackScanPath_ 守护换片竞态（结果只对当前片生效））
+- [x] 播放起点落在片头黑段内自动 seek 越过；接近片尾黑段起点提示"实质播完"。开关持久化（默认关——预扫有 IO 成本）。（applyBlackResult：position < introEnd-1 容差才 seek（避免看片中间开开关被打断）+ toast；checkOutroNotice 挂 positionChanged（视频线程发射→auto 连接落队列 GUI 线程），outroNotified_ 一次性置位；skipIntroOutro Q_PROPERTY + settings.json 读写 + 设置页"播放"分组 Switch；坑：applyBlackResult 忘加头文件声明（R59 同款 C2039 老坑再犯——新私有方法先声明后实现的纪律仍未固化））
+- 验收：带黑场片头的视频自动跳过；无黑帧视频无副作用。✅（编译通过；blackdetect 参数为 ffmpeg 官方推荐值，实机预扫/跳过核对留待用户）
 
 ### R71 — 进度条缩略图预览（hover 连续条）✅ 2026-09-24（零代码改动——核心价值已被 R36 覆盖）
 
