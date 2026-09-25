@@ -1099,6 +1099,17 @@ ApplicationWindow {
     // H1：URL / AppId / Secret 输入框与单键快捷键同窗，WindowShortcut 会抢在焦点项之前吞键，
     // 导致无法输入含 s/f/m/空格/方向键的文本。对话框打开期间禁用裸键快捷键（Ctrl/Esc/F3 不受影响）
     readonly property bool keysBlocked: urlDialog.opened || settingsDialog.opened
+    // R87：action→中文名映射表提升到 root——改键面板（设置页）与快捷键提示卡（F1）共用，
+    // 免得两处各抄一份以后改不同步
+    property var hkActions: [
+        ["pause", "暂停/播放"], ["seekFwd5", "快进 5s"], ["seekBack5", "后退 5s"],
+        ["seekFwd30", "快进 30s"], ["seekBack30", "后退 30s"],
+        ["volUp", "音量 +"], ["volDown", "音量 -"], ["mute", "静音"],
+        ["fullscreen", "全屏"], ["speedDown", "减速"], ["speedUp", "加速"],
+        ["clipIn", "片段入点"], ["clipOut", "片段出点"], ["clipExport", "片段导出"],
+        ["prev", "上一集"], ["next", "下一集"],
+        ["frameFwd", "逐帧进"], ["frameBack", "逐帧退"], ["snapshot", "截图"]
+    ]
     Shortcut { sequence: root.hk.pause !== undefined ? root.hk.pause : "Space";        enabled: !root.keysBlocked; onActivated: controller.togglePause() }
     // R35：Shortcut 序列改从键位表读取（controller.hotkeySequence），settingsChanged 时重绑
     property var hk: ({})
@@ -1300,6 +1311,39 @@ ApplicationWindow {
                 id: presetNameField
                 Layout.fillWidth: true
                 placeholderText: qsTr("预设名（如：小字灰边）")
+            }
+        }
+    }
+
+    // R87：快捷键提示卡——F1 弹出汇总表（读 R35 键位表实时渲染，改键后即时反映）
+    Shortcut { sequence: "F1"; enabled: !root.keysBlocked; onActivated: hotkeyCard.open() }
+    Dialog {
+        id: hotkeyCard
+        title: qsTr("快捷键（设置里可改）")
+        standardButtons: Dialog.Close
+        anchors.centerIn: parent
+        width: 340
+        padding: 16
+        contentItem: ColumnLayout {
+            spacing: 4
+            Repeater {
+                model: root.hkActions
+                delegate: RowLayout {
+                    width: parent.width
+                    Label { text: modelData[1]; color: Theme.text; Layout.preferredWidth: 120 }
+                    Label {
+                        color: Theme.accent
+                        text: {
+                            const s = controller.hotkeySequence(modelData[0])
+                            return s === "" ? qsTr("未设") : s
+                        }
+                    }
+                }
+            }
+            Label {
+                color: Theme.textDim
+                font.pixelSize: 10
+                text: qsTr("另有：Shift+Left/Right 上一/下一章（有章节时）、双击全屏、滚轮音量")
             }
         }
     }
@@ -1871,22 +1915,14 @@ ApplicationWindow {
 
             Label { text: qsTr("键位"); color: Theme.accent; font.bold: true }
             // R35：可视化改键——点击"改"进入捕获态，按任意键完成；冲突时提示占用者
-            property var hkActions: [
-                ["pause", "暂停/播放"], ["seekFwd5", "快进 5s"], ["seekBack5", "后退 5s"],
-                ["seekFwd30", "快进 30s"], ["seekBack30", "后退 30s"],
-                ["volUp", "音量 +"], ["volDown", "音量 -"], ["mute", "静音"],
-                ["fullscreen", "全屏"], ["speedDown", "减速"], ["speedUp", "加速"],
-                ["clipIn", "片段入点"], ["clipOut", "片段出点"], ["clipExport", "片段导出"],
-                ["prev", "上一集"], ["next", "下一集"],
-                ["frameFwd", "逐帧进"], ["frameBack", "逐帧退"], ["snapshot", "截图"]
-            ]
+            // R87：映射表提升到 root.hkActions（提示卡共用）
             GridLayout {
                 width: parent.width
                 columns: 3
                 columnSpacing: 8
                 rowSpacing: 2
                 Repeater {
-                    model: settingsDialog.hkActions
+                    model: root.hkActions
                     delegate: RowLayout {
                         Layout.fillWidth: true
                         Label { text: modelData[1]; color: Theme.text; Layout.preferredWidth: 90 }
