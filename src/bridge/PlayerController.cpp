@@ -1084,6 +1084,57 @@ QString PlayerController::mediaInfoCached(const QString& path) const
     return mediaInfoCache_.value(path);
 }
 
+// ---- R67：字幕偏移导出（R57 挂账）----
+// 把当前外挂 srt 按 subDelay_ 平移后重写落盘（<原名>.shifted.srt，同目录）。
+// 用途：用户调好偏移后"固化"进文件，换播放器/分享时无需再调。
+// 播放内偏移（subDelay_）语义是"字幕推迟 subDelay_ 秒显示"= 重写时每条时间戳
+// +subDelay_；条目取 subs_ 缓存（已过解析/剥标签，与屏幕所见一致）。
+// 负平移允许（首条可能 <0，clamp 到 0 与 assTimecode 同语义——srt 无负时间）
+QString PlayerController::exportShiftedSrt()
+{
+    if (subPath_.isEmpty())
+        return QStringLiteral("没有已加载的外挂 srt 字幕");
+    const double shift = subDelay_;
+    if (std::abs(shift) < 0.001)
+        return QStringLiteral("时间偏移为 0，无需导出");
+
+    std::vector<core::SubtitleEntry> entries;
+    {
+        std::lock_guard<std::mutex> lk(subMu_);
+        entries = subs_;
+    }
+    if (entries.empty())
+        return QStringLiteral("当前字幕无有效条目");
+
+    // srt 时间戳格式化器（与 ASS 的 h:mm:ss.cc 不同：hh:mm:ss,mmm 三位毫秒）
+    auto srtTime = [](double sec) {
+        if (!(sec > 0.0))
+            sec = 0.0; // 负平移首条 clamp（srt 无负时间）
+        const long long ms = (long long)std::llround(sec * 1000.0);
+        char buf[48];
+        std::snprintf(buf, sizeof(buf), "%02lld:%02lld:%02lld,%03lld",
+                      ms / 3600000, (ms / 60000) % 60, (ms / 1000) % 60, ms % 1000);
+        return std::string(buf);
+    };
+
+    QFileInfo fi(subPath_);
+    const QString out = fi.absolutePath() + "/" + fi.completeBaseName()
+        + QStringLiteral(".shifted%1s.srt").arg(shift >= 0 ? "+" : "").arg(shift, 0, 'f', 1);
+    QFile f(out);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        return QStringLiteral("写入失败：%1").arg(out);
+    for (size_t i = 0; i < entries.size(); ++i) {
+        const auto& e = entries[i];
+        f.write(QString::fromStdString(
+                    std::to_string(i + 1) + "\n"
+                    + srtTime(e.start + shift) + " --> " + srtTime(e.end + shift) + "\n"
+                    + e.text + "\n\n")
+                    .toUtf8());
+    }
+    return QStringLiteral("已导出（平移 %1%2s）：%3")
+        .arg(shift >= 0 ? "+" : "").arg(shift, 0, 'f', 1).arg(out);
+}
+
 // R5：QML Component.onCompleted 时把 VideoRhiItem 交进来（所有权仍在 QML）
 void PlayerController::attachRhiItem(QQuickItem* item)
 {
@@ -1105,6 +1156,9 @@ void PlayerController::attachRhiItem(QQuickItem* item)
 
 bool PlayerController::loadSubtitle(const QString& path)
 {
+    // R67：记外挂 srt 源路径（偏移导出用）——.ass 原文/空路径不算外挂 srt，导出仅此一种
+    subPath_ = (path.endsWith(".srt", Qt::CaseInsensitive) && QFile(path).exists())
+        ? path : QString();
     {
         std::lock_guard<std::mutex> lk(subMu_);
         subs_.clear();

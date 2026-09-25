@@ -1212,6 +1212,11 @@ ApplicationWindow {
             text: qsTr("连拍 8 帧 PNG（6fps）")
             onTriggered: controller.burstScreenshot(8, 6)
         }
+        // R67：字幕偏移导出（R57 挂账）——把当前时间偏移固化进 srt 文件
+        MenuItem {
+            text: qsTr("导出偏移字幕（.shifted.srt）")
+            onTriggered: resumeTip.show(controller.exportShiftedSrt())
+        }
     }
     Connections {
         target: controller

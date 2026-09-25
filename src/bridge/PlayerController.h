@@ -266,6 +266,8 @@ public:
     Q_INVOKABLE void exportCrashBundle();
     // R60：截图连拍——当前时刻起 N 帧导出 PNG 序列（帧率可选），ffmpeg image2 输出
     Q_INVOKABLE void burstScreenshot(int frames, double fps);
+    // R67：字幕偏移导出（R57 挂账）——当前外挂 srt 按 subDelay_ 平移重写落盘
+    Q_INVOKABLE QString exportShiftedSrt();
     Q_PROPERTY(double clipStart READ clipStart NOTIFY clipChanged)
     Q_PROPERTY(double clipEnd READ clipEnd NOTIFY clipChanged)
     double clipStart() const { return clipStart_; }
@@ -529,6 +531,7 @@ private:
 
     // R3 字幕（subs_ 视频线程读/主线程写，subMu_ 保护）
     std::vector<core::SubtitleEntry> subs_;
+    QString subPath_; // R67：当前外挂字幕源路径（偏移导出用；空=无外挂或内挂）
     mutable std::mutex subMu_;
     QString subtitleText_;
     bool subEnabled_ = true;
