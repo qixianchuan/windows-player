@@ -260,6 +260,8 @@ public:
     // 异步子进程，结果走 animationExported（复用 R47 提示通道）
     Q_INVOKABLE void exportClipPrecise();
     QString pickVideoEncoder() const; // R53：硬件编码器探测（nvenc>qsv>amf>libx264，一次缓存）
+    // R56：崩溃离线包一键打 zip（dmp + 版本/环境说明 → 桌面 crash-bundle-<时间>.zip）
+    Q_INVOKABLE void exportCrashBundle();
     Q_PROPERTY(double clipStart READ clipStart NOTIFY clipChanged)
     Q_PROPERTY(double clipEnd READ clipEnd NOTIFY clipChanged)
     double clipStart() const { return clipStart_; }

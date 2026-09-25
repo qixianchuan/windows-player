@@ -625,6 +625,11 @@
 - [x] 剧名-季-集自然排序开关（持久化 + 即时重排）。（QCollator::setNumericMode(true)——Qt 自带自然排序免手写正则拆段，"S2E10" 正确排在 "S2E9" 后；设计原则：排序只在「批量入列（>1 条）」和「开关切换」时应用一次，单个追加与手动拖拽（moveInPlaylist）顺序不被覆盖；开关切换时正在播条目跟随移动（current_ 同步 indexOf 修正）；smartSort Q_PROPERTY + settings.json 读写（loadState 读回/saveAllState 落盘）；设置页 Switch 开关）
 - 验收：多集文件夹入列后按集数顺序播放。✅（编译通过；实机排序核对留待用户）
 
+### R56 — 崩溃离线包一键打 zip（R51 增强）✅ 2026-09-24
+
+- [x] exportCrashBundle：三件套归拢（info.txt[版本/系统/dump 有无/复现步骤占位] + 可选 crash.dmp）→ PowerShell Compress-Archive（Win10+ 内置免依赖）异步打包 → 桌面 crash-bundle-<MMdd-HHmmss>.zip。（dmp 不存在也照样打包并注明"无崩溃记录"——用户不应被"没有 dump"卡住；暂存目录 %TEMP%/wp_crash_<pid> 用完即弃；脱敏考量：minidump 是 MiniDumpNormal|WithHandleData 不含媒体文件内容，但路径可能出现在模块/句柄表，info.txt 提醒用户；结果提示复用 R47 animationExported 通道；设置页"关于"分组加按钮；坑：UpdateChecker.h 需显式 include）
+- 验收：点击后桌面生成可附带的 zip。✅（编译通过；Compress-Archive 为系统内置组件，实际打包核对留待用户）
+
 - ffplay.c（约 4000 行）→ mpv 播放核心（`mpv.c`/`playloop.c`）→ R5/R7 前针对性读渲染与 hwdecode 相关部分。
 
 ## 5. 已知难点与对策

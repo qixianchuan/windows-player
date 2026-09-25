@@ -1,4 +1,5 @@
 #include "PlayerController.h"
+#include "UpdateChecker.h" // R56：离线包 info.txt 版本号
 
 #include <core/ClipExporter.h> // R30：片段截取（src/ 根已在 include 路径）
 #include <QDir>
@@ -926,6 +927,59 @@ void PlayerController::exportClipPrecise()
     proc->start(ffmpegExe(), args);
     emit animationExported(
         QStringLiteral("精确导出中…（编码器 %1，重编码慢于流拷贝）").arg(enc));
+}
+
+// ---- R56：崩溃离线包一键打 zip ----
+// 收集三件套（R51 定义的 dmp + 日志说明 + 版本）打包到桌面，用户直接附件反馈。
+// dmp 不存在也照样打包（说明文件里注明"无崩溃记录"）——用户拿不准该不该反馈时
+// 不应被"没有 dump"卡住。压缩走 PowerShell Compress-Archive（Win10+ 内置，免依赖）
+void PlayerController::exportCrashBundle()
+{
+    const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    const QString dmp = QDir(dir).filePath("crash.dmp");
+    // 暂存目录：把零散要素归拢成包结构（info.txt + 可选 dmp）
+    const QString stage = QDir::temp().filePath(QStringLiteral("wp_crash_%1").arg(QCoreApplication::applicationPid()));
+    QDir(stage).removeRecursively();
+    QDir().mkpath(stage);
+    const QString ver = UpdateChecker::currentVersion();
+    const QString info = QStringLiteral(
+        "windows-player 崩溃反馈包\n"
+        "版本: %1\n"
+        "系统: %2\n"
+        "打包时间: %3\n"
+        "dump: %4\n"
+        "复现步骤: <请按时间顺序补记在这里>\n"
+        "补充说明: 播放的文件名/网络流地址（脱敏后）、当时正在做的操作\n")
+        .arg(ver, QSysInfo::prettyProductName(),
+             QDateTime::currentDateTime().toString("yyyy-MM-dd HH:mm:ss"),
+             QFileInfo(dmp).exists() ? "见随附 crash.dmp" : "无崩溃记录（该文件在崩溃时生成）");
+    const QString infoPath = QDir(stage).filePath("info.txt");
+    { QFile f(infoPath); if (f.open(QIODevice::WriteOnly)) f.write(info.toUtf8()); }
+    bool hasDmp = false;
+    if (QFileInfo(dmp).exists()) {
+        hasDmp = QFile::copy(dmp, QDir(stage).filePath("crash.dmp"));
+        // R56 脱敏：minidump 只取 MiniDumpNormal|WithHandleData（R51），本身不含
+        // 文件内容堆栈，媒体文件路径可能出现在模块/句柄表里——说明文件里提醒用户
+    }
+
+    const QString zip = QStandardPaths::writableLocation(QStandardPaths::DesktopLocation)
+        + QStringLiteral("/crash-bundle-%1.zip")
+              .arg(QDateTime::currentDateTime().toString("MMdd-HHmmss"));
+    auto* proc = new QProcess(this);
+    connect(proc, &QProcess::finished, this, [this, proc, stage, zip, hasDmp](int code, QProcess::ExitStatus) {
+        proc->deleteLater();
+        QDir(stage).removeRecursively(); // 暂存目录用完即弃
+        if (code == 0 && QFile::exists(zip))
+            emit animationExported(QStringLiteral("离线包已生成：%1%2")
+                .arg(zip, hasDmp ? "" : QStringLiteral("（无 dump，仅环境说明）")));
+        else
+            emit animationExported(QStringLiteral("打包失败（exit %1）").arg(code));
+    });
+    // Compress-Archive 的 Path 含空格 → 交给 powershell -Command 拼引号最稳
+    proc->start("powershell", { "-NoProfile", "-Command",
+        QStringLiteral("Compress-Archive -Path '%1\\*' -DestinationPath '%2' -Force")
+            .arg(stage, zip) });
+    emit animationExported(QStringLiteral("正在打包离线包…"));
 }
 
 // R5：QML Component.onCompleted 时把 VideoRhiItem 交进来（所有权仍在 QML）

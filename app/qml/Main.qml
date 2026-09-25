@@ -1276,6 +1276,11 @@ ApplicationWindow {
             }
 
             Label { text: qsTr("关于"); color: Theme.accent; font.bold: true }
+            // R56：崩溃离线包一键导出（dmp + 环境说明 → 桌面 zip，随反馈提交）
+            Button {
+                text: qsTr("导出崩溃反馈包…")
+                onClicked: controller.exportCrashBundle()
+            }
             // R39：主题（亮/暗 + 强调色，运行时热切，settings.json 持久化）
             Switch {
                 text: qsTr("亮色主题")
