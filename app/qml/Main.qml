@@ -1711,6 +1711,19 @@ ApplicationWindow {
             }
 
             Label { text: qsTr("字幕"); color: Theme.accent; font.bold: true }
+            // R57：字幕时间轴偏移（对白不同步补偿；复用既有 subDelay 渲染链，持久化）
+            RowLayout {
+                width: parent.width
+                Label { text: qsTr("时间偏移"); Layout.preferredWidth: 60 }
+                Slider {
+                    id: subShiftSlider
+                    Layout.fillWidth: true
+                    from: -60; to: 60; stepSize: 0.1
+                    value: controller.subtitleDelay
+                    onMoved: controller.setSubtitleDelay(value)
+                }
+                Label { color: Theme.textDim; text: subShiftSlider.value.toFixed(1) + "s" }
+            }
             RowLayout {
                 width: parent.width
                 Label { text: qsTr("字号"); Layout.preferredWidth: 60 }

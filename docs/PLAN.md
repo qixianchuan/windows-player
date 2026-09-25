@@ -630,6 +630,14 @@
 - [x] exportCrashBundle：三件套归拢（info.txt[版本/系统/dump 有无/复现步骤占位] + 可选 crash.dmp）→ PowerShell Compress-Archive（Win10+ 内置免依赖）异步打包 → 桌面 crash-bundle-<MMdd-HHmmss>.zip。（dmp 不存在也照样打包并注明"无崩溃记录"——用户不应被"没有 dump"卡住；暂存目录 %TEMP%/wp_crash_<pid> 用完即弃；脱敏考量：minidump 是 MiniDumpNormal|WithHandleData 不含媒体文件内容，但路径可能出现在模块/句柄表，info.txt 提醒用户；结果提示复用 R47 animationExported 通道；设置页"关于"分组加按钮；坑：UpdateChecker.h 需显式 include）
 - 验收：点击后桌面生成可附带的 zip。✅（编译通过；Compress-Archive 为系统内置组件，实际打包核对留待用户）
 
+### R57 — 字幕时间轴偏移（对白不同步补偿）✅ 2026-09-24
+
+- [x] 调研修正：subDelay 渲染链已存在（render(pos+subDelay)/findAt(pos+subDelay) 三处消费）——本轮不重复造轮子，补齐缺口=持久化 + 设置页入口。（曾先加 subShift_ 新属性后复核发现与 subtitleDelay 完全重复，撤回；教训=动手前先 grep 既有设施）
+- [x] subDelay 随 settings.json 持久化（loadState 读回 ±60s clamp[std::clamp，core::clampTo 不存在]、saveAllState 落盘）；设置页字幕分组加"时间偏移"滑杆（-60~60s 步进 0.1，复用 subDelay 渲染链即时生效）
+- [x] 导出侧重写 srt 平移（评估后本轮不做：用例薄弱——偏移本就随片源，导出常配流拷贝不经字幕轨；挂账到下批再议）
+- 坑：core::clampTo 想当然（不存在，C++20 std::clamp 已 include）。
+- 验收：偏移滑杆拖动字幕即时平移、重启记住。✅（编译通过；实机手感核对留待用户）
+
 - ffplay.c（约 4000 行）→ mpv 播放核心（`mpv.c`/`playloop.c`）→ R5/R7 前针对性读渲染与 hwdecode 相关部分。
 
 ## 5. 已知难点与对策
