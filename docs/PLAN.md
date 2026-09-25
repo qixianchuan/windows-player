@@ -752,6 +752,11 @@
 - [x] 标记→导出章节文本（OBS/YouTube 兼容）。（调研：数据源=chapters()（R37，读 fmt_->chapters，TrackInfo 字段挪用 index/lang/codec）；OBS 导出设施全项目无（grep 零命中）；设计=会话级 chapter_marks_（vector<pair<double,QString>>，不持久化——章节编辑是显式操作，换片 open() 清空），markChapter 追加当前位置（3s 内同点去重防手抖），exportChapterText 排序后写 <M:SS 标题> 行（<10 分钟无前导零，YouTube 认的格式）落视频同目录 <原名>.chapters.txt；右键菜单三项（标记/导出/清空）；坑：markChapter 曾引用不存在的 resumeTipTime()——grep 证实后改内联 M:SS 格式化）
 - 验收：打几个点导出 txt，行格式可贴进 YouTube 简介。✅（编译通过；纯文本输出，实机核对留待用户）
 
+### R76 — 设置导出/导入（settings.json 迁移）✅ 2026-09-24
+
+- [x] 导出/导入实现（校验 + 热应用）+ QML 入口。（调研：readJson/writeJson 原子原语（31/39 行）、settings.json 读回走 loadState 逐键 contains 检查（198 行）、无版本字段（grep 零命中）；实现=exportSettings 完整拷贝 + schemaVersion:1 + appVersion 信息字段（导入不校验），落 Documents；importSettings 四道闸=可打开/JSON 解析（QJsonParseError）/非空对象/schemaVersion ≤1（未来版本拒绝并提示升级）→ writeJson 落盘 → loadState() 热应用（成员赋值+音频配置同步/设备刷新都在里面）→ settingsChanged 刷 QML；向后兼容免费（loadState 未知键天然忽略、缺键保留现值）；QML=设置页"关于"分组导出/导入双按钮 + importDialog FileDialog（复用既有 FileDialog 模板，file:// 前缀剥离同款））
+- 验收：导出→改乱设置→导入恢复。✅（编译通过；实机迁移核对留待用户）
+
 ### R64 — 弹幕屏蔽词 UI ✅ 2026-09-24（零代码改动——功能已存在）
 
 - [x] 调研结论：屏蔽词全链路 R26 早已建成——core::DanmakuFilter::isBlocked（发送侧过滤，改词即生效不需重拉弹幕）、dmBlockWords_ setter（词表解析一次缓存）+ saveAllState 持久化、设置页弹幕分组已有 TextArea 编辑框（onEditingFinished → setDanmakuBlockWords）。本轮 grep 用了 "dmBlockWords/blockWords" 而漏了 Q_PROPERTY 名 "danmakuBlockWords"，误判"无 UI 入口"并加了一个重复 TextArea——发现后立即撤回，工作区零 diff。教训=判断"某功能不存在"前，先把 C++/QML 两端属性名都 grep 一遍（Q_PROPERTY 名与成员名经常不同）。

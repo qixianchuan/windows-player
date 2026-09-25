@@ -308,6 +308,9 @@ public:
     Q_INVOKABLE void clearChapterMarks();       // 清空本片所有标记
     Q_INVOKABLE QString exportChapterText();    // 导出 <M:SS> 标题 行到视频同目录 .txt
     Q_INVOKABLE QVariantList chapterMarks() const; // QML 列表展示 [{pos,title}]
+    // R76：设置导出/导入（settings.json 迁移）——导出补 schemaVersion，导入校验后热应用
+    Q_INVOKABLE QString exportSettings();       // 返回提示文案（成功含路径）
+    Q_INVOKABLE QString importSettings(const QString& path); // 校验失败返回原因；成功热应用
     // R67：字幕偏移导出（R57 挂账）——当前外挂 srt 按 subDelay_ 平移重写落盘
     Q_INVOKABLE QString exportShiftedSrt();
     Q_PROPERTY(double clipStart READ clipStart NOTIFY clipChanged)

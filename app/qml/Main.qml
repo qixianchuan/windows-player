@@ -1400,6 +1400,18 @@ ApplicationWindow {
                 text: qsTr("导出崩溃反馈包…")
                 onClicked: controller.exportCrashBundle()
             }
+            // R76：设置导出/导入（迁移到别的机器/备份；导入校验 schema 后热应用）
+            RowLayout {
+                width: parent.width
+                Button {
+                    text: qsTr("导出设置…")
+                    onClicked: resumeTip.show(controller.exportSettings())
+                }
+                Button {
+                    text: qsTr("导入设置…")
+                    onClicked: importDialog.open()
+                }
+            }
             // R39：主题（亮/暗 + 强调色，运行时热切，settings.json 持久化）
             Switch {
                 text: qsTr("亮色主题")
@@ -2116,6 +2128,15 @@ ApplicationWindow {
         title: qsTr("选择视频文件")
         nameFilters: [qsTr("视频文件 (*.mp4 *.mkv *.avi *.mov *.webm *.flv *.ts)")]
         onAccepted: controller.open(selectedFile.toString().replace(/^file:\/\/\//, ""))
+    }
+
+    // R76：导入设置文件对话框——选中即校验+热应用，结果 toast
+    FileDialog {
+        id: importDialog
+        title: qsTr("导入设置")
+        nameFilters: [qsTr("设置文件 (windows-player-settings.json *.json)")]
+        onAccepted: resumeTip.show(controller.importSettings(
+            selectedFile.toString().replace(/^file:\/\/\//, "")))
     }
 
     // M5：文件夹导入——收集目录下视频文件，排序后入播放列表并开始播第一集

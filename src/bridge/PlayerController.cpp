@@ -1317,6 +1317,42 @@ QVariantList PlayerController::chapterMarks() const
     return out;
 }
 
+// ---- R76：设置导出/导入（settings.json 迁移）----
+// 导出=完整拷贝当前 settings.json + schemaVersion 标记（当前键集为 1）；
+// 导入=JSON 校验 + 版本检查 + 落盘 + loadState() 热应用（loadState 逐键 contains
+// 检查，未知键天然忽略——向后兼容就是免费的；缺键保留现值）
+QString PlayerController::exportSettings()
+{
+    QJsonObject o = readJson("settings.json");
+    o.insert("schemaVersion", 1);
+    o.insert("appVersion", UpdateChecker::currentVersion()); // 信息字段，导入不校验
+    const QString out = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation)
+        + QStringLiteral("/windows-player-settings.json");
+    QFile f(out);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        return QStringLiteral("写入失败：%1").arg(out);
+    f.write(QJsonDocument(o).toJson());
+    return QStringLiteral("已导出：%1").arg(out);
+}
+
+QString PlayerController::importSettings(const QString& path)
+{
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly))
+        return QStringLiteral("无法打开：%1").arg(path);
+    QJsonParseError pe{};
+    const QJsonObject o = QJsonDocument::fromJson(f.readAll(), &pe).object();
+    if (pe.error != QJsonParseError::NoError || o.isEmpty())
+        return QStringLiteral("不是有效的设置文件（JSON 解析失败或为空）");
+    if (o.contains("schemaVersion") && o.value("schemaVersion").toInt() > 1)
+        return QStringLiteral("文件来自更新版本（schema %1），请先升级播放器")
+            .arg(o.value("schemaVersion").toInt());
+    writeJson("settings.json", o);
+    loadState(); // 热应用：成员赋值 + 音频配置同步/设备刷新都在里面
+    emit settingsChanged(); // QML 绑定重读
+    return QStringLiteral("已导入并应用：%1").arg(path);
+}
+
 // R5：QML Component.onCompleted 时把 VideoRhiItem 交进来（所有权仍在 QML）
 void PlayerController::attachRhiItem(QQuickItem* item)
 {
