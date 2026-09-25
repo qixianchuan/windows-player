@@ -1193,7 +1193,8 @@ ApplicationWindow {
         }
     }
 
-    // R37：章节菜单（无章节时入口置灰）——点击跳到该章起始位置
+    // R37：章节菜单（无章节时入口置灰）——点击跳到该章起始位置；
+    // R86：当前章点亮（currentChapterIndex 按位置推算，-1 不点亮）
     Menu {
         id: chapterMenu
         Instantiator {
@@ -1201,12 +1202,18 @@ ApplicationWindow {
             MenuItem {
                 required property var modelData
                 text: resumeTip.fmtTime(modelData.start) + "  " + modelData.title
+                checkable: true
+                checked: modelData.index === controller.currentChapterIndex()
                 onTriggered: controller.seek(modelData.start)
             }
             onObjectAdded: (index, object) => chapterMenu.insertItem(index, object)
             onObjectRemoved: (index, object) => chapterMenu.removeItem(object)
         }
     }
+    // R86：章节导航快捷键（裸方向键已被 seek 占用，用 Shift 组合；键位表未覆盖——
+    // 章节属低频导航，先固定序列，后续并入 R35 键位表再放开改键）
+    Shortcut { sequence: "Shift+Left";  enabled: !root.keysBlocked && controller.chapterCount > 0; onActivated: controller.chapterStep(-1) }
+    Shortcut { sequence: "Shift+Right"; enabled: !root.keysBlocked && controller.chapterCount > 0; onActivated: controller.chapterStep(+1) }
 
     // R4：内挂字幕轨菜单（-1 = 关闭）
     Menu {

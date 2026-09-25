@@ -760,6 +760,11 @@
 - [x] 应用链：切预设即写回各既有 Q_PROPERTY（复用现有持久化单参数通道，不新增第二真值源）。✅（见上）
 - 验收：保存两套不同风格、切换后字幕观感即时变化、重启记住当前档。✅（编译通过；实机观感核对留待用户）
 
+### R86 — 内挂章节跳转（导航 + 高亮）✅ 2026-09-24
+
+- [x] 章节 UI 与快捷键接线。（调研：R37 已有数据源 chapters()（TrackInfo 挪用：index=章号/lang=标题/codec=起始秒整数字符串）+ 控制栏"章节"按钮 + chapterMenu 点击跳转——UI 已存在，真实缺口=无"上一章/下一章"导航与菜单当前位置高亮（全项目 grep 零命中）；实现=controller currentChapterIndex()（起始秒 ≤ position+0.5 的最后一章，无章节返回 -1）+ chapterStep(±1)（prev 标准播放器语义：章内已播 >3s 先回本章开头，再按才跳上一章；已在第一章则回片头）；QML=chapterMenu 项 checkable/checked 高亮当前章 + Shift+Left/Right 快捷键（裸方向键已被 seek 占用；chapterCount>0 才启用；键位表未覆盖——低频导航先固定序列，后续并入 R35 再放开改键））
+- 验收：有章节的片子上 Shift+Left/Right 逐章跳、菜单里当前章点亮。✅（编译通过；实机核对留待用户）
+
 ### R79 — 自动跳过片头/片尾（黑帧检测）✅ 2026-09-24
 
 - [x] open() 后台 ffmpeg blackdetect 预扫（`-vf blackdetect=d=2:pix_th=0.10`，仅前 90s + 后 60s 窗口）→ 片头黑段结束点/片尾黑段起点，结果缓存（md5 key，同 R36 模式）。（调研：seek API=PlayerController::seek/player_.seek 直接复用；后台触发点=open() 内 startBlackScan（R44 singleShot 同模式）；缓存键=md5(path).left(16)（blackCachePath，AppData/thumbs/black/*.txt "introEnd|outroStart"）；实现=startBlackScan 全异步链式（头窗口 finished 回调里再启尾窗口，避免双进程抢同一磁盘）——初版曾在回调里同步 waitForFinished×45s 重扫两窗口（会冻死 GUI 线程），自查后重写；blackdetect 日志走 stderr，进程必须 MergedChannels 否则 stdout 读不到；parseBlackLine 正则解析 + -ss 窗口 offset 还原绝对时间；网络流跳过（IO/时效）；blackScanPath_ 守护换片竞态（结果只对当前片生效））

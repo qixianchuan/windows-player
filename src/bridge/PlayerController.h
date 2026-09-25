@@ -216,6 +216,10 @@ public:
     Q_INVOKABLE QVariantList chaptersList() const;
     Q_PROPERTY(int chapterCount READ chapterCount NOTIFY tracksChanged)
     int chapterCount() const;
+    // R86：章节导航——currentChapterIndex 供菜单高亮当前位置；chapterStep(±1) 上/下一章
+    // （prev 在章内 >3s 时先回本章开头，再按一次才跳上一章——标准播放器语义）
+    Q_INVOKABLE int currentChapterIndex() const;
+    Q_INVOKABLE void chapterStep(int dir);
     // ---- R36：进度条悬停缩略图预览 ----
     // 请求某时间点的预览帧（5s 桶粒度磁盘缓存；命中立即返回路径，未命中异步抽帧后发 previewReady）
     Q_INVOKABLE QString requestPreview(const QString& path, double sec);

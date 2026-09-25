@@ -756,6 +756,50 @@ int PlayerController::chapterCount() const
     return (int)player_.chapters().size();
 }
 
+// ---- R86：章节导航 ----
+// 当前章 = 起始秒 ≤ position 的最后一章（章节边界即下一章开头）。
+// 无章节/未播放返回 -1（QML 高亮判 -1 不点亮）
+int PlayerController::currentChapterIndex() const
+{
+    const double pos = player_.position();
+    int cur = -1;
+    for (const auto& ch : player_.chapters()) {
+        const double start = QString::fromStdString(ch.codec).toDouble();
+        if (start <= pos + 0.5)
+            cur = ch.index; // chapters() 按序返回，最后命中的就是当前章
+        else
+            break;
+    }
+    return cur;
+}
+
+// dir=+1 下一章 / -1 上一章。prev 语义（标准播放器）：章内已播 >3s 先回本章开头，
+// 再按一次才真正跳上一章——不然"想重听本章"会误跳到上一章
+void PlayerController::chapterStep(int dir)
+{
+    const auto chapters = player_.chapters();
+    if (chapters.empty())
+        return;
+    const double pos = player_.position();
+    const int cur = currentChapterIndex();
+    if (dir > 0) {
+        const int next = cur + 1;
+        if (next < (int)chapters.size())
+            seek(QString::fromStdString(chapters[next].codec).toDouble());
+    } else {
+        const double curStart = cur >= 0 ? QString::fromStdString(chapters[cur].codec).toDouble() : 0.0;
+        if (cur >= 0 && pos - curStart > 3.0) {
+            seek(curStart); // 章内回开头
+            return;
+        }
+        const int prev = cur - 1;
+        if (prev >= 0)
+            seek(QString::fromStdString(chapters[prev].codec).toDouble());
+        else
+            seek(0.0); // 已在第一章：回片头
+    }
+}
+
 // ---- R30：片段截取 v1 ----
 
 void PlayerController::clipMarkStart()
