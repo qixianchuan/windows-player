@@ -232,8 +232,9 @@ public:
     // R2：最近播放
     Q_INVOKABLE void clearRecent();
     // R24 收尾：媒体库续播进度联动用——当前正在播的文件（EOF/stop 后会清空，空串即无效）。
-    // 返回的路径与媒体库条目同口径（绝对路径 + 反斜杠），可直接喂 MediaLibrary::updatePosition
-    QString currentFilePath() const { return currentPath_; }
+    // 返回的路径与媒体库条目同口径（绝对路径 + 反斜杠），可直接喂 MediaLibrary::updatePosition。
+    // R82：QML 也要调它（换片恢复旋转记忆），补 Q_INVOKABLE
+    Q_INVOKABLE QString currentFilePath() const { return currentPath_; }
     // H4：退出前显式停内核——在 engine/VideoRhiItem 析构前 join 视频线程，
     // 避免其窗口期内音频/视频线程仍回调已释放的 rhiItem_（presentYuv UAF）
     void shutdown() { player_.stop(); }
@@ -308,6 +309,10 @@ public:
     Q_INVOKABLE void clearChapterMarks();       // 清空本片所有标记
     Q_INVOKABLE QString exportChapterText();    // 导出 <M:SS> 标题 行到视频同目录 .txt
     Q_INVOKABLE QVariantList chapterMarks() const; // QML 列表展示 [{pos,title}]
+    // R82：视频旋转按片记忆（rotation.json，复用 readJson/writeJson 原子模式）——
+    // 竖拍片转一次以后自动记得；QML 换片（stateChanged）恢复、手势结束保存
+    Q_INVOKABLE double rotFor(const QString& path) const;
+    Q_INVOKABLE void saveRot(const QString& path, double deg);
     // R76：设置导出/导入（settings.json 迁移）——导出补 schemaVersion，导入校验后热应用
     Q_INVOKABLE QString exportSettings();       // 返回提示文案（成功含路径）
     Q_INVOKABLE QString importSettings(const QString& path); // 校验失败返回原因；成功热应用

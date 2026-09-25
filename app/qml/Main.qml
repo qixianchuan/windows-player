@@ -46,12 +46,16 @@ ApplicationWindow {
     property real videoZoom: 1.0   // 1~5
     property point videoPan: Qt.point(0, 0)
     property real videoRot: 0.0    // 度
+    property string rotLoadedFor: "" // R82：已恢复旋转记忆的文件（换片检测；空=未恢复）
     property bool videoTransformed: videoZoom !== 1.0 || videoRot !== 0.0
             || videoPan.x !== 0 || videoPan.y !== 0
     function resetVideoTransform() {
         videoZoom = 1.0
         videoPan = Qt.point(0, 0)
         videoRot = 0.0
+        // R82：复位 = 转正，按片记忆同步清掉（saveRot 对 <0.5° 删键）
+        if (rotLoadedFor !== "")
+            controller.saveRot(rotLoadedFor, 0)
     }
 
     function togglePip() {
@@ -734,6 +738,10 @@ ApplicationWindow {
                 if (root.videoZoom > 1.0) // 1x 时平移无意义（画面就是窗口大小）
                     root.videoPan = Qt.point(root.videoPan.x + ev.x, root.videoPan.y + ev.y)
             }
+            // R82：手势松手 = 旋转定格，按片记忆落盘（rotation.json；双击复位走
+            // resetVideoTransform 内的保存）
+            onActiveChanged: if (!active && root.rotLoadedFor !== "")
+                                 controller.saveRot(root.rotLoadedFor, root.videoRot)
         }
 
         // ---- 悬浮控制栏（R1：从 Column 底部布局改为 overlay，全屏/窗口共用） ----
@@ -1328,6 +1336,15 @@ ApplicationWindow {
     Connections {
         target: controller
         function onAnimationExported(msg) { resumeTip.show(msg) }
+        // R82：换片恢复旋转记忆——stateChanged 在 open 时发射，但暂停/播放也发；
+        // 用 rotLoadedFor 检测路径变化，只有真换片才覆写 videoRot（不干扰手势中间态）
+        function onStateChanged() {
+            const p = controller.currentFilePath()
+            if (p === "" || p === root.rotLoadedFor)
+                return
+            root.rotLoadedFor = p
+            root.videoRot = controller.rotFor(p)
+        }
     }
 
     // R18：设置页（改动即生效并落盘）

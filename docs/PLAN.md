@@ -757,6 +757,11 @@
 - [x] 调研证伪前提 + 顺带修复真实质量缺口。（调研：adjust 四参数应用在 HDR/SDR 汇合**之后**（shader 84~92 行 HDR 分支无 early-return，96~101 行 adjust 随后），亮度滑杆对 HDR 本就生效——R81 规划前提"现只作用 SDR"不成立；但发现真实缺口=HDR 路径亮度是 tonemap 后加法，会把已压到 1.0 的高光直接裁平（拉亮=削平高光），SDR 无此问题（0~1 内有下压空间）；实现=亮度分双语义——HDR 在 tonemapSDR **前**作曝光（lin *= pow(2, adjust.x)，±1 档，高光经 Reinhard 缓滚不被裁平），main 里 SDR 保持加法、HDR 跳过亮度项（hdrMode>0.5 ? 0 : adjust.x）；对比度/饱和度/色温维持汇合后单路径（对 HDR 无害））
 - 验收：HDR 片段拉亮高光不死白、SDR 行为无回归。✅（编译通过；曝光/Reinhard 为标准 tone mapping 组合，实机观感核对留待用户）
 
+### R82 — 视频旋转持久化（按片记忆）✅ 2026-09-24
+
+- [x] rotation.json 按片记忆 + 保存/恢复接线。（调研：videoRot 是 QML root 会话态（R50 PinchHandler 变更/双击复位），换片后手势归零——竖拍片每次重转；currentFilePath() 无 NOTIFY 且非 Q_INVOKABLE（QML 调不到），但 stateChanged 在 open 时发射可作换片钩子；readJson/writeJson 原子原语直接复用；实现=controller rotFor/saveRot（rotation.json，path→度数 ±180 clamp；|deg|<0.5 删键防碎片——大多数片是 0，表不该膨胀；归零且无记录免写）+ currentFilePath 补 Q_INVOKABLE；QML 接线四处=rotLoadedFor 属性（换片检测，暂停/播放也发 stateChanged 但路径不变不覆写——不干扰手势中间态）、onStateChanged 恢复（真换片才 rotFor 覆写）、PinchHandler onActiveChanged 松手保存（旋转定格即落盘）、resetVideoTransform 复位时 saveRot(path,0)（走删键路径）；坑：currentFilePath 忘标 Q_INVOKABLE（C++ 可见≠QML 可见））
+- 验收：竖拍片转一次重启自动转正、双击复位后记忆清除。✅（编译通过；实机核对留待用户）
+
 ### R71 — 进度条缩略图预览（hover 连续条）✅ 2026-09-24（零代码改动——核心价值已被 R36 覆盖）
 
 - [x] 调研结论：R36 已实现进度条 hover 单帧预览全链路——5 秒桶磁盘缓存（md5 key）+ 异步 ffmpeg 单实例队列（只保留最新请求）+ QML hoverFrac→requestPreview 映射 + previewPopup 弹层（缩略图+时间）+ R44 200MB 缓存上限。R71 规划的 tile 精灵图方案（整文件预生成 N 格拼图）边际收益仅"一次看多帧"，代价是全文件预生成时长（长视频分钟级）+ 缓存失效管理 + 与 R36 双轨并存复杂度——价值/成本不成比例，转零代码轮顺延。教训=规划批次时先对照既有轮次清单（README 迭代表已列"悬停缩略图"），重叠项在规划阶段就该砍掉。

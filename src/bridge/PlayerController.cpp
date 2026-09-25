@@ -1442,6 +1442,33 @@ QVariantList PlayerController::chapterMarks() const
     return out;
 }
 
+// ---- R82：视频旋转按片记忆 ----
+// R50 的 videoRot 是 QML 会话态，换片归零——竖拍片每次打开都要重转很烦。
+// rotation.json 记 path→度数（±180 clamp，|deg|<0.5 视为 0 并删键防碎片）；
+// QML 换片（stateChanged）取值恢复，PinchHandler 松手/双击复位时保存
+double PlayerController::rotFor(const QString& path) const
+{
+    if (path.isEmpty())
+        return 0.0;
+    return std::clamp(readJson("rotation.json").value(path).toDouble(), -180.0, 180.0);
+}
+
+void PlayerController::saveRot(const QString& path, double deg)
+{
+    if (path.isEmpty())
+        return;
+    deg = std::clamp(deg, -180.0, 180.0);
+    QJsonObject o = readJson("rotation.json");
+    if (std::abs(deg) < 0.5) {
+        if (!o.contains(path))
+            return; // 归零且本就无记录：免写
+        o.remove(path); // 转正了就删键（大多数片是 0，表别无限膨胀）
+    } else {
+        o.insert(path, deg);
+    }
+    writeJson("rotation.json", o);
+}
+
 // ---- R76：设置导出/导入（settings.json 迁移）----
 // 导出=完整拷贝当前 settings.json + schemaVersion 标记（当前键集为 1）；
 // 导入=JSON 校验 + 版本检查 + 落盘 + loadState() 热应用（loadState 逐键 contains
