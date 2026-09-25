@@ -752,6 +752,11 @@
 - [x] Drawer 搜索框（内存过滤 + 300ms 防抖）+ 过滤态索引安全。（调研：播放列表 Drawer=playlistDrawer 内 ListView，delegate 点击用 playAt(index)——index 是 ListView 过滤后索引，直接过滤 model 会点击错位，**过滤条目必须携带原始索引**；连播（onEof/上/下集）按全列表 currentIndex 推进——过滤应只影响显示，纯 QML view-only 方案零 C++ 改动；实现=plSearchBox TextField 300ms 防抖（输入过程不重排）→ filterApplied；ListView 加 filtered 只读属性（数组 {p,i}，p=路径 i=原始索引，小写 includes 包含匹配）；delegate 八处索引改引 model.i/model.p（点击/收藏/探测/高亮/拖拽目标）；过滤态禁拖拽（显示序≠存储序，拖了会错位——moveInPlaylist 收到的 to 是显示索引）+ onReleased 双保险；标题"播放列表 M/N"显示过滤态）
 - 验收：过滤后点击条目播对片、清空过滤恢复全列表、连播不被过滤打断。✅（编译通过；纯 QML 改动，实机核对留待用户）
 
+### R81 — HDR 亮度微调 ✅ 2026-09-24
+
+- [x] 调研证伪前提 + 顺带修复真实质量缺口。（调研：adjust 四参数应用在 HDR/SDR 汇合**之后**（shader 84~92 行 HDR 分支无 early-return，96~101 行 adjust 随后），亮度滑杆对 HDR 本就生效——R81 规划前提"现只作用 SDR"不成立；但发现真实缺口=HDR 路径亮度是 tonemap 后加法，会把已压到 1.0 的高光直接裁平（拉亮=削平高光），SDR 无此问题（0~1 内有下压空间）；实现=亮度分双语义——HDR 在 tonemapSDR **前**作曝光（lin *= pow(2, adjust.x)，±1 档，高光经 Reinhard 缓滚不被裁平），main 里 SDR 保持加法、HDR 跳过亮度项（hdrMode>0.5 ? 0 : adjust.x）；对比度/饱和度/色温维持汇合后单路径（对 HDR 无害））
+- 验收：HDR 片段拉亮高光不死白、SDR 行为无回归。✅（编译通过；曝光/Reinhard 为标准 tone mapping 组合，实机观感核对留待用户）
+
 ### R71 — 进度条缩略图预览（hover 连续条）✅ 2026-09-24（零代码改动——核心价值已被 R36 覆盖）
 
 - [x] 调研结论：R36 已实现进度条 hover 单帧预览全链路——5 秒桶磁盘缓存（md5 key）+ 异步 ffmpeg 单实例队列（只保留最新请求）+ QML hoverFrac→requestPreview 映射 + previewPopup 弹层（缩略图+时间）+ R44 200MB 缓存上限。R71 规划的 tile 精灵图方案（整文件预生成 N 格拼图）边际收益仅"一次看多帧"，代价是全文件预生成时长（长视频分钟级）+ 缓存失效管理 + 与 R36 双轨并存复杂度——价值/成本不成比例，转零代码轮顺延。教训=规划批次时先对照既有轮次清单（README 迭代表已列"悬停缩略图"），重叠项在规划阶段就该砍掉。

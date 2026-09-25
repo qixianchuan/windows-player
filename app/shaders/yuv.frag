@@ -57,6 +57,9 @@ vec3 tonemapSDR(vec3 lin)
     // （流媒体 HDR10 常见母版白点）；R28 的固定 ×2（≈200nit 目标）对高亮场景
     // 高光压缩过猛、对暗场景又提不动，真白点让映射随内容自适应
     float srcPeak = ci.maxLum > 0.0 ? ci.maxLum : 1000.0;
+    // R81：HDR 亮度=曝光——tonemap 前缩放线性光（±1 档），高光经 Reinhard 缓滚
+    // 不被裁平；SDR 路径维持汇合后的加法（见 main 里的分派）
+    lin *= pow(2.0, ci.adjust.x);
     lin *= srcPeak / 100.0; // 压到 SDR 参考白 ~100nit
     return lin / (1.0 + lin); // Reinhard
 }
@@ -92,8 +95,11 @@ void main()
         rgb = tonemapSDR(rgb);               // 亮度压缩进 SDR
     }
 
-    // R29：亮度/对比度/饱和度/色温（SDR 与 HDR 汇合后的最终 RGB 上做，实时生效）
-    rgb = (rgb - 0.5) * ci.adjust.y + 0.5 + ci.adjust.x;      // 对比度 + 亮度
+    // R29：亮度/对比度/饱和度/色温（SDR 与 HDR 汇合后的最终 RGB 上做，实时生效）。
+    // R81：亮度分双语义——SDR 走加法；HDR 的亮度已在 tonemap 前作曝光（tonemap 后
+    // 再加法会把已压到 1.0 的高光直接裁平），此处对 HDR 跳过亮度项
+    rgb = (rgb - 0.5) * ci.adjust.y + 0.5
+        + (ci.hdrMode > 0.5 ? 0.0 : ci.adjust.x);              // 对比度 + 亮度（HDR 亮度=曝光）
     rgb = clamp(rgb, 0.0, 1.0);
     float gray = dot(rgb, vec3(0.299, 0.587, 0.114));
     rgb = clamp(mix(vec3(gray), rgb, ci.adjust.z), 0.0, 1.0); // 饱和度
