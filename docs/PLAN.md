@@ -762,6 +762,11 @@
 - [x] rotation.json 按片记忆 + 保存/恢复接线。（调研：videoRot 是 QML root 会话态（R50 PinchHandler 变更/双击复位），换片后手势归零——竖拍片每次重转；currentFilePath() 无 NOTIFY 且非 Q_INVOKABLE（QML 调不到），但 stateChanged 在 open 时发射可作换片钩子；readJson/writeJson 原子原语直接复用；实现=controller rotFor/saveRot（rotation.json，path→度数 ±180 clamp；|deg|<0.5 删键防碎片——大多数片是 0，表不该膨胀；归零且无记录免写）+ currentFilePath 补 Q_INVOKABLE；QML 接线四处=rotLoadedFor 属性（换片检测，暂停/播放也发 stateChanged 但路径不变不覆写——不干扰手势中间态）、onStateChanged 恢复（真换片才 rotFor 覆写）、PinchHandler onActiveChanged 松手保存（旋转定格即落盘）、resetVideoTransform 复位时 saveRot(path,0)（走删键路径）；坑：currentFilePath 忘标 Q_INVOKABLE（C++ 可见≠QML 可见））
 - 验收：竖拍片转一次重启自动转正、双击复位后记忆清除。✅（编译通过；实机核对留待用户）
 
+### R83 — 拖拽转发到已有实例 ✅ 2026-09-24
+
+- [x] 任务栏图标拖拽（WM_DROPFILES）+ 语义对齐 QML DropArea。（调研：R21-1 已有完整单实例栈（互斥量 + WM_COPYDATA 转发 + FileForwardFilter 接收 open），QML DropArea 窗内拖入路径完整（字幕/文件夹/单文件/多文件四分支）——真实缺口=shellapi/DragQueryFile 零命中：窗口未启 DragAcceptFiles，拖文件到任务栏图标（窗口最小化时的唯一拖拽入口）无任何反应；实现=main_win 启用 DragAcceptFiles + FileForwardFilter 加 WM_DROPFILES 分支（DragQueryFileW 逐条取，+1 容 null 终结符；语义对齐 QML 侧——srt/ass/ssa 装字幕、目录 lsDir 展开、视频 open；完成后 show/raise/activate——最小化拖拽必须有可见反馈），复用第二实例转发同一套 open/入列逻辑；多文件=open 第一个 + addToPlaylist 追加其余（保守不清理现有列表，与 QML 侧 clearPlaylist+全量入列不同口径——任务栏拖拽场景更可能想保留）；双触发安全性=窗口可见时拖入客户区 OLE 目标优先，WM_DROPFILES 只在任务栏/非客户区路径投递；坑：QFileInfo 后缀不带点（".srt" 判定需 suffix() 而非扩展名字符串））
+- 验收：最小化状态下拖视频到任务栏图标即打开并前置。✅（编译通过；shell 投递行为需实机核对，留待用户）
+
 ### R71 — 进度条缩略图预览（hover 连续条）✅ 2026-09-24（零代码改动——核心价值已被 R36 覆盖）
 
 - [x] 调研结论：R36 已实现进度条 hover 单帧预览全链路——5 秒桶磁盘缓存（md5 key）+ 异步 ffmpeg 单实例队列（只保留最新请求）+ QML hoverFrac→requestPreview 映射 + previewPopup 弹层（缩略图+时间）+ R44 200MB 缓存上限。R71 规划的 tile 精灵图方案（整文件预生成 N 格拼图）边际收益仅"一次看多帧"，代价是全文件预生成时长（长视频分钟级）+ 缓存失效管理 + 与 R36 双轨并存复杂度——价值/成本不成比例，转零代码轮顺延。教训=规划批次时先对照既有轮次清单（README 迭代表已列"悬停缩略图"），重叠项在规划阶段就该砍掉。

@@ -18,6 +18,8 @@
 #ifdef Q_OS_WIN
 #include <windows.h>
 #include <shobjidl.h>
+#include <shellapi.h> // R83：DragAcceptFiles/DragQueryFileW（任务栏图标拖拽）
+#include <QFileInfo>  // R83：后缀/目录判定
 #include <shlobj.h>
 #include <propvarutil.h>
 #include <propsys.h>
@@ -132,6 +134,43 @@ public:
     {
         if (type != "windows_generic_MSG") return false;
         MSG* m = static_cast<MSG*>(msg);
+        // R83：拖到任务栏图标（窗口最小化时的唯一拖拽入口）——DragAcceptFiles 启用后，
+        // shell 对无 OLE 落点的位置投递 WM_DROPFILES 到主窗口。语义对齐 QML DropArea
+        // （字幕装载/文件夹展开/视频 open+入列）；完成后前置窗口——最小化拖拽必须有
+        // 可见反馈。窗口可见时拖入客户区仍走 QML DropArea（OLE 目标优先，不双触发）
+        if (m->message == WM_DROPFILES && m->hwnd == (HWND)win_->winId()) {
+            HDROP hd = reinterpret_cast<HDROP>(m->wParam);
+            const UINT n = DragQueryFileW(hd, 0xFFFFFFFF, nullptr, 0);
+            QStringList videos;
+            for (UINT i = 0; i < n; ++i) {
+                const UINT len = DragQueryFileW(hd, i, nullptr, 0);
+                if (len == 0) continue;
+                std::wstring buf(len + 1, L'\0'); // +1 容 null 终结符
+                DragQueryFileW(hd, i, buf.data(), len + 1);
+                const QString path = QString::fromWCharArray(buf.data());
+                if (QFileInfo(path).isDir()) {
+                    videos << controller_->lsDir(
+                        path, {".mp4", ".mkv", ".avi", ".mov", ".webm", ".flv", ".ts"});
+                    continue;
+                }
+                const QString ext = QFileInfo(path).suffix().toLower();
+                if (ext == "srt" || ext == "ass" || ext == "ssa")
+                    controller_->loadSubtitle(path);
+                else
+                    videos << path;
+            }
+            DragFinish(hd);
+            if (!videos.isEmpty()) {
+                controller_->open(videos.first());
+                if (videos.size() > 1)
+                    controller_->addToPlaylist(videos.mid(1)); // 追加不清理——保守不丢现有列表
+            }
+            win_->show();
+            win_->raise();
+            win_->requestActivate();
+            if (result) *result = 0;
+            return true;
+        }
         if (m->message != WM_COPYDATA || m->hwnd != (HWND)win_->winId())
             return false;
         auto* cd = reinterpret_cast<COPYDATASTRUCT*>(m->lParam);
@@ -638,6 +677,9 @@ int main(int argc, char* argv[])
     // R21-1：首实例安装 WM_COPYDATA 接收器（互斥量句柄故意不关，守住进程生命周期）
     auto* main_win = qobject_cast<QQuickWindow*>(engine.rootObjects().first());
     if (main_win) {
+        // R83：启用任务栏图标拖拽——shell 投递 WM_DROPFILES，经上方 FileForwardFilter
+        // 走与第二实例转发同一套 open/入列/前置逻辑（QML DropArea 只覆盖窗口内拖入）
+        DragAcceptFiles((HWND)main_win->winId(), TRUE);
         static FileForwardFilter* forward_filter = nullptr;
         forward_filter = new FileForwardFilter(&controller, main_win);
         app.installNativeEventFilter(forward_filter);
