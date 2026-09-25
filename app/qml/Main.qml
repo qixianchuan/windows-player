@@ -1161,6 +1161,38 @@ ApplicationWindow {
             width: parent.width
             spacing: 10
 
+            // R49：播放历史统计（全本地）——Top10 按累计观看时长排序
+            Label { text: qsTr("观看统计"); color: Theme.accent; font.bold: true }
+            Repeater {
+                model: controller.statsTop(10)
+                delegate: RowLayout {
+                    width: parent.width
+                    Label {
+                        Layout.fillWidth: true
+                        color: Theme.text
+                        font.pixelSize: 11
+                        elide: Text.ElideMiddle
+                        text: (index + 1) + ". " + modelData.title
+                    }
+                    Label {
+                        color: modelData.finished ? Theme.ok : Theme.textDim
+                        font.pixelSize: 10
+                        text: {
+                            const m = Math.round(modelData.seconds / 60)
+                            const h = Math.floor(m / 60)
+                            return (h > 0 ? h + "h" : "") + (m % 60) + "m × " + modelData.count
+                                  + (modelData.finished ? " ✓" : "")
+                        }
+                    }
+                }
+            }
+            Label {
+                visible: controller.statsTop(10).length === 0
+                color: Theme.textDim
+                font.pixelSize: 11
+                text: qsTr("暂无记录（播放即自动统计）")
+            }
+
             Label { text: qsTr("关于"); color: Theme.accent; font.bold: true }
             // R39：主题（亮/暗 + 强调色，运行时热切，settings.json 持久化）
             Switch {

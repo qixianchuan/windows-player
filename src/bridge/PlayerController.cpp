@@ -13,6 +13,7 @@
 #include <QFileSystemWatcher>
 #include <QProcess>
 #include <QCryptographicHash>
+#include <QDateTime>
 #include <algorithm>
 #include <cmath>
 
@@ -162,6 +163,14 @@ PlayerController::PlayerController(QObject* parent)
     loadState(); // R2：启动恢复设置
     // R44：启动后台预清理预览缓存（singleShot 排到事件循环，不拖慢启动）
     QTimer::singleShot(5000, this, [this] { enforcePreviewCacheLimit(); });
+
+    // R49：播放历史统计——10s 心跳累积观看时长（暂停不计时），stats.json 落盘走
+    // readJson/writeJson 原子模式（与 resume.json 同构）。全本地数据，无网络上报
+    stats_ = readJson("stats.json");
+    statsTimer_ = new QTimer(this);
+    statsTimer_->setInterval(10000);
+    connect(statsTimer_, &QTimer::timeout, this, &PlayerController::statsHeartbeat);
+    statsTimer_->start();
 #ifdef HAVE_LIBASS
     // R25：libass 渲染器。放在 loadState() 之后才能把持久化的 subScale_/subOffsetY_ 一并应用。
     // 字体走 Windows 字体目录 + 自动挑一个中文可用的兜底字体（provider=NONE 时兜底字体必填）。
@@ -300,6 +309,15 @@ bool PlayerController::open(const QString& path)
     player_.start();
     currentPath_ = path;
     pushRecent(path);
+    // R49：打开即计一次播放（心跳只累积时长，次数在此记录）
+    {
+        const QString key = QDir::toNativeSeparators(path);
+        QJsonObject e = stats_.value(key).toObject();
+        e.insert("count", e.value("count").toInt() + 1);
+        e.insert("last", (qint64)QDateTime::currentSecsSinceEpoch());
+        stats_.insert(key, e);
+        saveStats();
+    }
     clearInternalSubs(); // 新文件的内挂字幕缓存从零开始（含 libass 侧）
     danmaku_.matchAndFetch(path); // R19：自动匹配弹幕
     loadBookmarksFor(path); // R37：恢复本书签列表
@@ -1206,6 +1224,56 @@ void PlayerController::rememberPosition(const QString& path, double pos, double 
         o = QJsonObject{};
     o.insert(path, pos);
     writeJson("resume.json", o);
+}
+
+// ---- R49：播放历史统计（全本地）----
+void PlayerController::statsHeartbeat()
+{
+    // 只在"真在播"时累积：没开文件/暂停/已 EOF 都不算观看时长
+    if (currentPath_.isEmpty() || !isPlaying() || isPaused())
+        return;
+    const QString key = QDir::toNativeSeparators(currentPath_);
+    QJsonObject e = stats_.value(key).toObject();
+    const double pos = player_.position();
+    const double dur = player_.duration();
+    e.insert("count", e.value("count").toInt() + 0); // count 在 open 时已加，心跳不动
+    e.insert("seconds", e.value("seconds").toDouble() + 10.0); // 心跳间隔
+    if (pos > e.value("maxPos").toDouble())
+        e.insert("maxPos", pos);
+    if (dur > 0)
+        e.insert("duration", dur);
+    if (dur > 0 && pos >= dur - 5.0)
+        e.insert("finished", true); // 看到（几乎）结尾 → 记完成
+    e.insert("last", (qint64)QDateTime::currentSecsSinceEpoch());
+    stats_.insert(key, e);
+    saveStats();
+}
+
+void PlayerController::saveStats()
+{
+    writeJson("stats.json", stats_);
+}
+
+QVariantList PlayerController::statsTop(int n) const
+{
+    QVariantList out;
+    // {path, seconds} 展开排序（条目量级几百，直接选择排序足够）
+    std::vector<std::pair<QString, double>> ranked;
+    for (auto it = stats_.begin(); it != stats_.end(); ++it)
+        ranked.emplace_back(it.key(), it.value().toObject().value("seconds").toDouble());
+    std::sort(ranked.begin(), ranked.end(),
+              [](const auto& a, const auto& b) { return a.second > b.second; });
+    for (int i = 0; i < (int)ranked.size() && i < n; ++i) {
+        const QJsonObject e = stats_.value(ranked[i].first).toObject();
+        QVariantMap m;
+        m.insert("path", ranked[i].first);
+        m.insert("title", QFileInfo(ranked[i].first).fileName());
+        m.insert("count", e.value("count").toInt());
+        m.insert("seconds", ranked[i].second);
+        m.insert("finished", e.value("finished").toBool());
+        out.append(m);
+    }
+    return out;
 }
 
 void PlayerController::saveAllState()

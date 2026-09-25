@@ -158,6 +158,8 @@ public:
     Q_INVOKABLE bool isFavorite(const QString& path) const { return favorites_.contains(path); }
     // R32：文件夹模式监视——整目录入列时调用；新视频文件落盘自动追加进列表
     Q_INVOKABLE void watchFolder(const QString& dir);
+    // R49：播放历史统计（全本地 stats.json）——TopN 按累计观看秒排序
+    Q_INVOKABLE QVariantList statsTop(int n) const;
     // ---- R35：键位自定义 ----
     Q_INVOKABLE QString hotkeySequence(const QString& action) const
     {
@@ -509,6 +511,11 @@ private:
     QVariantList bookmarks_;
     // R32：收藏集合（置顶分组；settings.json 持久化）
     QSet<QString> favorites_;
+    // R49：播放历史统计（stats.json 全本地，无网络上报）
+    QTimer* statsTimer_ = nullptr; // 10s 心跳：播放中累积观看秒
+    QJsonObject stats_;            // path -> {count, seconds, maxPos, duration, last, finished}
+    void statsHeartbeat(); // 心跳：播放中累积 10s 观看时长 + 更新位置/完成度
+    void saveStats();      // stats.json 原子落盘（readJson/writeJson 同模式）
     // R35：键位表（action→sequence；空 = 用默认）与捕获态
     QHash<QString, QString> hotkeys_;
     QString captureAction_; // 非空 = 正在为该 action 捕获下一个按键

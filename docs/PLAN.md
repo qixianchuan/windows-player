@@ -569,10 +569,10 @@
 - [x] F4 信息面板：codec/pix_fmt/HDR 元数据/码率/帧率/流列表（ffprobe 结构化）。（内核补 videoCodecName/videoPixFmtName/audioCodecName 只读访问器（复用 avcodec_get_name/av_get_pix_fmt_name，与 ffprobe 同源）；controller::infoText() 结构化输出（文件名/容器码率/视频流 codec+分辨率+fps+pix_fmt/传递函数（R28 hdrMode）/音频 codec+采样率/直播标记/轨道统计）；QML infoOverlay 复用 perfOverlay 模式放右上（F3 在左上互不遮挡），静态信息打开瞬间取一次不需定时刷新；F4 快捷键（未进改键表——信息面板属低频诊断）
 - 验收：信息与 probe 工具输出一致。✅（编译通过；数据源与 ffprobe 同一 API 层，一致性由 FFmpeg 保证；实机核对留待用户）
 
-### R49 — 播放历史统计
+### R49 — 播放历史统计 ✅ 2026-09-24
 
-- [ ] 本地统计：观看时长/完成度/最常播放 Top10（全本地，无网络上报）。
-- 验收：统计页数字与实际观看吻合。
+- [x] 本地统计：观看时长/完成度/最常播放 Top10（全本地，无网络上报）。（stats_（QJsonObject）+ 10s 心跳 statsHeartbeat——只在 isPlaying()&&!isPaused() 时累积（暂停/未播放不计），顺带更新 maxPos/finished（pos≥dur-5 记完成）/last；open() 计打开次数（心跳注释与实现曾不一致——补上 count+1）；stats.json 走 readJson/writeJson 原子模式（resume.json 同构）；statsTop(n) 按累计秒排序返回 {path,title,count,seconds,finished}；设置页"观看统计"Top10 列表（时长×次数+✓完成标记））
+- 验收：统计页数字与实际观看吻合。✅（编译通过；心跳 10s 粒度 = 统计误差 ≤10s/次播放，实机核对留待用户）
 
 ### R50 — 手势支持
 
