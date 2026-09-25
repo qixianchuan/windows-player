@@ -50,6 +50,33 @@ std::string stripTags(const std::string& s)
     return out;
 }
 
+// R63：剥离 ASS 覆盖块里的 \fn 字体切换（其余标签 \k/\pos/\i 原样透传给 libass）。
+// 理由：srt 来源不可信，\fn 可指定任意字体名触发字体回退路径注入（缺字体时的
+// 加载行为不受我们控制）；且我们的渲染字体统一由 defaultFontFile 提供，
+// 允许 \fn 会破坏样式一致性。整块 {...} 内逐标签扫描，只删 fn 段
+std::string stripFontTags(const std::string& s)
+{
+    std::string out;
+    out.reserve(s.size());
+    bool in_block = false; // 在 {...} 内
+    bool in_fn = false;    // 正在删一个 \fnXXX 段
+    for (size_t i = 0; i < s.size(); ++i) {
+        const char c = s[i];
+        if (c == '{') { in_block = true; in_fn = false; out += c; continue; }
+        if (c == '}') { in_block = false; in_fn = false; out += c; continue; }
+        if (in_block && i + 1 < s.size() && c == '\\' && (s[i + 1] == 'f' || s[i + 1] == 'F')
+            && i + 2 < s.size() && (s[i + 2] == 'n' || s[i + 2] == 'N')) {
+            in_fn = true; // \fn（以及误写的 \FN）开头：跳过直到块内下一个 \ 或 }
+            i += 2;
+            continue;
+        }
+        if (in_fn && c == '\\') { in_fn = false; } // 新标签开始，恢复正常透传
+        if (!in_fn)
+            out += c;
+    }
+    return out;
+}
+
 } // namespace
 
 std::vector<SubtitleEntry> SrtParser::parse(const std::string& content)
@@ -92,7 +119,7 @@ std::vector<SubtitleEntry> SrtParser::parse(const std::string& content)
         std::string body;
         while (i < lines.size() && !trim(lines[i]).empty()) {
             if (!body.empty()) body += '\n';
-            body += stripTags(trim(lines[i]));
+            body += stripFontTags(stripTags(trim(lines[i]))); // HTML 标签 + \fn 字体注入（R63），其余 ASS 标签透传
             ++i;
         }
         if (!body.empty())
