@@ -2393,9 +2393,26 @@ ApplicationWindow {
                     }
                 }
                 Label {
-                    text: qsTr("播放列表 (%1)").arg(controller.playlist.length)
+                    text: listView.filterApplied === ""
+                          ? qsTr("播放列表 (%1)").arg(controller.playlist.length)
+                          : qsTr("播放列表 %1/%2").arg(listView.filtered.length).arg(controller.playlist.length)
                     color: Theme.text
                     font.bold: true
+                }
+
+                // R80：播放列表过滤输入——300ms 防抖后才改 filterApplied（输入过程不重排）；
+                // 空串 = 不过滤
+                TextField {
+                    id: plSearchBox
+                    width: parent.width
+                    placeholderText: qsTr("按文件名过滤…")
+                    font.pixelSize: 12
+                    onTextChanged: plFilterTimer.restart()
+                    Timer {
+                        id: plFilterTimer
+                        interval: 300
+                        onTriggered: listView.filterApplied = plSearchBox.text.trim().toLowerCase()
+                    }
                 }
 
                 ListView {
@@ -2403,14 +2420,27 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     clip: true
-                    model: controller.playlist
+                    // R80：view-only 过滤——filtered 携带原始索引 i，点击/收藏/探测全走
+                    // model.i / model.p；连播（onEof/上下集）仍按全列表 currentIndex 推进，
+                    // 过滤只影响显示。拖拽在过滤态禁用（显示序≠存储序，拖了会错位）
+                    property string filterApplied: ""
+                    readonly property var filtered: {
+                        const f = filterApplied
+                        const pl = controller.playlist
+                        const out = []
+                        for (let i = 0; i < pl.length; ++i)
+                            if (f === "" || pl[i].toLowerCase().includes(f))
+                                out.push({ p: pl[i], i: i })
+                        return out
+                    }
+                    model: filtered
                     spacing: 2
                     delegate: Rectangle {
                         id: plItem
                         width: listView.width
                         height: 36
                         radius: 4
-                        color: index === controller.currentIndex ? Theme.surfaceHi : Theme.surface2
+                        color: model.i === controller.currentIndex ? Theme.surfaceHi : Theme.surface2
                         // R32：拖拽中高亮插放位置
                         opacity: plDrag.active ? 0.4 : 1.0
                         Label {
@@ -2419,12 +2449,12 @@ ApplicationWindow {
                             anchors.verticalCenter: parent.verticalCenter
                             width: parent.width - 60
                             elide: Text.ElideMiddle
-                            color: index === controller.currentIndex ? Theme.accent : Theme.text
-                            text: modelData.substring(modelData.lastIndexOf("/") + 1)
+                            color: model.i === controller.currentIndex ? Theme.accent : Theme.text
+                            text: model.p.substring(model.p.lastIndexOf("/") + 1)
                         }
                         // R65：媒体信息列（时长·分辨率）——delegate 出现时惰性探测，
                         // 缓存命中显示；未完成不占位（空串隐藏，完成后代数变化自动刷出）
-                        Component.onCompleted: controller.mediaInfoBrief(modelData)
+                        Component.onCompleted: controller.mediaInfoBrief(model.p)
                         Label {
                             anchors.right: parent.right
                             anchors.rightMargin: 40
@@ -2432,7 +2462,7 @@ ApplicationWindow {
                             color: Theme.textDim
                             font.pixelSize: 10
                             visible: text !== ""
-                            text: controller.mediaInfoCached(modelData)
+                            text: controller.mediaInfoCached(model.p)
                         }
                         // R32：收藏星标（收藏条目置顶分组）
                         Button {
@@ -2441,27 +2471,28 @@ ApplicationWindow {
                             anchors.verticalCenter: parent.verticalCenter
                             width: 28; height: 28
                             flat: true
-                            text: controller.isFavorite(modelData) ? "★" : "☆"
+                            text: controller.isFavorite(model.p) ? "★" : "☆"
                             font.pixelSize: 14
-                            onClicked: controller.toggleFavorite(modelData)
+                            onClicked: controller.toggleFavorite(model.p)
                         }
                         MouseArea {
                             id: plMouse
                             anchors.fill: parent
-                            onClicked: controller.playAt(index)
-                            // R32：按住拖动换位（超过 8px 才算拖，免得点击误触）
-                            drag.target: plItem
+                            // R80：点击播原始索引（过滤显示不打乱真实顺序）
+                            onClicked: controller.playAt(model.i)
+                            // R32：按住拖动换位（超过 8px 才算拖，免得点击误触）；过滤态禁拖（显示序≠存储序）
+                            drag.target: listView.filterApplied === "" ? plItem : null
                             drag.axis: Drag.YAxis
                             drag.minimumX: 0; drag.maximumX: 0
                             drag.minimumY: 0; drag.maximumY: 0
                             onPressed: plDrag.y0 = mouseY
                             onMouseYChanged: if (plMouse.drag.active) plDrag.dy = mouseY - plDrag.y0
                             onReleased: {
-                                if (Math.abs(plDrag.dy) > 24) {
+                                if (listView.filterApplied === "" && Math.abs(plDrag.dy) > 24) {
                                     const rowH = 38 // 36 高 + 2 间距
                                     const steps = Math.round(plDrag.dy / rowH)
-                                    const to = Math.max(0, Math.min(controller.playlist.length, index + steps + (steps > 0 ? 1 : 0)))
-                                    if (to !== index) controller.moveInPlaylist(index, to)
+                                    const to = Math.max(0, Math.min(controller.playlist.length, model.i + steps + (steps > 0 ? 1 : 0)))
+                                    if (to !== model.i) controller.moveInPlaylist(model.i, to)
                                 }
                                 plDrag.dy = 0
                             }
