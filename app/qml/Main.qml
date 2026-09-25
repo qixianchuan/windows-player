@@ -1228,10 +1228,10 @@ ApplicationWindow {
             onObjectRemoved: (index, object) => chapterMenu.removeItem(object)
         }
     }
-    // R86：章节导航快捷键（裸方向键已被 seek 占用，用 Shift 组合；键位表未覆盖——
-    // 章节属低频导航，先固定序列，后续并入 R35 键位表再放开改键）
-    Shortcut { sequence: "Shift+Left";  enabled: !root.keysBlocked && controller.chapterCount > 0; onActivated: controller.chapterStep(-1) }
-    Shortcut { sequence: "Shift+Right"; enabled: !root.keysBlocked && controller.chapterCount > 0; onActivated: controller.chapterStep(+1) }
+    // R86：章节导航快捷键（裸方向键已被 seek 占用，Shift+Left/Right 已是快进/退 30s——
+    // 初版撞车，改用 Alt 组合；键位表未覆盖——低频导航先固定序列，后续并入 R35 再放开改键）
+    Shortcut { sequence: "Alt+Left";  enabled: !root.keysBlocked && controller.chapterCount > 0; onActivated: controller.chapterStep(-1) }
+    Shortcut { sequence: "Alt+Right"; enabled: !root.keysBlocked && controller.chapterCount > 0; onActivated: controller.chapterStep(+1) }
 
     // R4：内挂字幕轨菜单（-1 = 关闭）
     Menu {
@@ -1350,7 +1350,7 @@ ApplicationWindow {
             Label {
                 color: Theme.textDim
                 font.pixelSize: 10
-                text: qsTr("另有：Shift+Left/Right 上一/下一章（有章节时）、双击全屏、滚轮音量")
+                text: qsTr("另有：Alt+Left/Right 上一/下一章（有章节时）、双击全屏、滚轮音量")
             }
         }
     }

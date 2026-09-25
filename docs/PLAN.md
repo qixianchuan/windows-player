@@ -768,7 +768,7 @@
 ### R87 — 播放页快捷键提示卡 ✅ 2026-09-24
 
 - [x] F1 弹出快捷键汇总表（读 R35 键位表实时渲染）。（调研：R35 改键面板已有 action→中文名映射表 hkActions + hotkeySequence(action) 实时读取——提示卡数据面零新增；实现=hkActions 从 settingsDialog 提升到 root（改键面板/提示卡共用一份，防两处漂移）+ hotkeyCard Dialog（Repeater 逐 action 显示 名称/当前序列，改键后即时反映）+ F1 Shortcut（keysBlocked 内禁用，与裸键规则一致）+ 底注补未入键位表的固定键（章节 Shift+Left/Right、双击全屏、滚轮音量）；坑：构建日志 grep "error" 会命中 CL.exe 命令行回显（/errorReport:queue 等字样）——判定要看是否伴随 .vcxproj -> 链接成功行））
-- 验收：F1 弹出全表、改键后打开即显示新键、Esc/Close 关闭。✅（编译通过；纯 QML 改动，实机核对留待用户）
+- 验收：F1 弹出全表、改键后打开即显示新键、Esc/Close 关闭。✅（编译通过；纯 QML 改动，实机核对留待用户；**勘误（文档体检轮）**：R86 章节键初版 `Shift+←/→` 与键位表默认的快进/退 30s 撞车（R35 默认序列 Shift+Left/Right），提示卡底注同错——已全改 `Alt+←/→`（空闲已核实），三处联动：chapterMenu Shortcut/提示卡底注/USER-GUIDE）
 
 ### R88 — 窗口位置按屏记忆 ✅ 2026-09-24
 
