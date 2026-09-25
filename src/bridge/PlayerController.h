@@ -108,6 +108,8 @@ public:
                    .arg(hwDecode_ ? "硬解 D3D11VA" : "软解")
              + net;
     }
+    // R61：exe 目录（QML 定位外部语言包 lang/en.json 用）
+    Q_INVOKABLE QString appDir() const { return QCoreApplication::applicationDirPath(); }
     // R48：视频信息面板（F4）——容器/流/渲染三层结构化信息，等宽展示
     Q_INVOKABLE QString infoText() const
     {

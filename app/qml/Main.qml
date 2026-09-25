@@ -13,6 +13,7 @@ ApplicationWindow {
         if (controller.accentColor !== "")
             Theme.accent = controller.accentColor
         Lang.en = controller.langEn // R40：语言热切
+        Lang.loadExternal(controller.appDir()) // R61：外部语言包（每次热切重读，改 json 即时生效）
     }
     Connections {
         target: controller

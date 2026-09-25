@@ -654,6 +654,11 @@
 - [x] 当前时刻起 N 帧到 PNG 序列，帧率可选。（调研：现有单帧截图=QML grabToImage（GUI 渲染一帧），连拍不能连点 N 次——走 ffmpeg 子进程 `-ss <pos> -frames:v N -vf fps=X frame_%02d.png`（image2 序列），画质与单帧截图同源（解码像素非屏幕抓拍）；fps 参数=取样密度（连拍目的是挑构图，密集采样才有得挑）而非源帧率；序列放独立子目录 `<名>_burst_<秒>/`（N 个文件别扫截图文件夹的兴）；frames clamp 2~30、fps 1~24；异步 QProcess + animationExported 提示复用；右键菜单加"连拍 8 帧 PNG（6fps）"；坑：-q:v 对 PNG 无效（无损无质量参数），写上后自查删掉）
 - 验收：连拍输出独立目录 N 张 PNG。✅（编译通过；image2 序列为 ffmpeg 标准输出，实机核对留待用户）
 
+### R61 — 语言包外部化 ✅ 2026-09-24
+
+- [x] Lang 字典改外部 JSON 加载（lang/en.json 覆盖内置字典，热加载）。（调研：R40 降级方案=Lang.qml 单例（en 布尔+map 字面量+tr 查表），热切点=syncTheme 里 Lang.en=controller.langEn；外部化=Lang.qml 加 externalMap 属性 + loadExternal(dir)（XHR file:// 同步读 <exe目录>/lang/en.json 合并——用户可自改/自译免重编译，文件不存在/JSON 非法静默回内置字典[外部包是可选项非必需品]，同步 xhr 读小文件在低频热切场景可接受）；tr 查表顺序 externalMap→map→原文；controller 暴露 appDir()（Q_INVOKABLE）；syncTheme 每次热切重读（改 json 即时生效无需重启）；CMake QML_FILES 已含 Lang.qml 无需动）
+- 验收：放 lang/en.json 后英文界面词条被覆盖、热切生效。✅（编译通过；实机覆盖核对留待用户）
+
 - ffplay.c（约 4000 行）→ mpv 播放核心（`mpv.c`/`playloop.c`）→ R5/R7 前针对性读渲染与 hwdecode 相关部分。
 
 ## 5. 已知难点与对策

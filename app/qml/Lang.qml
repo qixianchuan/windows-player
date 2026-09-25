@@ -6,12 +6,32 @@ import QtQuick
 
 QtObject {
     property bool en: false
+    property var externalMap: ({})
 
-    // 中→英映射；未收录的串原样返回（渐进翻译）
+    // 中→英映射；未收录的串原样返回（渐进翻译）。
+    // R61：外部语言包优先——lang/en.json 覆盖内置字典（用户可自改/自译，免重编译）
     function tr(zh) {
         if (!en)
             return zh
-        return map[zh] || zh
+        return externalMap[zh] || map[zh] || zh
+    }
+
+    // R61：读 <exe目录>/lang/en.json（xhr file:// 同源）合并进 externalMap；
+    // 文件不存在/JSON 非法 = 静默用内置字典（外部包是可选项，不是必需品）。
+    // 同步 xhr 在 UI 线程只读一个小文件可接受（语言切换是低频操作）
+    function loadExternal(dir) {
+        const req = new XMLHttpRequest()
+        req.open("GET", "file:///" + encodeURI(dir.replace(/\\/g, "/")) + "/lang/en.json", false)
+        req.send(null)
+        if (req.status !== 200 && req.status !== 0)
+            return false
+        try {
+            externalMap = JSON.parse(req.responseText)
+            return true
+        } catch (e) {
+            console.warn("[lang] en.json 解析失败，使用内置字典:", e)
+            return false
+        }
     }
 
     readonly property var map: ({
