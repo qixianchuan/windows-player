@@ -313,6 +313,15 @@ public:
     // 竖拍片转一次以后自动记得；QML 换片（stateChanged）恢复、手势结束保存
     Q_INVOKABLE double rotFor(const QString& path) const;
     Q_INVOKABLE void saveRot(const QString& path, double deg);
+    // R85：字幕样式预设——四参数（字号/边距/双语间距/次行颜色）打包存 presets.json；
+    // 应用链写回既有 setter（单一真值源仍是各参数本身，预设只是快照）
+    Q_PROPERTY(QVariantList subtitlePresets READ subtitlePresets NOTIFY settingsChanged)
+    Q_PROPERTY(QString activeSubtitlePreset READ activeSubtitlePreset NOTIFY settingsChanged)
+    QVariantList subtitlePresets() const;
+    QString activeSubtitlePreset() const { return active_preset_; }
+    Q_INVOKABLE void saveSubtitlePreset(const QString& name);  // 当前四参数存为命名预设
+    Q_INVOKABLE QString applySubtitlePreset(const QString& name); // 返回提示文案
+    Q_INVOKABLE void deleteSubtitlePreset(const QString& name);
     // R76：设置导出/导入（settings.json 迁移）——导出补 schemaVersion，导入校验后热应用
     Q_INVOKABLE QString exportSettings();       // 返回提示文案（成功含路径）
     Q_INVOKABLE QString importSettings(const QString& path); // 校验失败返回原因；成功热应用
@@ -614,6 +623,7 @@ private:
     // R45：双语叠放（间距 0=关；次行颜色空=默认浅灰）
     int subBilingualGap_ = 0;
     QString subSecondColor_;
+    QString active_preset_; // R85：当前字幕样式预设名（纯显示；参数真值仍是各成员）
     // R30：片段截取起止点（<0 = 未标记）
     double clipStart_ = -1.0, clipEnd_ = -1.0;
     // R37：A-B 循环（<0 = 未标记；B> A 时内核门卫启用）

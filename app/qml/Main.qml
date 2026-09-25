@@ -1274,6 +1274,29 @@ ApplicationWindow {
         }
     }
 
+    // R85：预设命名对话框——把当前四参数快照存为命名预设
+    Dialog {
+        id: presetNameDialog
+        title: qsTr("保存字幕样式预设")
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        anchors.centerIn: parent
+        width: 300
+        padding: 16
+        onAccepted: {
+            if (presetNameField.text.trimmed() !== "")
+                resumeTip.show(controller.saveSubtitlePreset(presetNameField.text))
+            presetNameField.clear()
+        }
+        ColumnLayout {
+            width: parent.width
+            TextField {
+                id: presetNameField
+                Layout.fillWidth: true
+                placeholderText: qsTr("预设名（如：小字灰边）")
+            }
+        }
+    }
+
     // R47：视频区右键菜单——片段标记/导出 + 动图导出（复用 R30 起止点）
     Menu {
         id: clipMenu
@@ -1945,6 +1968,36 @@ ApplicationWindow {
             }
 
             Label { text: qsTr("字幕"); color: Theme.accent; font.bold: true }
+            // R85：字幕样式预设——四参数快照（字号/边距/双语间距/次行颜色）多套保存/切换；
+            // 应用走既有 setter（单一真值源不变），删除当前档只清名不动参数
+            RowLayout {
+                width: parent.width
+                Label { text: qsTr("样式预设"); Layout.preferredWidth: 60 }
+                ComboBox {
+                    id: subPresetBox
+                    Layout.preferredWidth: 140
+                    textRole: "name"
+                    model: controller.subtitlePresets
+                    onActivated: (i) => resumeTip.show(controller.applySubtitlePreset(model[i].name))
+                    displayText: count === 0 ? qsTr("无预设")
+                               : (controller.activeSubtitlePreset === "" ? qsTr("选择预设…") : controller.activeSubtitlePreset)
+                }
+                Button {
+                    text: qsTr("存为…")
+                    onClicked: presetNameDialog.open()
+                }
+                Button {
+                    text: qsTr("删除")
+                    enabled: controller.activeSubtitlePreset !== ""
+                    onClicked: controller.deleteSubtitlePreset(controller.activeSubtitlePreset)
+                }
+            }
+            Label {
+                visible: controller.subtitlePresets.length === 0
+                color: Theme.textDim
+                font.pixelSize: 10
+                text: qsTr("调好下面的字号/边距/双语参数后「存为…」保存一套，随时一键切换")
+            }
             // R57：字幕时间轴偏移（对白不同步补偿；复用既有 subDelay 渲染链，持久化）
             RowLayout {
                 width: parent.width

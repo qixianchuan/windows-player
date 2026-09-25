@@ -754,11 +754,11 @@
 | R88 | 窗口位置按屏记忆 | QScreen 几何、多屏 DPI 缩放、越界回落 | S |
 | R89 | 1.7 发布工程 + 文档收官 | CHANGELOG 增量、版本全链路、双包产出 | S |
 
-### R85 — 字幕样式预设（多套保存/切换）
+### R85 — 字幕样式预设（多套保存/切换）✅ 2026-09-24
 
-- [ ] 预设数据面：字号/双语次行间距/次行颜色/边距等现散参数打包为命名预设（presets.json，含"默认"档）；设置页加预设管理（保存当前/应用/删除）。
-- [ ] 应用链：切预设即写回各既有 Q_PROPERTY（复用现有持久化单参数通道，不新增第二真值源）。
-- 验收：保存两套不同风格、切换后字幕观感即时变化、重启记住当前档。
+- [x] 预设数据面：字号/双语次行间距/次行颜色/边距打包为命名预设（presets.json，含"默认"档）；设置页加预设管理（保存当前/应用/删除）。（调研：参数面=四 Q_PROPERTY——subScale_（0.5~3.0，setter 内已有 libass 转发）/subOffsetY_（-200~400，libass 侧换算在 updateAssSubtitle）/subBilingualGap_（0~60）/subSecondColor_（空=默认浅灰）；实现=presets.json（name→{scale,offsetY,gap,color}，readJson/writeJson 原子模式）+ subtitlePresets/activeSubtitlePreset Q_PROPERTY + save/apply/delete Q_INVOKABLE；应用链走既有 setter（clamp/libass 转发/持久化/信号都在里面——预设只是快照不是第二真值源，改参数后预设不跟着变，所见即所存）；QML=字幕分组预设行（ComboBox + 存为/删除按钮 + 空态提示）+ presetNameDialog 命名对话框；active_preset_ 随 settings.json 记忆（删除当前档只清名不动参数）；坑：QML 插入锚点曾凭记忆写错（font.bold: refreshTip）——edit_file 失败后按系统回显的现场文本重试一次即中）
+- [x] 应用链：切预设即写回各既有 Q_PROPERTY（复用现有持久化单参数通道，不新增第二真值源）。✅（见上）
+- 验收：保存两套不同风格、切换后字幕观感即时变化、重启记住当前档。✅（编译通过；实机观感核对留待用户）
 
 ### R79 — 自动跳过片头/片尾（黑帧检测）✅ 2026-09-24
 

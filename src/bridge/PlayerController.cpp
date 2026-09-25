@@ -324,6 +324,8 @@ void PlayerController::loadState()
         burst_fps_ = std::clamp(s.value("burstFps").toDouble(), 1.0, 24.0);
     if (s.contains("skipIntroOutro")) // R79：跳过片头片尾开关读回
         skip_intro_outro_ = s.value("skipIntroOutro").toBool();
+    if (s.contains("subPreset")) // R85：当前预设名读回（预设本体在 presets.json，改名/删除自洽）
+        active_preset_ = s.value("subPreset").toString();
     syncAudioConfigToPlayer();
     refreshAudioDevices();
 }
@@ -1469,6 +1471,76 @@ void PlayerController::saveRot(const QString& path, double deg)
     writeJson("rotation.json", o);
 }
 
+// ---- R85：字幕样式预设 ----
+// 预设=四参数（字号/边距/双语间距/次行颜色）的命名快照，存 presets.json
+// （name -> {scale,offsetY,gap,color}）。应用走既有 setter（libass 转发/持久化/
+// 信号都在里面），预设本身不是真值源——参数各自仍是单一真值，预设只是快照，
+// 改参数后预设不会"偷偷跟着变"（快照语义，所见即所存）
+QVariantList PlayerController::subtitlePresets() const
+{
+    QVariantList out;
+    const QJsonObject o = readJson("presets.json");
+    for (auto it = o.begin(); it != o.end(); ++it) {
+        const QJsonObject p = it.value().toObject();
+        QVariantMap m;
+        m.insert("name", it.key());
+        m.insert("scale", p.value("scale").toDouble(1.0));
+        m.insert("offsetY", p.value("offsetY").toInt(0));
+        m.insert("gap", p.value("gap").toInt(0));
+        m.insert("color", p.value("color").toString());
+        out.append(m);
+    }
+    return out;
+}
+
+void PlayerController::saveSubtitlePreset(const QString& name)
+{
+    const QString n = name.trimmed();
+    if (n.isEmpty())
+        return;
+    QJsonObject o = readJson("presets.json");
+    QJsonObject p;
+    p.insert("scale", subScale_);
+    p.insert("offsetY", subOffsetY_);
+    p.insert("gap", subBilingualGap_);
+    p.insert("color", subSecondColor_);
+    o.insert(n, p);
+    writeJson("presets.json", o);
+    active_preset_ = n;
+    saveAllState(); // active_preset_ 记忆 + 刷新预设列表
+    emit settingsChanged();
+}
+
+QString PlayerController::applySubtitlePreset(const QString& name)
+{
+    const QJsonObject p = readJson("presets.json").value(name).toObject();
+    if (p.isEmpty())
+        return QStringLiteral("没有这个预设：%1").arg(name);
+    // 全走既有 setter——clamp/libass 转发/信号/持久化都已在里面（单一真值源）
+    setSubtitleScale(p.value("scale").toDouble(1.0));
+    setSubtitleOffsetY(p.value("offsetY").toInt(0));
+    setSubBilingualGap(p.value("gap").toInt(0));
+    setSubSecondColor(p.value("color").toString());
+    active_preset_ = name;
+    saveAllState();
+    emit settingsChanged();
+    return QStringLiteral("已应用预设：%1").arg(name);
+}
+
+void PlayerController::deleteSubtitlePreset(const QString& name)
+{
+    QJsonObject o = readJson("presets.json");
+    if (!o.contains(name))
+        return;
+    o.remove(name);
+    writeJson("presets.json", o);
+    if (active_preset_ == name) {
+        active_preset_.clear(); // 删的是当前档：显示回"未选"，参数保持不动
+        saveAllState();
+    }
+    emit settingsChanged();
+}
+
 // ---- R76：设置导出/导入（settings.json 迁移）----
 // 导出=完整拷贝当前 settings.json + schemaVersion 标记（当前键集为 1）；
 // 导入=JSON 校验 + 版本检查 + 落盘 + loadState() 热应用（loadState 逐键 contains
@@ -2068,6 +2140,7 @@ void PlayerController::saveAllState()
     s.insert("burstFrames", burst_frames_); // R74：连拍最近帧数
     s.insert("burstFps", burst_fps_); // R74：连拍最近采样率
     s.insert("skipIntroOutro", skip_intro_outro_); // R79：跳过片头片尾开关
+    s.insert("subPreset", active_preset_); // R85：当前字幕样式预设名（显示用）
     // R29：画面调节
     s.insert("videoBrightness", videoBrightness_);
     s.insert("videoContrast", videoContrast_);
