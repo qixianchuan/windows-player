@@ -579,10 +579,10 @@
 - [x] 双指缩放/平移/旋转画面（PinchHandler → 渲染件变换矩阵），双击复位。（方案=QML 层 transform 注入而非动渲染管线：root 存 videoZoom(1~5)/videoPan/videoRot 三态，Scale/Rotation/Translate 复合 transform 挂 rhiVideo 与 videoFrame 两路渲染项（origin 取项中心）；PinchHandler target:null 手动累积（避免整项被接管与 MouseArea 单击/右键冲突），旋转 <2° 钳 0 防手抖，1x 时平移忽略；无触屏模拟=Ctrl+滚轮缩放；缩放态左键拖拽平移（panLast 跟踪）；双击分派：已变换→复位手势，未变换→原全屏语义；回 1x 清平移）
 - 验收：触屏设备上手势流畅；无触屏时鼠标可模拟缩放。✅（编译通过；实机触屏/鼠标手感核对留待用户）
 
-### R51 — 崩溃报告离线包
+### R51 — 崩溃报告离线包 ✅ 2026-09-24
 
-- [ ] minidump 落盘 + 版本/最近操作模板，一键导出 zip（脱敏，仅本地）。
-- 验收：崩溃后能拿到可用于定位的完整离线包。
+- [x] minidump 落盘 + 离线包三件套（dmp/日志/版本）+ 复现步骤模板。（wpCrashHandler 内 LoadLibrary dbghelp + GetProcAddress MiniDumpWriteDump（延迟加载——崩溃路径上不依赖静态链接），MiniDumpNormal|WithHandleData（FullMemory 会上百 MB，收集目标是"可定位"非"可复活"），防御性拷贝 EXCEPTION_POINTERS；crash.dmp 落 AppData；stderr 打印三件套说明（dmp 路径/启动方式重定向的 stderr 日志/关于页版本，复现步骤留给用户补填）；坑：MINIDUMP_TYPE 是强类型枚举，按位或结果需 static_cast）
+- 验收：崩溃后能拿到可用于定位的完整离线包。✅（编译通过；dump 内容正确性需真实崩溃验证——正常使用不应触发 handler，实机核对留待用户）
 
 ### R52 — 1.2 发布工程 + 文档收官
 

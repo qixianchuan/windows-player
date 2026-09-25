@@ -51,6 +51,41 @@ LONG WINAPI wpCrashHandler(EXCEPTION_POINTERS* ep)
     }
     free(sym);
     fflush(stderr);
+
+    // R51：minidump 落盘——符号化栈只有函数名，dump 才有完整寄存器/内存映像，
+    // WinDbg/VS 可直接打开。崩溃现场要用 MiniDumpNormal 加 MiniDumpWithHandleData：
+    // 太大的 FullMemory 会让离线包上百 MB，收集目标只是"可定位"而非"可复活"
+    if (HMODULE dbg = LoadLibraryA("dbghelp.dll")) {
+        auto pWriteDump = (BOOL(WINAPI*)(HANDLE, DWORD, HANDLE, MINIDUMP_TYPE,
+                                         PMINIDUMP_EXCEPTION_INFORMATION, PMINIDUMP_USER_STREAM_INFORMATION,
+                                         PMINIDUMP_CALLBACK_INFORMATION))
+            GetProcAddress(dbg, "MiniDumpWriteDump");
+        if (pWriteDump) {
+            const QString dumpPath = QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation))
+                                         .filePath("crash.dmp");
+            if (HANDLE f = CreateFileW((const wchar_t*)dumpPath.utf16(), GENERIC_WRITE,
+                                       0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+                f != INVALID_HANDLE_VALUE) {
+                EXCEPTION_POINTERS ep2 = *ep; // 局部副本（handler 里 ep 指向的上下文仍有效，防御性拷贝）
+                MINIDUMP_EXCEPTION_INFORMATION mei = { GetCurrentThreadId(), &ep2, FALSE };
+                pWriteDump(GetCurrentProcess(), GetCurrentProcessId(), f,
+                           static_cast<MINIDUMP_TYPE>(MiniDumpNormal | MiniDumpWithHandleData),
+                           &mei, nullptr, nullptr);
+                CloseHandle(f);
+                fprintf(stderr, "[crash] minidump: %s\n", dumpPath.toUtf8().constData());
+            }
+        }
+        FreeLibrary(dbg);
+    }
+
+    // R51：崩溃报告说明（离线包三件套：dmp + 日志 + 版本；复现步骤由用户补填）。
+    // 注意：本程序日志走 stderr（无内置文件日志），打包场景下由启动方式决定落点
+    fprintf(stderr, "[crash] 离线包三件套：\n"
+                    "  1. 本目录 crash.dmp（上方路径，WinDbg/VS 可直接打开）\n"
+                    "  2. 启动时重定向的 stderr 日志（若有；如 soak/脚本启动的 *.log）\n"
+                    "  3. exe 版本 %s（关于页可见）\n"
+                    "  复现步骤请按时间顺序补记在反馈里\n",
+            UpdateChecker::currentVersion().toUtf8().constData());
     return EXCEPTION_EXECUTE_HANDLER;
 }
 
