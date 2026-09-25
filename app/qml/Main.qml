@@ -1205,6 +1205,12 @@ ApplicationWindow {
             text: qsTr("导出 APNG")
             onTriggered: controller.exportAnimation("apng", 1)
         }
+        MenuSeparator {}
+        // R60：截图连拍——当前时刻起 8 帧 @6fps（挑构图的密集采样）
+        MenuItem {
+            text: qsTr("连拍 8 帧 PNG（6fps）")
+            onTriggered: controller.burstScreenshot(8, 6)
+        }
     }
     Connections {
         target: controller

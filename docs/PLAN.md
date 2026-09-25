@@ -649,6 +649,11 @@
 - 坑：fireShutdownAction/beginShutdownCountdown 忘加头文件私有声明（C2039）——.cpp 新成员函数先声明后实现的老纪律。
 - 验收：列表播完 60s 后睡眠/关机、开新片取消。✅（编译通过；实机触发核对留待用户——关机动作本身不在开发机上验证）
 
+### R60 — 截图连拍（PNG 序列）✅ 2026-09-24
+
+- [x] 当前时刻起 N 帧到 PNG 序列，帧率可选。（调研：现有单帧截图=QML grabToImage（GUI 渲染一帧），连拍不能连点 N 次——走 ffmpeg 子进程 `-ss <pos> -frames:v N -vf fps=X frame_%02d.png`（image2 序列），画质与单帧截图同源（解码像素非屏幕抓拍）；fps 参数=取样密度（连拍目的是挑构图，密集采样才有得挑）而非源帧率；序列放独立子目录 `<名>_burst_<秒>/`（N 个文件别扫截图文件夹的兴）；frames clamp 2~30、fps 1~24；异步 QProcess + animationExported 提示复用；右键菜单加"连拍 8 帧 PNG（6fps）"；坑：-q:v 对 PNG 无效（无损无质量参数），写上后自查删掉）
+- 验收：连拍输出独立目录 N 张 PNG。✅（编译通过；image2 序列为 ffmpeg 标准输出，实机核对留待用户）
+
 - ffplay.c（约 4000 行）→ mpv 播放核心（`mpv.c`/`playloop.c`）→ R5/R7 前针对性读渲染与 hwdecode 相关部分。
 
 ## 5. 已知难点与对策

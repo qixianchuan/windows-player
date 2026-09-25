@@ -987,6 +987,47 @@ void PlayerController::exportCrashBundle()
     emit animationExported(QStringLiteral("正在打包离线包…"));
 }
 
+// ---- R60：截图连拍（PNG 序列）----
+// 现有单帧截图走 QML grabToImage（GUI 渲染一帧）；连拍 N 帧不能连点 N 次截图，
+// 走 ffmpeg 子进程从当前时刻解码 N 帧输出 image2 序列（%02d 编号），画质与
+// 单帧截图同源（都是解码后像素，非屏幕抓拍）。帧率参数控制取样密度
+//（不是源帧率——连拍的目的是挑构图，密集采样才有得挑）
+void PlayerController::burstScreenshot(int frames, double fps)
+{
+    if (currentPath_.isEmpty()) {
+        emit animationExported(QStringLiteral("没有正在播放的文件"));
+        return;
+    }
+    frames = std::clamp(frames, 2, 30);
+    fps = std::clamp(fps, 1.0, 24.0);
+    const double pos = player_.position();
+
+    QFileInfo fi(currentPath_);
+    const QString dir = fi.absolutePath() + "/" + fi.completeBaseName()
+        + QStringLiteral("_burst_%1s").arg((int)pos);
+    QDir().mkpath(dir); // 序列放独立子目录（N 个文件别扫截图文件夹的兴）
+    const QString pattern = dir + "/frame_%02d.png";
+
+    auto* proc = new QProcess(this);
+    proc->setProcessChannelMode(QProcess::MergedChannels);
+    connect(proc, &QProcess::finished, this,
+            [this, proc, dir, frames](int code, QProcess::ExitStatus) {
+                proc->deleteLater();
+                if (code == 0 && QDir(dir).exists())
+                    emit animationExported(QStringLiteral("已连拍 %1 帧：%2").arg(frames).arg(dir));
+                else
+                    emit animationExported(QStringLiteral("连拍失败（exit %1）").arg(code));
+            });
+    proc->start(ffmpegExe(), {
+        "-y", "-v", "error",
+        "-ss", QString::number(pos), // 重编码场景 -ss 前置即帧精确（R53 同语义）
+        "-i", currentPath_,
+        "-frames:v", QString::number(frames),
+        "-vf", QStringLiteral("fps=%1").arg(fps),
+        pattern }); // PNG 无损，无质量参数可言（-q:v 只对有损编码器生效）
+    emit animationExported(QStringLiteral("连拍中…（%1 帧 @%2fps）").arg(frames).arg(fps));
+}
+
 // R5：QML Component.onCompleted 时把 VideoRhiItem 交进来（所有权仍在 QML）
 void PlayerController::attachRhiItem(QQuickItem* item)
 {
