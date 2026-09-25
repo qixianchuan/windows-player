@@ -767,6 +767,11 @@
 - [x] 任务栏图标拖拽（WM_DROPFILES）+ 语义对齐 QML DropArea。（调研：R21-1 已有完整单实例栈（互斥量 + WM_COPYDATA 转发 + FileForwardFilter 接收 open），QML DropArea 窗内拖入路径完整（字幕/文件夹/单文件/多文件四分支）——真实缺口=shellapi/DragQueryFile 零命中：窗口未启 DragAcceptFiles，拖文件到任务栏图标（窗口最小化时的唯一拖拽入口）无任何反应；实现=main_win 启用 DragAcceptFiles + FileForwardFilter 加 WM_DROPFILES 分支（DragQueryFileW 逐条取，+1 容 null 终结符；语义对齐 QML 侧——srt/ass/ssa 装字幕、目录 lsDir 展开、视频 open；完成后 show/raise/activate——最小化拖拽必须有可见反馈），复用第二实例转发同一套 open/入列逻辑；多文件=open 第一个 + addToPlaylist 追加其余（保守不清理现有列表，与 QML 侧 clearPlaylist+全量入列不同口径——任务栏拖拽场景更可能想保留）；双触发安全性=窗口可见时拖入客户区 OLE 目标优先，WM_DROPFILES 只在任务栏/非客户区路径投递；坑：QFileInfo 后缀不带点（".srt" 判定需 suffix() 而非扩展名字符串））
 - 验收：最小化状态下拖视频到任务栏图标即打开并前置。✅（编译通过；shell 投递行为需实机核对，留待用户）
 
+### R84 — 1.6 发布工程 + 文档收官 ✅ 2026-09-24
+
+- [x] CHANGELOG 增量（1.5→1.6）；版本升 1.6.0 全链路。（CHANGELOG 按"智能播放/体验补件/桌面集成"三组记录 R79~R83；版本号五处联动同 R52/R62/R70/R78：CMake/app.rc/package.ps1/installer.iss/关于页）
+- 验收：1.6 归档。✅（编译验证见下方打卡注记；实机核对项统一留待用户）
+
 ### R71 — 进度条缩略图预览（hover 连续条）✅ 2026-09-24（零代码改动——核心价值已被 R36 覆盖）
 
 - [x] 调研结论：R36 已实现进度条 hover 单帧预览全链路——5 秒桶磁盘缓存（md5 key）+ 异步 ffmpeg 单实例队列（只保留最新请求）+ QML hoverFrac→requestPreview 映射 + previewPopup 弹层（缩略图+时间）+ R44 200MB 缓存上限。R71 规划的 tile 精灵图方案（整文件预生成 N 格拼图）边际收益仅"一次看多帧"，代价是全文件预生成时长（长视频分钟级）+ 缓存失效管理 + 与 R36 双轨并存复杂度——价值/成本不成比例，转零代码轮顺延。教训=规划批次时先对照既有轮次清单（README 迭代表已列"悬停缩略图"），重叠项在规划阶段就该砍掉。
@@ -854,4 +859,4 @@
 
 ## 7. 下一步
 
-**R79 开工**（2026-09-24 第九批规划）：自动跳过片头/片尾——ffmpeg blackdetect 窗口预扫（前 90s/后 60s）+ md5 缓存 + 自动 seek；开关默认关（预扫有 IO 成本）。第八批（R71~R78）已全部收官，1.5.0 归档。
+**第九批（R79~R84）已全部收官**（2026-09-24）：智能播放（blackdetect 跳片头片尾，全异步链式+缓存）、体验补件（列表过滤 view-only 语义/HDR 亮度曝光化/旋转按片记忆）、桌面集成（任务栏图标拖拽 WM_DROPFILES）全部落地，1.6.0 归档（详见 CHANGELOG.md）。第十批（R85+）待启动——候选方向：设置页图标化瘦身（分组导航）、字幕样式预设（多套保存/切换）、窗口位置按屏记忆、播放页快捷键提示卡、1.7 发布。

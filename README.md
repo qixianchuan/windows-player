@@ -2,7 +2,7 @@
 
 Windows 本地视频播放器，**C++20 + Qt(QML) + FFmpeg 自研内核**，学习优先项目——解码、音视频同步、渲染、多线程全部自己写，Qt 只做界面层。
 
-**当前版本 1.5.0**（2026-09-24）：功能已覆盖 硬解 / HDR（MaxCLL 白点色调映射）/ libass 特效字幕 / 弹幕 / 媒体库 / 桌面集成 / 画中画 / 改键 / 主题 / 双语界面 / 截图连拍与片段导出（流拷贝+精确重编码）/ 动图导出 / A-B 循环 / 书签 / 章节 / 全局热键 / 响度归一化 / 均衡器 / 画面手势 / 观看统计 / 智能排序 / 字幕与音轨偏移 / 看完关机 / 语言包外部化 / 频谱可视化 / 播放列表媒体信息列 / 特效标签透传 / 显示比例 / 防休眠 / 任务栏进度 / 章节标记 / 设置迁移，八批 78 轮迭代收官（[CHANGELOG](CHANGELOG.md)），演进史见 [docs/PLAN.md](docs/PLAN.md)。
+**当前版本 1.6.0**（2026-09-24）：功能已覆盖 硬解 / HDR（MaxCLL 白点色调映射）/ libass 特效字幕 / 弹幕 / 媒体库 / 桌面集成 / 画中画 / 改键 / 主题 / 双语界面 / 截图连拍与片段导出（流拷贝+精确重编码）/ 动图导出 / A-B 循环 / 书签 / 章节 / 全局热键 / 响度归一化 / 均衡器 / 画面手势 / 观看统计 / 智能排序 / 字幕与音轨偏移 / 看完关机 / 语言包外部化 / 频谱可视化 / 播放列表媒体信息列 / 特效标签透传 / 显示比例 / 防休眠 / 任务栏进度 / 章节标记 / 设置迁移 / 跳过片头片尾 / 列表过滤 / 任务栏拖拽，九批 84 轮迭代收官（[CHANGELOG](CHANGELOG.md)），演进史见 [docs/PLAN.md](docs/PLAN.md)。
 
 ## 文档导航
 
@@ -32,9 +32,9 @@ Windows 本地视频播放器，**C++20 + Qt(QML) + FFmpeg 自研内核**，学�
 
 ```powershell
 # 直接用打包好的版本（推荐，自带 Qt/FFmpeg/SDL2 运行时）
-dist\windows-player-1.5.0-portable\player-app.exe "D:\video\某片.mkv"
+dist\windows-player-1.6.0-portable\player-app.exe "D:\video\某片.mkv"
 # 或装安装包（含"打开方式"关联）
-dist\windows-player-1.5.0-setup.exe
+dist\windows-player-1.6.0-setup.exe
 
 # 从源码跑（exe 旁需已有依赖 DLL，跑一次 scripts\package.ps1 就有）
 cmake -S . -B build -G "Visual Studio 17 2022" -A x64
@@ -69,6 +69,7 @@ build\Release\player-app.exe "D:\video\某片.mkv"
 | R53~R62 | 精确剪辑重编码 / HDR 白点 tonemap（修复画面调节）/ 智能排序 / 崩溃包 zip / 字幕+音轨偏移 / 看完关机 / 截图连拍 / 语言包外部化 / 1.3 发布 | ✅ |
 | R63~R70 | libass 特效标签透传（\k/\pos + \fn 过滤）/ 媒体信息列 / 字幕偏移导出 / 启动剖析 / 截图格式选项 / 频谱可视化 / 1.4 发布 | ✅ |
 | R71~R78 | 显示比例四档 / 连拍参数化 / 播放防休眠 / 章节标记导出 / 设置导出导入 / 任务栏进度条 / 1.5 发布 | ✅ |
+| R79~R84 | 跳过片头片尾（黑帧预扫）/ 列表搜索过滤 / HDR 亮度曝光化 / 旋转按片记忆 / 任务栏图标拖拽 / 1.6 发布 | ✅ |
 
 ## 技术栈
 
@@ -115,7 +116,7 @@ cmake --build build --config Release --target wp-core-tests   # 倍速时钟契�
 cmake --build build --config Release --target wp-srt-tests    # SRT 解析
 $env:SDL_AUDIODRIVER="dummy"; build\Release\wp-core-tests.exe
 
-# 打包（→ dist\windows-player-1.5.0-portable + .zip）
+# 打包（→ dist\windows-player-1.6.0-portable + .zip）
 powershell -ExecutionPolicy Bypass -File scripts\package.ps1
 ```
 
