@@ -757,6 +757,11 @@
 - [x] 导出/导入实现（校验 + 热应用）+ QML 入口。（调研：readJson/writeJson 原子原语（31/39 行）、settings.json 读回走 loadState 逐键 contains 检查（198 行）、无版本字段（grep 零命中）；实现=exportSettings 完整拷贝 + schemaVersion:1 + appVersion 信息字段（导入不校验），落 Documents；importSettings 四道闸=可打开/JSON 解析（QJsonParseError）/非空对象/schemaVersion ≤1（未来版本拒绝并提示升级）→ writeJson 落盘 → loadState() 热应用（成员赋值+音频配置同步/设备刷新都在里面）→ settingsChanged 刷 QML；向后兼容免费（loadState 未知键天然忽略、缺键保留现值）；QML=设置页"关于"分组导出/导入双按钮 + importDialog FileDialog（复用既有 FileDialog 模板，file:// 前缀剥离同款））
 - 验收：导出→改乱设置→导入恢复。✅（编译通过；实机迁移核对留待用户）
 
+### R77 — 任务栏进度条（ITaskbarList3）✅ 2026-09-24
+
+- [x] COM 接口复用 + 播放状态映射 + 节流 + 销毁释放。（调研：R21-2 已有完整 ITaskbarList3 栈（ThumbBar 类：ComPtr/CoCreateInstance/HrInit/hwnd_，shobjidl include 齐全）——无需新建 COM 设施，复用 taskbar_ 加 SetProgressValue/SetProgressState 即可；实现=updateProgress（playing=TBPF_NORMAL 绿 / paused=TBPF_PAUSED 黄 / 停止=TBPF_NOPROGRESS 清除，last_state_ 记忆防重复 Set），1s 节流（SetProgressValue 高频调用拖任务栏重绘，状态变化不节流、invalidate 立即刷值），接线=stateChanged（状态即时）+ positionChanged（50ms 高频，节流兜底）双 connect；析构=SetProgressState(TBPF_NOPROGRESS) 防窗口先亡时残留；坑：QElapsedTimer 无 operator=（C2679）——重置用 invalidate() 而非 =0）
+- 验收：播放时任务栏图标显示绿色进度、暂停变黄、停止清除。✅（编译通过；任务栏行为需实机核对，留待用户）
+
 ### R64 — 弹幕屏蔽词 UI ✅ 2026-09-24（零代码改动——功能已存在）
 
 - [x] 调研结论：屏蔽词全链路 R26 早已建成——core::DanmakuFilter::isBlocked（发送侧过滤，改词即生效不需重拉弹幕）、dmBlockWords_ setter（词表解析一次缓存）+ saveAllState 持久化、设置页弹幕分组已有 TextArea 编辑框（onEditingFinished → setDanmakuBlockWords）。本轮 grep 用了 "dmBlockWords/blockWords" 而漏了 Q_PROPERTY 名 "danmakuBlockWords"，误判"无 UI 入口"并加了一个重复 TextArea——发现后立即撤回，工作区零 diff。教训=判断"某功能不存在"前，先把 C++/QML 两端属性名都 grep 一遍（Q_PROPERTY 名与成员名经常不同）。

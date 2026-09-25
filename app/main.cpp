@@ -101,6 +101,7 @@ constexpr PROPERTYKEY kPKEY_AppUserModelId = {
 
 #include <QDir>
 #include <QDateTime> // R66：bootMark 计时
+#include <QElapsedTimer> // R77：进度节流
 #include <QPainter>
 #include <QPolygon>
 
@@ -166,6 +167,38 @@ public:
     enum { BTN_PREV = 0, BTN_PLAY = 1, BTN_NEXT = 2 };
 
     ThumbBar(PlayerController* c, QQuickWindow* w) : controller_(c), win_(w) {}
+    ~ThumbBar() override
+    {
+        // R77：退出时清掉进度层——taskbar COM 对象析构本身也会卸载，显式清理防
+        // 窗口先亡于对象时的残留显示
+        if (taskbar_ && hwnd_)
+            taskbar_->SetProgressState(hwnd_, TBPF_NOPROGRESS);
+    }
+
+    // R77：任务栏进度条——playing=绿色进行中，paused=黄色暂停，停止=清除。
+    // SetProgressValue 高频调用会拖任务栏重绘，按 1s 节流（状态变化不节流）
+    void updateProgress(bool playing, bool paused, double pos, double dur)
+    {
+        if (!taskbar_ || !hwnd_)
+            return;
+        if (!playing || dur <= 0) {
+            if (last_state_ != 0) {
+                last_state_ = 0;
+                taskbar_->SetProgressState(hwnd_, paused ? TBPF_PAUSED : TBPF_NOPROGRESS);
+            }
+            return;
+        }
+        const int state = paused ? 2 : 1; // 2=PAUSED 1=NORMAL
+        if (state != last_state_) {
+            last_state_ = state;
+            taskbar_->SetProgressState(hwnd_, paused ? TBPF_PAUSED : TBPF_NORMAL);
+            last_progress_ms_.invalidate(); // 状态切换立即刷值（isValid 变 false 跳过节流）
+        }
+        if (last_progress_ms_.isValid() && last_progress_ms_.elapsed() < 1000)
+            return;
+        last_progress_ms_.start();
+        taskbar_->SetProgressValue(hwnd_, (ULONGLONG)(pos * 1000 + 0.5), (ULONGLONG)(dur * 1000 + 0.5));
+    }
 
     bool init(HWND hwnd)
     {
@@ -313,6 +346,9 @@ private:
     HWND hwnd_ = nullptr;
     Microsoft::WRL::ComPtr<ITaskbarList3> taskbar_;
     THUMBBUTTON buttons_[3]{};
+    // R77：进度状态记忆（state 节流）+ 1s 进度节拍（SetProgressValue 高频拖任务栏重绘）
+    int last_state_ = -1;
+    QElapsedTimer last_progress_ms_;
 };
 
 // R21-3：跳列表（任务栏右键）——"最近播放"自定义分类，条目 = exe + 文件参数。
@@ -621,6 +657,14 @@ int main(int argc, char* argv[])
             // thumb_bar 是 static 局部变量：不能被 lambda 捕获，直接引用即可
             QObject::connect(&controller, &PlayerController::stateChanged, main_win, [&controller] {
                 thumb_bar->updatePlayIcon(controller.isPlaying(), controller.isPaused());
+                // R77：状态变化同步刷任务栏进度态（播放/暂停/停止）
+                thumb_bar->updateProgress(controller.isPlaying(), controller.isPaused(),
+                                          controller.position(), controller.duration());
+            });
+            // R77：进度跟随 positionChanged（50ms 高频——updateProgress 内部按 1s 节流）
+            QObject::connect(&controller, &PlayerController::positionChanged, main_win, [&controller] {
+                thumb_bar->updateProgress(controller.isPlaying(), controller.isPaused(),
+                                          controller.position(), controller.duration());
             });
         }
 
