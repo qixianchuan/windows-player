@@ -277,6 +277,11 @@ public:
     Q_PROPERTY(double audioDelay READ audioDelay WRITE setAudioDelay NOTIFY settingsChanged)
     double audioDelay() const { return player_.audio_delay(); }
     void setAudioDelay(double d) { player_.set_audio_delay(d); saveAllState(); emit settingsChanged(); }
+    // R59：看完关机模式——0=无 1=睡眠 2=关机；列表播完（onEof 末支）触发 60s 倒数，可取消
+    Q_PROPERTY(int afterPlayShutdown READ afterPlayShutdown WRITE setAfterPlayShutdown NOTIFY settingsChanged)
+    int afterPlayShutdown() const { return shutdown_mode_; }
+    void setAfterPlayShutdown(int m);
+    Q_INVOKABLE void cancelShutdownCountdown(); // 倒数期间用户操作（开新片/改设置）可取消
     // 加载 srt；文件不存在/无有效条目返回 false（并清空当前字幕）
     Q_INVOKABLE bool loadSubtitle(const QString& path);
     Q_INVOKABLE void setSubtitleEnabled(bool on);
@@ -499,6 +504,10 @@ private:
     QString error_;
     QStringList playlist_;
     bool smart_sort_ = false; // R55：智能排序开关（剧名-季-集自然排序）
+    int shutdown_mode_ = 0;   // R59：看完关机模式 0=无 1=睡眠 2=关机（不持久化——每次会话重新决定，误触发代价高）
+    QTimer* shutdownTimer_ = nullptr; // R59：60s 倒数（期间可取消）
+    void beginShutdownCountdown(); // R59：列表播完 → 启动倒数
+    void fireShutdownAction();     // R59：倒数到点 → 睡眠/关机
     int current_ = -1;
 
     // R2 持久化真相源

@@ -643,6 +643,12 @@
 - [x] audioDelay 属性（±5s）+ 渲染链生效 + QML 控件。（调研：AudioOutput::clock()=last_end_pts−未播秒（内容时间），消费点三处——position 更新/音视频同步比较/性能面板；注入点选同步比较处（diff = pts − (clock − delay)）而非 clock() 内部——改 clock() 会连累 position/seek/进度显示；正=音频推迟画面提前；std::atomic<double> 实时生效无需重建任何链；controller audioDelay Q_PROPERTY + settings.json 读写；设置页"音轨延迟"滑杆）
 - 验收：拖动滑杆画面相对声音平移、进度条不动、重启记住。✅（编译通过；实机音画手感核对留待用户）
 
+### R59 — 看完关机/睡眠 ✅ 2026-09-24
+
+- [x] 关机模式（无/睡眠/关机）+ 列表播完触发 60s 倒数（可取消）。（触发点=onEof 末支「列表播完」——下一集/循环分支不算看完，直播流本就被前面挡掉；倒数 60s 给反悔窗口，开新文件（open）即取消，切回"无"模式也撤倒数；设计决策：模式不持久化——误触发关机代价高（丢工作），每次会话明确选择；睡眠=SetSuspendState（powrprof 延迟加载，Hibernate=FALSE/Force=FALSE），关机=ExitWindowsEx 需 SeShutdownPrivilege（acquireShutdownPrivilege 临时提权用完回落——进程常驻提权是不必要的攻击面，失败提示"无权限"）；QML 设置页"播完之后"ComboBox）
+- 坑：fireShutdownAction/beginShutdownCountdown 忘加头文件私有声明（C2039）——.cpp 新成员函数先声明后实现的老纪律。
+- 验收：列表播完 60s 后睡眠/关机、开新片取消。✅（编译通过；实机触发核对留待用户——关机动作本身不在开发机上验证）
+
 - ffplay.c（约 4000 行）→ mpv 播放核心（`mpv.c`/`playloop.c`）→ R5/R7 前针对性读渲染与 hwdecode 相关部分。
 
 ## 5. 已知难点与对策

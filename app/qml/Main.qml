@@ -1396,6 +1396,23 @@ ApplicationWindow {
                 }
                 Label { color: Theme.textDim; text: audioDelaySlider.value.toFixed(1) + "s" }
             }
+            // R59：看完关机（列表播完触发 60s 倒数，开新片取消；不持久化——每次会话重新决定）
+            RowLayout {
+                width: parent.width
+                Label { text: qsTr("播完之后"); Layout.preferredWidth: 60 }
+                ComboBox {
+                    id: shutdownBox
+                    Layout.preferredWidth: 140
+                    textRole: "name"
+                    model: [
+                        { name: qsTr("什么都不做"), m: 0 },
+                        { name: qsTr("睡眠"), m: 1 },
+                        { name: qsTr("关机"), m: 2 }
+                    ]
+                    currentIndex: controller.afterPlayShutdown
+                    onActivated: (i) => controller.setAfterPlayShutdown(model[i].m)
+                }
+            }
             // R46：响度归一化（loudnorm，EBU R128）——对白忽大忽小时开启可拉平响度
             Switch {
                 text: qsTr("响度归一化")

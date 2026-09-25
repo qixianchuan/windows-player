@@ -315,6 +315,7 @@ bool PlayerController::open(const QString& path)
     }
     player_.start();
     currentPath_ = path;
+    cancelShutdownCountdown(); // R59：用户开了新片 = 反悔了，撤掉倒数
     pushRecent(path);
     // R49：打开即计一次播放（心跳只累积时长，次数在此记录）
     {
@@ -1385,6 +1386,76 @@ double PlayerController::resumePosition(const QString& path) const
     return readJson("resume.json").value(path).toDouble();
 }
 
+// ---- R59：看完关机/睡眠 ----
+// 模式不持久化：误触发关机代价高（丢工作），每次会话明确选择。
+// 倒数 60s 给用户反悔窗口（列表播完≠用户想走）；任何新动作（open）即取消
+void PlayerController::setAfterPlayShutdown(int m)
+{
+    m = std::clamp(m, 0, 2);
+    if (shutdown_mode_ == m)
+        return;
+    shutdown_mode_ = m;
+    if (m == 0)
+        cancelShutdownCountdown(); // 切回"无"时撤掉进行中的倒数
+    emit settingsChanged();
+}
+
+void PlayerController::cancelShutdownCountdown()
+{
+    if (shutdownTimer_) {
+        shutdownTimer_->stop();
+        shutdownTimer_->deleteLater();
+        shutdownTimer_ = nullptr;
+    }
+}
+
+// SeShutdownPrivilege：ExitWindowsEx 关机需要（睡眠 SetSuspendState 不需要）。
+// 每次执行前临时提权，用完即回落——进程常驻提权是不必要的攻击面
+static bool acquireShutdownPrivilege()
+{
+    HANDLE tok;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &tok))
+        return false;
+    TOKEN_PRIVILEGES tp{};
+    LookupPrivilegeValueW(nullptr, SE_SHUTDOWN_NAME, &tp.Privileges[0].Luid);
+    tp.PrivilegeCount = 1;
+    tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+    const BOOL ok = AdjustTokenPrivileges(tok, FALSE, &tp, sizeof(tp), nullptr, nullptr);
+    CloseHandle(tok);
+    return ok && GetLastError() != ERROR_NOT_ALL_ASSIGNED;
+}
+
+void PlayerController::fireShutdownAction()
+{
+    shutdownTimer_->deleteLater();
+    shutdownTimer_ = nullptr;
+    if (shutdown_mode_ == 1) {
+        // 睡眠：Hibernate=FALSE（常规睡眠），Force=FALSE（尊重其他应用的工作）
+        if (HMODULE pw = LoadLibraryW(L"powrprof.dll")) {
+            auto p = (BOOLEAN(WINAPI*)(BOOLEAN, BOOLEAN))GetProcAddress(pw, "SetSuspendState");
+            if (p) p(FALSE, FALSE);
+            FreeLibrary(pw);
+        }
+    } else if (shutdown_mode_ == 2) {
+        if (acquireShutdownPrivilege())
+            ExitWindowsEx(EWX_SHUTDOWN | EWX_POWEROFF, SHTDN_REASON_MAJOR_APPLICATION
+                                                     | SHTDN_REASON_FLAG_PLANNED);
+        else
+            emit animationExported(QStringLiteral("关机失败：无权限（系统策略限制）"));
+    }
+}
+
+void PlayerController::beginShutdownCountdown()
+{
+    cancelShutdownCountdown();
+    shutdownTimer_ = new QTimer(this);
+    shutdownTimer_->setSingleShot(true);
+    connect(shutdownTimer_, &QTimer::timeout, this, &PlayerController::fireShutdownAction);
+    shutdownTimer_->start(60000);
+    emit animationExported(QStringLiteral("播放完毕，60 秒后%1——打开新文件可取消")
+        .arg(shutdown_mode_ == 1 ? "睡眠" : "关机"));
+}
+
 void PlayerController::rememberPosition(const QString& path, double pos, double duration)
 {
     if (path.isEmpty() || duration <= 0 || pos < 5.0 || pos > duration - 5.0)
@@ -2042,5 +2113,8 @@ void PlayerController::onEof()
         //（实测 70s 空转累计 2500+ 次），且时钟停在音频尾造成 sync 日志漂移假象
         player_.setPaused(true);
         emit stateChanged();
+        // R59：看完关机——仅在"列表真的播完"触发（下一集/循环分支不算看完）
+        if (shutdown_mode_ > 0)
+            beginShutdownCountdown();
     }
 }
