@@ -244,6 +244,10 @@ public:
     void shutdown() { player_.stop(); }
     // R2：窗口尺寸由 QML 变化时同步进来（落盘推迟到 saveAllState）
     Q_INVOKABLE void setWindowSize(int w, int h);
+    // R88：窗口位置按屏记忆——savedWinPos 返回 NaN 表示不设置（QML 判 isNaN）；
+    // saveWinPos 在关窗时记 x/y + 屏 displayName
+    Q_INVOKABLE QPointF savedWinPos() const;
+    Q_INVOKABLE void saveWinPos(qreal x, qreal y, const QString& screenName);
 
     // ---- R6：逐帧与截图 ----
     // 暂停态前进一帧（非暂停返回 false）

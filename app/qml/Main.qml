@@ -125,6 +125,8 @@ ApplicationWindow {
     // 窗口尺寸变化同步给 controller，saveAllState 时统一落盘
     onWidthChanged: controller.setWindowSize(width, height)
     onHeightChanged: controller.setWindowSize(width, height)
+    // R88：关窗时机存位置——用 onClosing（拖动中途会频繁触发 x/y 变化，只在关窗落一次盘）
+    onClosing: controller.saveWinPos(x, y, Screen.name)
 
     // 续播提示（C++ open 完成跳转后发 resumedAt 信号）
     Timer {
@@ -201,6 +203,11 @@ ApplicationWindow {
             width = controller.initialWidth
             height = controller.initialHeight
         }
+        // R88：窗口位置按屏记忆——NaN = 无有效记录（屏已拔/坐标越界/首次），
+        // 保持系统默认定位不硬设
+        const sp = controller.savedWinPos()
+        if (!isNaN(sp.x))
+            root.setPosition(sp.x, sp.y)
         controller.attachRhiItem(rhiVideo) // R5：GPU 渲染 item 交给 controller 喂帧
         // 命令行传入视频路径时启动即播放（无人值守验证用；
         // 续播/最近列表由 C++ open 内部处理）

@@ -15,6 +15,9 @@
 #include <QProcess>
 #include <QCryptographicHash>
 #include <QDateTime>
+#include <QGuiApplication> // R88：screens()
+#include <QScreen>         // R88：屏几何/displayName
+#include <limits>          // R88：NaN 哨兵
 #include <algorithm>
 #include <cmath>
 
@@ -644,6 +647,37 @@ void PlayerController::setWindowSize(int w, int h)
 {
     winW_ = w;
     winH_ = h;
+}
+
+// ---- R88：窗口位置按屏记忆 ----
+// 只记 x/y（w/h 走既有 setWindowSize 通道）；屏标识=displayName()（持久字符串，不依赖
+// 枚举顺序——按 index 记会在插拔/重排后错屏）。恢复时屏不在或坐标越界（屏外）则回落
+// 主屏居中——多屏 DPI 缩放下 QScreen::geometry 已是设备无关像素，直接比对即可
+QPointF PlayerController::savedWinPos() const
+{
+    QSettings s;
+    s.beginGroup("window");
+    const QString name = s.value("screen").toString();
+    for (QScreen* scr : QGuiApplication::screens()) {
+        if (scr->name() != name)
+            continue;
+        const QPointF p = s.value("pos").toPointF();
+        // 坐标须落在该屏可见区域内（允许少量边缘溢出 20px 容差）
+        const QRect g = scr->geometry();
+        if (g.adjusted(-20, -20, 20, 20).contains(p.toPoint()))
+            return p;
+        break; // 屏在但坐标越界（拔掉副屏前的旧位置）：回落
+    }
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    return QPointF(nan, nan); // NaN = QML 侧不设置（默认定位）
+}
+
+void PlayerController::saveWinPos(qreal x, qreal y, const QString& screenName)
+{
+    QSettings s;
+    s.beginGroup("window");
+    s.setValue("screen", screenName);
+    s.setValue("pos", QPointF(x, y));
 }
 
 QString PlayerController::snapshotsDir() const

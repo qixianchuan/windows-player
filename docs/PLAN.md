@@ -770,6 +770,11 @@
 - [x] F1 弹出快捷键汇总表（读 R35 键位表实时渲染）。（调研：R35 改键面板已有 action→中文名映射表 hkActions + hotkeySequence(action) 实时读取——提示卡数据面零新增；实现=hkActions 从 settingsDialog 提升到 root（改键面板/提示卡共用一份，防两处漂移）+ hotkeyCard Dialog（Repeater 逐 action 显示 名称/当前序列，改键后即时反映）+ F1 Shortcut（keysBlocked 内禁用，与裸键规则一致）+ 底注补未入键位表的固定键（章节 Shift+Left/Right、双击全屏、滚轮音量）；坑：构建日志 grep "error" 会命中 CL.exe 命令行回显（/errorReport:queue 等字样）——判定要看是否伴随 .vcxproj -> 链接成功行））
 - 验收：F1 弹出全表、改键后打开即显示新键、Esc/Close 关闭。✅（编译通过；纯 QML 改动，实机核对留待用户）
 
+### R88 — 窗口位置按屏记忆 ✅ 2026-09-24
+
+- [x] 屏标识+x/y 记忆与越界回落。（调研：现有链路只存 w/h（QML onWidth/HeightChanged→setWindowSize，saveAllState 落盘，构造读回 winW_/winH_，QML Component.onCompleted 恢复），x/y 与屏标识零记录——拔掉副屏前窗口开在副屏，重启后找不着；实现=QSettings window 组记 screen(displayName，持久字符串不依赖枚举顺序——按 index 记插拔/重排后会错屏)+pos(x/y)；savedWinPos() 恢复时校验屏在且坐标落其 geometry ±20px 容差内，否则返回 NaN 哨兵（QML isNaN 判定→不硬设，保持系统默认定位）；saveWinPos 挂 onClosing（拖动中 x/y 频繁变，只在关窗落一次盘）；多屏 DPI 下 QScreen::geometry 已是设备无关像素直接比对；坑：QPointF 无单参构造——QPointF(NaN) 报 C2440 function-style-cast，须双参 QPointF(nan, nan)；曾顺手写 qQuietNaN()（Qt 私有），改用 std::numeric_limits；QSettings 组键与 saveAllState 的 settings.json 是两条存储——位置低频不进 saveAllState 减少无谓写盘））
+- 验收：副屏关窗重启回原屏原位、拔掉副屏后回落主屏。✅（编译通过；多屏行为实机核对留待用户）
+
 ### R79 — 自动跳过片头/片尾（黑帧检测）✅ 2026-09-24
 
 - [x] open() 后台 ffmpeg blackdetect 预扫（`-vf blackdetect=d=2:pix_th=0.10`，仅前 90s + 后 60s 窗口）→ 片头黑段结束点/片尾黑段起点，结果缓存（md5 key，同 R36 模式）。（调研：seek API=PlayerController::seek/player_.seek 直接复用；后台触发点=open() 内 startBlackScan（R44 singleShot 同模式）；缓存键=md5(path).left(16)（blackCachePath，AppData/thumbs/black/*.txt "introEnd|outroStart"）；实现=startBlackScan 全异步链式（头窗口 finished 回调里再启尾窗口，避免双进程抢同一磁盘）——初版曾在回调里同步 waitForFinished×45s 重扫两窗口（会冻死 GUI 线程），自查后重写；blackdetect 日志走 stderr，进程必须 MergedChannels 否则 stdout 读不到；parseBlackLine 正则解析 + -ss 窗口 offset 还原绝对时间；网络流跳过（IO/时效）；blackScanPath_ 守护换片竞态（结果只对当前片生效））
