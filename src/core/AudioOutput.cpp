@@ -196,7 +196,11 @@ bool AudioOutput::switchDevice(const std::string& device, std::string* err)
     // 安全性：SDL_OpenAudioDevice 成功后新设备处于暂停态（要 PauseAudioDevice(id,0) 才开始拉数据），
     //   所以开新设备期间不会有第二个回调来抢环形缓冲里的数据
     std::string e;
+    // 先立 switching_ 再开新设备：openDeviceLocked 无锁写 dev_/device_rate_/bps_，
+    // 旧设备回调此刻仍在持 mu_ 读这些字段——不静音回调就是数据竞争（且回调会撞进正在关闭的旧设备）
+    switching_.store(true, std::memory_order_release);
     if (!openDeviceLocked(device, /*fallback_to_default=*/false, &e)) {
+        switching_.store(false, std::memory_order_release); // 失败恢复旧设备回调
         // 新设备打不开，旧设备根本没被碰过 → 播放零中断，无需"退回原设备"那套重开
         fprintf(stderr, "[audio] 切换设备失败（%s），原设备继续使用\n", e.c_str());
         if (err) *err = e;

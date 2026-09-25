@@ -28,6 +28,11 @@ ClipResult exportClipStreamCopy(const std::string& inPath,
         r.err = "探测流信息失败: " + std::to_string(ret);
         return r;
     }
+    if (in->nb_streams == 0) { // 合法但空容器：find_stream_info 返 0 不等于有流
+        avformat_close_input(&in);
+        r.err = "输入文件没有可导出的流";
+        return r;
+    }
 
     AVFormatContext* out = nullptr;
     if ((ret = avformat_alloc_output_context2(&out, nullptr, nullptr, outPath.c_str())) < 0) {
@@ -79,7 +84,6 @@ ClipResult exportClipStreamCopy(const std::string& inPath,
 
     // 包级拷贝循环：终点时间戳（按流各自时基换算）后停
     AVPacket* pkt = av_packet_alloc();
-    const int64_t outStart = av_rescale_q(startTs, { 1, AV_TIME_BASE }, out->streams[0]->time_base);
     int64_t copied = 0;
     while (av_read_frame(in, pkt) >= 0) {
         AVStream* is = in->streams[pkt->stream_index];
@@ -91,7 +95,10 @@ ClipResult exportClipStreamCopy(const std::string& inPath,
             av_packet_unref(pkt);
             break;
         }
-        // 时间戳从输入时基换算到输出时基，再平移到片段起点（从 0 开始播）
+        // 时间戳从输入时基换算到输出时基，再平移到片段起点（从 0 开始播）。
+        // 平移量必须按**本输出流**的时基换算：streams[0] 的时基对音频流
+        // 往往不同（MP4 视频 1/90000 vs 音频 1/48000），共用会把音频 PTS 减成负值
+        const int64_t outStart = av_rescale_q(startTs, { 1, AV_TIME_BASE }, os->time_base);
         if (pkt->pts != AV_NOPTS_VALUE)
             pkt->pts = av_rescale_q(pkt->pts, is->time_base, os->time_base) - outStart;
         if (pkt->dts != AV_NOPTS_VALUE)

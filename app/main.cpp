@@ -297,13 +297,19 @@ public:
     void updatePlayIcon(bool playing, bool paused)
     {
         if (!taskbar_ || !hwnd_) return;
-        // 旧 HICON 必须销毁，否则每次暂停/恢复都泄漏一个 GDI 句柄，长会话耗尽句柄表
+        // 旧 HICON 必须销毁，否则每次暂停/恢复都泄漏一个 GDI 句柄，长会话耗尽句柄表。
+        // 时序：shell 只借用句柄（需存活到 Update 完成）——先 Update 后 Destroy 旧的；
+        // Update 失败则反过来回滚（销毁新的、恢复旧的），两分支都不泄漏也不提前失效
         HICON old = buttons_[BTN_PLAY].hIcon;
         buttons_[BTN_PLAY].hIcon = makeIcon(playing && !paused ? IconKind::Pause : IconKind::Play);
-        if (old) DestroyIcon(old);
         HRESULT hr = taskbar_->ThumbBarUpdateButtons(hwnd_, 3, buttons_);
-        if (FAILED(hr))
-            fprintf(stderr, "[thumb] ThumbBarUpdateButtons 失败 hr=0x%08lx\n", (unsigned long)hr);
+        if (FAILED(hr)) {
+            DestroyIcon(buttons_[BTN_PLAY].hIcon);
+            buttons_[BTN_PLAY].hIcon = old;
+            fprintf(stderr, "[thumbbar] UpdateButtons 失败 0x%lx（图标已回滚）\n", (unsigned long)hr);
+        } else if (old) {
+            DestroyIcon(old);
+        }
     }
 
 private:

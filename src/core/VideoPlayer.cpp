@@ -238,6 +238,7 @@ bool VideoPlayer::open(const std::string& path, std::string* err,
 
     vq_.reset();
     aq_.reset();
+    io_error_.store(false); // 换片重置读错误态
     eof_fired_.store(false); // 换片复用同一实例：EOF 通知必须对新文件重新武装
     demux_done_.store(false); // R8：管线状态标记随之复位（否则 seek 会误判 EOF 重启线程）
     is_open_ = true;
@@ -334,14 +335,29 @@ void VideoPlayer::stop()
 void VideoPlayer::demux_loop()
 {
     AVPacket* pkt = av_packet_alloc();
+    int read_retry = 0; // 非 EOF 错误的连续重试计数（成功读包即清零）
     while (running_) {
         // seek 请求（UI 线程投递）：在读包间隙于本线程执行，避开 FormatContext 竞争
         const double req = seek_req_.exchange(-1.0);
         if (req >= 0.0)
             do_seek(req);
 
-        if (av_read_frame(fmt_, pkt) < 0)
-            break; // EOF 或错误：放 EOF 哨兵后收工
+        const int rret = av_read_frame(fmt_, pkt);
+        if (rret < 0) {
+            if (rret == AVERROR_EOF)
+                break; // 真播完：放 EOF 哨兵后收工
+            // 可重试的瞬时错误（网络抖动/超时）：短睡后退避重试，
+            // 重试耗尽才当断流——此前任何错误都被误当 EOF 触发连播跳集
+            if (running_ && ++read_retry <= 8 &&
+                (rret == AVERROR(EAGAIN) || rret == AVERROR(ETIMEDOUT))) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(250));
+                continue;
+            }
+            fprintf(stderr, "[demux] 读流错误（非 EOF）: %s\n", err_str(rret).c_str());
+            io_error_.store(true);
+            break;
+        }
+        read_retry = 0;
         { // R4 诊断：包分布统计（每 1000 包一行）
             static int n_v = 0, n_a = 0, n_s = 0, n_o = 0, n = 0;
             ++n;
@@ -545,6 +561,26 @@ int VideoPlayer::io_interrupt(void* opaque)
     return self->io_abort_.load() ? 1 : 0;
 }
 
+// 帧尺寸变化（转码不规整文件/流内分辨率切换）时重建 RGB 缓冲与两条惰性 sws 链。
+// open 时按容器探测尺寸建好，中途变化不重建就会 sws 越界写/旧尺寸缓冲上屏花屏
+void VideoPlayer::rebuild_video_buffers()
+{
+    fprintf(stderr, "[video] 帧尺寸变化 → %dx%d，重建缓冲/缩放链\n", width_, height_);
+    if (rgb_buf_) { av_free(rgb_buf_); rgb_buf_ = nullptr; }
+    rgb_buf_ = (uint8_t*)av_malloc((size_t)width_ * height_ * 3);
+    if (rgb_frame_ && rgb_buf_) {
+        av_frame_unref(rgb_frame_);
+        av_image_fill_arrays(rgb_frame_->data, rgb_frame_->linesize, rgb_buf_,
+                             AV_PIX_FMT_RGB24, width_, height_, 1);
+    }
+    if (sws_) { sws_freeContext(sws_); sws_ = nullptr; }
+    if (hw_sws_) { sws_freeContext(hw_sws_); hw_sws_ = nullptr; }
+    if (hw_yuv_frame_) av_frame_free(&hw_yuv_frame_);
+    if (yuv_sws_ && yuv_sws_ != (SwsContext*)-1) sws_freeContext(yuv_sws_);
+    yuv_sws_ = nullptr; // 含哨兵一并重置，新尺寸下重新探测归一化路径
+    if (yuv_norm_frame_) av_frame_free(&yuv_norm_frame_);
+}
+
 void VideoPlayer::video_loop()
 {
     const double frame_dur = 1.0 / fps_;
@@ -578,6 +614,14 @@ void VideoPlayer::video_loop()
                 break;
             if (ret < 0)
                 goto done;
+
+            // 帧尺寸与建好的一致才是安全前提；变化时先重建缓冲/缩放链（防下方 sws 越界写）
+            if (vframe_->width > 0 && vframe_->height > 0 &&
+                (vframe_->width != width_ || vframe_->height != height_)) {
+                width_ = vframe_->width;
+                height_ = vframe_->height;
+                rebuild_video_buffers();
+            }
 
             const AVStream* st = fmt_->streams[video_stream_];
             const double pts = vframe_->pts == AV_NOPTS_VALUE
@@ -619,8 +663,11 @@ void VideoPlayer::video_loop()
                 // R28：高位深/422/444 软解帧（10bit 等）——sws 归一化到 YUV420P 8bit
                 // 进同一条 GPU 渲染路径，不再掉进 RGB24 CPU 回退（画质与性能双输）。
                 // 色调映射（PQ/HLG→SDR）在 shader 端做（见 yuv.frag），此处只做格式归一。
-                if (!yuv_sws_) {
+                if (!yuv_sws_ || !yuv_norm_frame_ ||
+                    yuv_norm_frame_->width != vframe_->width ||
+                    yuv_norm_frame_->height != vframe_->height) {
                     const AVPixelFormat srcFmt = (AVPixelFormat)vframe_->format;
+                    if (yuv_sws_ && yuv_sws_ != (SwsContext*)-1) sws_freeContext(yuv_sws_);
                     yuv_sws_ = sws_getContext(width_, height_, srcFmt,
                                               width_, height_, AV_PIX_FMT_YUV420P,
                                               SWS_BILINEAR, nullptr, nullptr, nullptr);
@@ -658,7 +705,10 @@ void VideoPlayer::video_loop()
                     fprintf(stderr, "[hw] 帧下载失败，丢一帧\n");
                     continue;
                 }
-                if (!hw_sws_) {
+                if (!hw_sws_ || !hw_yuv_frame_ ||
+                    hw_yuv_frame_->width != vframe_->width ||
+                    hw_yuv_frame_->height != vframe_->height) {
+                    if (hw_sws_) { sws_freeContext(hw_sws_); hw_sws_ = nullptr; }
                     hw_sws_ = sws_getContext(width_, height_, AV_PIX_FMT_NV12,
                                              width_, height_, AV_PIX_FMT_YUV420P,
                                              SWS_BILINEAR, nullptr, nullptr, nullptr);
@@ -952,6 +1002,7 @@ bool VideoPlayer::seek(double sec)
 void VideoPlayer::do_seek(double sec)
 {
     // 1) 停止音频出料，清掉所有在途数据（队列里的旧 packet + 音频缓冲旧样本）
+    const double prev_pos = position_sec_.load(); // 失败回跳前的位置，seek 失败时恢复
     audio_.setPaused(true);
     vq_.flush();
     aq_.flush();
@@ -961,7 +1012,18 @@ void VideoPlayer::do_seek(double sec)
     //    max_ts 必须给 target（0 会把允许范围锁死在 ts<=0，seek 必然失败）
     const int64_t target = (int64_t)(sec * AV_TIME_BASE);
     if (avformat_seek_file(fmt_, -1, INT64_MIN, target, target, 0) < 0) {
-        fprintf(stderr, "[seek] avformat_seek_file 失败 -> %.1fs\n", sec);
+        fprintf(stderr, "[seek] avformat_seek_file 失败 -> %.1fs，回跳原位置\n", sec);
+        // 队列/时钟已被清空：容器回跳到旧位置附近，否则从未知处继续读包，
+        // 画面与 UI 显示的 position 分叉；再失败则退回时钟恢复，不留负料
+        if (avformat_seek_file(fmt_, -1, INT64_MIN,
+                               (int64_t)(prev_pos * AV_TIME_BASE),
+                               (int64_t)(prev_pos * AV_TIME_BASE), 0) >= 0)
+            position_sec_.store(prev_pos);
+        else
+            position_sec_.store(audio_.clock() > 0 ? audio_.clock() : prev_pos);
+        vflush_req_.store(true); // 解码器已喂过旧包，参考帧链必须重置
+        if (acodec_)
+            aflush_req_.store(true);
         audio_.setPaused(paused_.load());
         return;
     }

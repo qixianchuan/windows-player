@@ -347,7 +347,6 @@ bool PlayerController::open(const QString& path)
     currentPath_ = path;
     cancelShutdownCountdown(); // R59：用户开了新片 = 反悔了，撤掉倒数
     chapter_marks_.clear(); // R75：章节标记是会话级，换片即清空（头文件注释的承诺）
-    startBlackScan(path); // R79：黑帧预扫（开关开着才实际扫；缓存命中直接应用）
     pushRecent(path);
     // R49：打开即计一次播放（心跳只累积时长，次数在此记录）
     {
@@ -412,6 +411,9 @@ bool PlayerController::open(const QString& path)
         player_.seek(rp);
         emit resumedAt(rp);
     }
+    // R79：黑帧预扫（开关开着才实际扫）。必须在续播 seek 之后——缓存命中是同步
+    // applyBlackResult，排在前面会被续播 seek 覆盖（续播点在片头内时又落回黑段）
+    startBlackScan(path);
     emit tracksChanged();
     notifyAudioStateAfterOpen(); // R27：设备实际率/设备名要 open 后才确定，须显式通知
     emit stateChanged();
@@ -1177,11 +1179,16 @@ void PlayerController::mediaInfoBrief(const QString& path)
                 mediaInfoGen_.fetch_add(1);
                 emit mediaInfoReady(); // 代数+1 → QML playlistModelVersion 变化触发重查
             });
-    proc->start(ffmpegExe().replace("ffmpeg", "ffprobe"), {
-        "-v", "error",
-        "-show_entries", "format=duration:stream=width,height",
-        "-select_streams", "v:0",
-        "-of", "csv=p=0", path });
+    // 注意不能用 replace("ffmpeg","ffprobe")：开发环境路径含目录名 ffmpeg
+    // （third_party/ffmpeg/bin/ffmpeg.exe）会被一并替换成不存在的 ffprobe 目录
+    {
+        const QFileInfo ffi(ffmpegExe());
+        proc->start(ffi.absolutePath() + "/ffprobe.exe", {
+            "-v", "error",
+            "-show_entries", "format=duration:stream=width,height",
+            "-select_streams", "v:0",
+            "-of", "csv=p=0", path });
+    }
 }
 
 // QML 查询接口：delegate 渲染时取缓存（探测未完成返回空串，占位不闪跳）
@@ -2772,6 +2779,15 @@ void PlayerController::setDanmakuConfig(const QString& id, const QString& secret
 
 void PlayerController::onEof()
 {
+    // 读流错误（重试耗尽）不是播完：不跳集，报错暂停等待用户处理
+    if (player_.isIoError()) {
+        fprintf(stderr, "[playlist] 读流错误（非 EOF）——停止连播\n");
+        player_.setPaused(true);
+        error_ = QStringLiteral("流读取中断（网络错误或连接超时）");
+        emit errorOccurred(error_);
+        emit stateChanged();
+        return;
+    }
     // R34：直播流没有"播完"语义——HLS 列表刷新间隙会报 EOF，连播/暂停都会打断直播
     if (player_.isLive()) {
         fprintf(stderr, "[playlist] EOF（直播流）——忽略\n");

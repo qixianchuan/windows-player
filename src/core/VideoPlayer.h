@@ -69,6 +69,8 @@ public:
     double duration() const { return duration_sec_; }
     // R34：直播流（HLS live 等）——无时长且输入不可 seek；UI 据此禁拖动，EOF 不触发连播
     bool isLive() const { return is_live_; }
+    // 读流错误（非 EOF）后置位：上层据此区分“网络抖动断流”与“播完”
+    bool isIoError() const { return io_error_.load(); }
     // R37：A-B 循环——setLoopAB(a,b)（b<=a 清除）；音频时钟越过 B 回跳 A
     void setLoopAB(double a, double b) { loop_a_ = a; loop_b_ = b; }
     double loopA() const { return loop_a_; }
@@ -187,6 +189,7 @@ private:
     // 不 flush 会丢掉结尾一小段并让时钟少算）。需持 speed_mu_
     void flush_swr_tail_locked();
     void video_loop();      // 视频解码线程：解码 → sws → 按音频时钟同步上屏
+    void rebuild_video_buffers(); // 帧尺寸变化时重建 RGB 缓冲/缩放链（防 sws 越界写）
     void audio_loop();      // 音频解码线程：解码 → swr/atempo → AudioOutput
     void handle_audio_frame(AVFrame* aframe); // swr + write（audio_loop 内调用）
     void close();
@@ -265,6 +268,8 @@ private:
     std::atomic<float> speed_req_{0.f};
     // H3：IO 中断标志，open() 起始置 false、stop() 起始置 true，供 interrupt_callback 读取
     std::atomic<bool> io_abort_{false};
+    // 读流错误（非 EOF）标志：demux 重试耗尽后置位，连播前上层可查，避免网络抖动误跳下一集
+    std::atomic<bool> io_error_{false};
     // R11：flush 请求——FFmpeg 契约要求同一 AVCodecContext 的所有操作（含
     // avcodec_flush_buffers）单线程串行，故 demux 线程只置请求，由拥有
     // 该 codec 的解码线程自己执行（实测跨线程 flush 会损坏帧线程池锁）

@@ -448,6 +448,44 @@ diag: dlg=420 avail=388 ci=388 col=388 colImp=360
 - **书签近 2s 去重 + 排序插入**：暂停挂机时连按快捷键会堆一堆同位置书签，
   插入前查前驱；写盘沿用"tmp + rename"原子模式（Windows rename 不覆盖，先删）。
 
+## 11. 第三轮评审加固（遗留中危 + R70~R89 增量）
+
+> 2026 接手后对全仓做多轮 code review，本节记第二轮遗留中危与 R70~R89 新功能引入的真实坑（均已修复、编译 + 单测 + qmllint 通过）。
+
+### 11.1 核心管线 / FFmpeg
+
+| 现象 | 根因与修法 | 出处 |
+|---|---|---|
+| 网络抖动一下就直接跳下一集 | `demux_loop` 把 `av_read_frame` 的**任何负返回值都当 EOF**。修法：区分 `AVERROR_EOF`（真播完）与 `EAGAIN`/`ETIMEDOUT`（瞬时，退避重试 ≤8 次），重试耗尽才置 `io_error_`；`onEof` 见 `isIoError()` 报错暂停、**不连播** | `VideoPlayer.cpp` demux_loop / `PlayerController.cpp` onEof |
+| seek 失败后画面与进度条分叉 | `do_seek` 里容器定位失败时，队列/音频时钟**已被清空**却直接 return，从未知位置继续读包。修法：失败即把容器回跳到 seek 前位置 + 刷解码器参考帧链，`position_` 恢复一致 | `VideoPlayer.cpp` do_seek |
+| 转码不规整文件花屏 / 越界写 | 帧尺寸中途变化（流内分辨率切换）时 `sws`/`rgb_buf_` 仍按 open 时探测尺寸 → `sws_scale` 越界。修法：收帧处比对 `vframe_->width/height`，变化即 `rebuild_video_buffers()` 重建缓冲与两条惰性 sws 链 | `VideoPlayer.cpp` video_loop / rebuild_video_buffers |
+| 导出的 MP4 片段音频时长错乱、无法定位 | `ClipExporter` 的平移量 `outStart` 用 `streams[0]->time_base` 给**所有流**共用；MP4 视频 1/90000、音频 1/48000，音频 PTS 被减成负值。修法：**逐流**按 `os->time_base` 换算 | `ClipExporter.cpp` |
+| 空容器导出崩溃 | `avformat_find_stream_info` 返回 ≥0 不代表 `nb_streams>0`；随后解 `out->streams[0]` 越界。修法：导出前判 `in->nb_streams==0` 直接报错返回 | `ClipExporter.cpp` |
+
+### 11.2 音频设备切换
+
+| 现象 | 根因与修法 | 出处 |
+|---|---|---|
+| 热切换设备瞬间的数据竞争（UB） | `switchDevice` 从未置 `switching_` 就调 `openDeviceLocked` 无锁改 `dev_/device_rate_/bps_`，而旧设备回调此刻仍持 `mu_` 读这些字段。修法：**先 `switching_.store(true)` 再开新设备**（回调见标志即不取锁输出静音），失败分支立即复位 | `AudioOutput.cpp` switchDevice |
+
+### 11.3 桥接层 / Win32
+
+| 现象 | 根因与修法 | 出处 |
+|---|---|---|
+| 开片头自动跳过失效（续播点又落回黑段） | R79 黑帧预扫**缓存命中是同步 `applyBlackResult`（内部 seek）**，`open()` 里排在续播 seek 之前会被续播覆盖。修法：`startBlackScan(path)` 移到续播 seek 之后 | `PlayerController.cpp` open |
+| 开发环境播放列表时长/分辨率永不显示 | `ffmpegExe().replace("ffmpeg","ffprobe")` 是全局替换，把**目录名** `third_party/ffmpeg/` 也换成不存在的 `ffprobe/`。修法：取 `QFileInfo(ffmpegExe()).absolutePath() + "/ffprobe.exe"` | `PlayerController.cpp` mediaInfoBrief |
+| 频繁暂停/播放偶发任务栏图标发黑、GDI 表错乱 | 修 HICON 泄漏时把 `DestroyIcon(old)` 放在 `ThumbBarUpdateButtons` **之前**，shell 只借用句柄需存活到 Update 完成。修法：**先 Update 成功再 Destroy 旧的**；Update 失败则回滚（销毁新建的、恢复旧的） | `main.cpp` updatePlayIcon |
+
+### 11.4 QML
+
+| 现象 | 根因与修法 | 出处 |
+|---|---|---|
+| 含空格/中文路径拖入/对话框打不开 | 手工 `url.toString().replace(/^file:\/\/\//,"")` **不解 percent 编码**，`%20`/中文变乱码路径查无此人。修法：统一用 `url.toLocalFile()`（自带解码 + 分隔符归一） | `Main.qml` DropArea / FileDialog / FolderDialog / importDialog |
+| 悬停进度预览永远无图 | `currentFilePath` 是 `Q_INVOKABLE` **方法不是属性**，写成 `controller.currentFilePath`（漏括号）拿到函数对象：`!== ""` 守卫永真、传参变空串。修法：补 `()` | `Main.qml` onHoverFracChanged |
+| 搜索结果条目文字空白 + `Binding loop for "text"` | ListModel 角色名叫 `text`，delegate 里 `Label { text: text }` 右侧优先解析到 Label 自身 → 自引用环。修法：角色改名 `line`，`text: line` | `Main.qml` 字幕搜索 |
+| 改键后 F1 提示卡不刷新 | delegate 里直接 `controller.hotkeySequence(...)` 是函数调用，**无 NOTIFY 不可被追踪**，只在创建时求值一次。修法：改读反应性 map `root.hk[action]`（`settingsChanged` 时 `refreshHotkeys()` 刷新） | `Main.qml` hotkeyCard |
+| 预设命名框/连拍参数框内输入被快捷键吞 | `keysBlocked` 门控只列了 `urlDialog`/`settingsDialog`，新增对话框漏纳。修法：门控涵盖**所有含输入框的对话框**（+ `presetNameDialog`/`burstDialog`） | `Main.qml` keysBlocked |
+
 ## 9. 稳定性专项轮次索引
 
 完整的每轮任务与验收标准见 [PLAN.md](PLAN.md) 第 4 节；踩坑密集的几轮：
@@ -465,3 +503,4 @@ diag: dlg=420 avail=388 ci=388 col=388 colImp=360
 | R25 | libass 特效字幕 | 接手半成品（AssRenderer 全仓零引用）；颜色转置 / alpha 反向 / codepage / 字体顺序 / DLL 名不匹配等 10 条（见上方 §6） |
 | R26 | 弹幕体验 | 模式字段被丢弃 / 轨道池中段交叉 / 固定时长导致宽弹幕追尾 / CJK 宽度低估（见上方 §7） |
 | R27 | 音频输出 | **soxr 在同率链路静默失效**（探针实测 5 档）/ 设备切换死锁与静音窗口 294→44ms / 重采样内部延迟与 EOF 冲刷 / Q_PROPERTY 缺通知 / QML 宽度排查方法论（见上方 §8） |
+| 三轮评审 | 加固 | 遗留中危（do_seek 失败态/EOF 区分/帧尺寸重建）+ R70~R89 增量（ClipExporter time_base/switchDevice 竞争/黑帧时序/ffprobe 路径/HICON 时序/QML percent 解码与方法调用），详见 §11 |

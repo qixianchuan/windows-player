@@ -169,7 +169,8 @@ ApplicationWindow {
         anchors.fill: parent
         onDropped: (drop) => {
             if (!drop.hasUrls) return
-            const paths = drop.urls.map(u => u.toString().replace(/^file:\/\/\//, ""))
+            // toLocalFile 自带 percent 解码：手工剥 file:/// 前缀会让含空格/中文（%XX）路径查无此人
+            const paths = drop.urls.map(u => u.toLocalFile()).filter(p => p !== "")
             const exts = [".mp4", ".mkv", ".avi", ".mov", ".webm", ".flv", ".ts"]
             if (paths.length === 1) {
                 // R3：拖入手动加载字幕；R31：扩展到 ass/ssa（特效字幕）
@@ -795,8 +796,10 @@ ApplicationWindow {
                     // R36：悬停预览——悬停/拖动位置的时间点与缩略图
                     property real hoverFrac: -1 // -1 = 无悬停
                     onHoverFracChanged: {
-                        if (hoverFrac >= 0 && controller.playlist.length > 0 && controller.currentFilePath !== "")
-                            previewImage.source = controller.requestPreview(controller.currentFilePath, hoverFrac * controller.duration) || ""
+                        // currentFilePath 是 Q_INVOKABLE 方法不是属性：漏括号拿到的是函数对象，
+                        // 守卫永真且传参变空串，预览静默失效
+                        if (hoverFrac >= 0 && controller.playlist.length > 0 && controller.currentFilePath() !== "")
+                            previewImage.source = controller.requestPreview(controller.currentFilePath(), hoverFrac * controller.duration) || ""
                     }
                     HoverHandler {
                         id: seekHover
@@ -843,9 +846,9 @@ ApplicationWindow {
                     Connections {
                         target: controller
                         function onPreviewTickChanged() {
-                            if (seekBar.hoverFrac >= 0 && controller.currentFilePath !== "")
+                            if (seekBar.hoverFrac >= 0 && controller.currentFilePath() !== "")
                                 previewImage.source = controller.requestPreview(
-                                    controller.currentFilePath, seekBar.hoverFrac * controller.duration) || ""
+                                    controller.currentFilePath(), seekBar.hoverFrac * controller.duration) || ""
                         }
                     }
                     onMoved: if (!pressed) controller.seek(value * controller.duration)
@@ -1105,7 +1108,9 @@ ApplicationWindow {
     // ---- R1：快捷键全家桶 ----
     // H1：URL / AppId / Secret 输入框与单键快捷键同窗，WindowShortcut 会抢在焦点项之前吞键，
     // 导致无法输入含 s/f/m/空格/方向键的文本。对话框打开期间禁用裸键快捷键（Ctrl/Esc/F3 不受影响）
+    // R85/R74：预设命名框与连拍参数框内同样有文本输入，一并入门控
     readonly property bool keysBlocked: urlDialog.opened || settingsDialog.opened
+                                        || presetNameDialog.opened || burstDialog.opened
     // R87：action→中文名映射表提升到 root——改键面板（设置页）与快捷键提示卡（F1）共用，
     // 免得两处各抄一份以后改不同步
     property var hkActions: [
@@ -1133,6 +1138,9 @@ ApplicationWindow {
     Connections {
         target: controller
         function onSettingsChanged() { root.refreshHotkeys() }
+        // R80 兑底：列表重建（拖入/导入新文件夹等）时清掉旧过滤词，
+        // 否则新列表全被旧词过滤掉看似导入失败（300ms 防抖后自然复位 filterApplied）
+        function onPlaylistChanged() { if (plSearchBox.text !== "") plSearchBox.text = "" }
     }
     // R35：捕获态下的按键拦截（优先级高于 Shortcut：keysBlocked 打开时 Shortcut 已禁用，
     // 而 SettingsDialog 打开本身就在 keysBlocked 内，改键面板安全独占按键）
@@ -1340,8 +1348,10 @@ ApplicationWindow {
                     Label { text: modelData[1]; color: Theme.text; Layout.preferredWidth: 120 }
                     Label {
                         color: Theme.accent
+                        // 走 root.hk（settingsChanged 时 refreshHotkeys 刷新）而非直接调
+                        // controller.hotkeySequence：函数调用无 NOTIFY，delegate 只建时求值一次，改键不刷新
                         text: {
-                            const s = controller.hotkeySequence(modelData[0])
+                            const s = root.hk[modelData[0]] || ""
                             return s === "" ? qsTr("未设") : s
                         }
                     }
@@ -2254,7 +2264,8 @@ ApplicationWindow {
         id: fileDialog
         title: qsTr("选择视频文件")
         nameFilters: [qsTr("视频文件 (*.mp4 *.mkv *.avi *.mov *.webm *.flv *.ts)")]
-        onAccepted: controller.open(selectedFile.toString().replace(/^file:\/\/\//, ""))
+        // toLocalFile：percent 解码 + 分隔符归一（含空格/中文路径可打开）
+        onAccepted: controller.open(selectedFile.toLocalFile())
     }
 
     // R76：导入设置文件对话框——选中即校验+热应用，结果 toast
@@ -2262,8 +2273,7 @@ ApplicationWindow {
         id: importDialog
         title: qsTr("导入设置")
         nameFilters: [qsTr("设置文件 (windows-player-settings.json *.json)")]
-        onAccepted: resumeTip.show(controller.importSettings(
-            selectedFile.toString().replace(/^file:\/\/\//, "")))
+        onAccepted: resumeTip.show(controller.importSettings(selectedFile.toLocalFile()))
     }
 
     // M5：文件夹导入——收集目录下视频文件，排序后入播放列表并开始播第一集
@@ -2272,7 +2282,7 @@ ApplicationWindow {
         title: qsTr("选择视频文件夹")
         onAccepted: {
             var exts = [".mp4", ".mkv", ".avi", ".mov", ".webm", ".flv", ".ts"]
-            var dir = folderDialog.selectedFolder.toString().replace(/^file:\/\/\//, "")
+            var dir = folderDialog.selectedFolder.toLocalFile() // percent 解码（同 FileDialog 修复）
             // C++ 导出的目录枚举（QDir 按名称排序），挂在 controller 上必须限定调用方
             var files = controller.lsDir(dir, exts)
             if (files.length > 0) {
@@ -2463,7 +2473,7 @@ ApplicationWindow {
                             if (subSearchBox.text.trimmed() === "") return
                             const hits = controller.searchSubtitles(subSearchBox.text)
                             for (const h of hits)
-                                subSearchModel.append({ "start": h.start, "text": h.text })
+                                subSearchModel.append({ "start": h.start, "line": h.text }) // 角名叫 line：叫 text 会和 Label 自身属性同名，text: text 成自引用绑定环
                         }
                     }
                 }
@@ -2502,7 +2512,7 @@ ApplicationWindow {
                                 color: Theme.text
                                 font.pixelSize: 11
                                 elide: Text.ElideRight
-                                text: text
+                                text: line
                             }
                             Label {
                                 color: Theme.textDim
