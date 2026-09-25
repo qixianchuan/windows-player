@@ -271,6 +271,10 @@ public:
     void setSnapshotFormat(const QString& f);
     int snapshotQuality() const { return snapshot_quality_; }
     void setSnapshotQuality(int q);
+    // R72：显示比例——0=适应源 1=16:9 2=4:3 3=填满拉伸（几何绑定层实现，与 R50 手势 transform 分层）
+    Q_PROPERTY(int aspectMode READ aspectMode WRITE setAspectMode NOTIFY settingsChanged)
+    int aspectMode() const { return aspect_mode_; }
+    void setAspectMode(int m);
     // ---- R30：片段截取 v1（流拷贝，切点对齐关键帧）----
     Q_INVOKABLE void clipMarkStart();  // 标记入点（当前播放位置）
     Q_INVOKABLE void clipMarkEnd();    // 标记出点
@@ -556,6 +560,7 @@ private:
     QString snapshot_format_ = "png"; // R68：截图格式（png/jpg）
     int snapshot_quality_ = 90;       // R68：JPEG 质量（1~99，PNG 忽略）
     bool spectrum_enabled_ = false;   // R69：频谱可视化（默认关）
+    int aspect_mode_ = 0;             // R72：显示比例（0=适应源）
     mutable std::mutex subMu_;
     QString subtitleText_;
     bool subEnabled_ = true;

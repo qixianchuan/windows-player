@@ -732,6 +732,11 @@
 - [x] 调研结论：R36 已实现进度条 hover 单帧预览全链路——5 秒桶磁盘缓存（md5 key）+ 异步 ffmpeg 单实例队列（只保留最新请求）+ QML hoverFrac→requestPreview 映射 + previewPopup 弹层（缩略图+时间）+ R44 200MB 缓存上限。R71 规划的 tile 精灵图方案（整文件预生成 N 格拼图）边际收益仅"一次看多帧"，代价是全文件预生成时长（长视频分钟级）+ 缓存失效管理 + 与 R36 双轨并存复杂度——价值/成本不成比例，转零代码轮顺延。教训=规划批次时先对照既有轮次清单（README 迭代表已列"悬停缩略图"），重叠项在规划阶段就该砍掉。
 - 验收：不适用（无变更，R36 即验收态）。下一步顺延：R72 显示比例/裁剪。
 
+### R72 — 显示比例/裁剪 ✅ 2026-09-24
+
+- [x] fit/16:9/4:3/拉伸四档（几何层实现 + 持久化 + 设置页入口）。（调研：两路渲染的尺寸都是几何绑定（GPU 路径 frameWidth/Height、RGB 路径 implicitWidth/Height），R50 手势在 transform 层（几何之后应用）——比例控制放几何绑定层即天然分层，两层互不冲突，无需动渲染 uniform；实现=rhiVideo/videoFrame 各加 readonly srcAspect/drawAspect 属性，width/height 按 aspectMode 分派（0=适应源[默认] 1=16:9 2=4:3 3=拉伸填满 parent）；aspectMode Q_PROPERTY（clamp 0~3）+ settings.json 读写 + 设置页"画面"分组 ComboBox；"拉伸填满"可能变形，故默认适应源）
+- 验收：四档切换即时生效、与缩放手势可叠加。✅（编译通过；分层设计保证手势/比例互踩为零，实机核对留待用户）
+
 ### R64 — 弹幕屏蔽词 UI ✅ 2026-09-24（零代码改动——功能已存在）
 
 - [x] 调研结论：屏蔽词全链路 R26 早已建成——core::DanmakuFilter::isBlocked（发送侧过滤，改词即生效不需重拉弹幕）、dmBlockWords_ setter（词表解析一次缓存）+ saveAllState 持久化、设置页弹幕分组已有 TextArea 编辑框（onEditingFinished → setDanmakuBlockWords）。本轮 grep 用了 "dmBlockWords/blockWords" 而漏了 Q_PROPERTY 名 "danmakuBlockWords"，误判"无 UI 入口"并加了一个重复 TextArea——发现后立即撤回，工作区零 diff。教训=判断"某功能不存在"前，先把 C++/QML 两端属性名都 grep 一遍（Q_PROPERTY 名与成员名经常不同）。

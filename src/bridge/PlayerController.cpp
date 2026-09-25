@@ -303,6 +303,10 @@ void PlayerController::loadState()
         snapshot_format_ = s.value("snapshotFormat").toString() == "jpg" ? "jpg" : "png";
     if (s.contains("snapshotQuality"))
         snapshot_quality_ = std::clamp(s.value("snapshotQuality").toInt(), 1, 99);
+    if (s.contains("spectrumEnabled")) // R69：频谱开关读回
+        spectrum_enabled_ = s.value("spectrumEnabled").toBool();
+    if (s.contains("aspectMode")) // R72：显示比例读回（0~3 合法域，越界回落适应源）
+        aspect_mode_ = std::clamp(s.value("aspectMode").toInt(), 0, 3);
     syncAudioConfigToPlayer();
     refreshAudioDevices();
 }
@@ -1174,6 +1178,25 @@ void PlayerController::setSnapshotQuality(int q)
     emit settingsChanged();
 }
 
+void PlayerController::setSpectrumEnabled(bool on) // R69：频谱可视化开关
+{
+    if (spectrum_enabled_ == on)
+        return;
+    spectrum_enabled_ = on;
+    saveAllState();
+    emit settingsChanged();
+}
+
+void PlayerController::setAspectMode(int m) // R72：显示比例（0=适应源 1=16:9 2=4:3 3=拉伸）
+{
+    m = std::clamp(m, 0, 3);
+    if (aspect_mode_ == m)
+        return;
+    aspect_mode_ = m;
+    saveAllState();
+    emit settingsChanged();
+}
+
 // R5：QML Component.onCompleted 时把 VideoRhiItem 交进来（所有权仍在 QML）
 void PlayerController::attachRhiItem(QQuickItem* item)
 {
@@ -1731,6 +1754,8 @@ void PlayerController::saveAllState()
     s.insert("audioDelay", player_.audio_delay()); // R58：音轨延迟（音画不同步补偿）
     s.insert("snapshotFormat", snapshot_format_); // R68：截图格式
     s.insert("snapshotQuality", snapshot_quality_); // R68：JPEG 质量
+    s.insert("spectrumEnabled", spectrum_enabled_); // R69：频谱可视化开关
+    s.insert("aspectMode", aspect_mode_); // R72：显示比例
     // R29：画面调节
     s.insert("videoBrightness", videoBrightness_);
     s.insert("videoContrast", videoContrast_);

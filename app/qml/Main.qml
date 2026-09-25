@@ -294,10 +294,19 @@ ApplicationWindow {
             id: rhiVideo
             anchors.centerIn: parent
             visible: controller.renderMode === 1 && frameHeight > 0
+            // R72：显示比例几何——0=适应源 / 1=16:9 / 2=4:3（drawAspect 取对应比例）；
+            // 3=拉伸填满。几何层实现，R50 手势在 transform 层（几何之后应用），两层互不冲突
+            readonly property real srcAspect: frameWidth > 0 && frameHeight > 0 ? frameWidth / frameHeight : 0
+            readonly property real drawAspect: controller.aspectMode === 1 ? 16 / 9
+                                             : controller.aspectMode === 2 ? 4 / 3
+                                             : srcAspect
             width: frameWidth > 0
-                   ? Math.min(parent.width, parent.height * frameWidth / frameHeight)
+                   ? (controller.aspectMode === 3 ? parent.width
+                      : Math.min(parent.width, parent.height * drawAspect))
                    : 0
-            height: frameWidth > 0 ? width * frameHeight / frameWidth : 0
+            height: frameWidth > 0
+                    ? (controller.aspectMode === 3 ? parent.height : width / drawAspect)
+                    : 0
             // R50：手势变换（与 videoFrame 共用一组状态；origin 取项中心）
             transform: [
                 Scale {
@@ -331,10 +340,18 @@ ApplicationWindow {
             ]
             // 注意：不能用 sourceSize（那是输入属性，默认 0x0），
             // 图片实际尺寸在 implicitWidth/implicitHeight 里
+            // R72：显示比例几何（与 rhiVideo 同构——srcAspect 取 implicit 尺寸）
+            readonly property real srcAspect: implicitWidth > 0 && implicitHeight > 0 ? implicitWidth / implicitHeight : 0
+            readonly property real drawAspect: controller.aspectMode === 1 ? 16 / 9
+                                             : controller.aspectMode === 2 ? 4 / 3
+                                             : srcAspect
             width: implicitWidth > 0
-                   ? Math.min(parent.width, parent.height * implicitWidth / implicitHeight)
+                   ? (controller.aspectMode === 3 ? parent.width
+                      : Math.min(parent.width, parent.height * drawAspect))
                    : 0
-            height: implicitWidth > 0 ? width * implicitHeight / implicitWidth : 0
+            height: implicitWidth > 0
+                    ? (controller.aspectMode === 3 ? parent.height : width / drawAspect)
+                    : 0
             cache: false
                 source: controller.playing && frameTick > 0
                         ? "image://videoframes/frame?" + frameTick
@@ -1636,6 +1653,24 @@ ApplicationWindow {
             }
 
             Label { text: qsTr("画面"); color: Theme.accent; font.bold: true }
+            // R72：显示比例（几何层实现；"拉伸"填满窗口可能变形，故默认适应源）
+            RowLayout {
+                width: parent.width
+                Label { text: qsTr("显示比例"); Layout.preferredWidth: 60 }
+                ComboBox {
+                    id: aspectBox
+                    Layout.preferredWidth: 140
+                    textRole: "name"
+                    model: [
+                        { name: qsTr("适应源"), m: 0 },
+                        { name: qsTr("16:9"), m: 1 },
+                        { name: qsTr("4:3"), m: 2 },
+                        { name: qsTr("拉伸填满"), m: 3 }
+                    ]
+                    currentIndex: controller.aspectMode
+                    onActivated: (i) => controller.setAspectMode(model[i].m)
+                }
+            }
             // R68：截图格式（PNG 无损 / JPEG 有损+质量；持久化，即时生效）
             RowLayout {
                 width: parent.width
