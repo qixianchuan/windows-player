@@ -1028,6 +1028,62 @@ void PlayerController::burstScreenshot(int frames, double fps)
     emit animationExported(QStringLiteral("连拍中…（%1 帧 @%2fps）").arg(frames).arg(fps));
 }
 
+// ---- R65：播放列表媒体信息列（惰性探测）----
+// 大列表逐条 ffprobe 不可接受（几百条 × ~200ms 子进程），方案：delegate 可见时才
+// 发起探测（QML Component.onCompleted 调本函数），结果进程内缓存 + 代数计数刷 QML。
+// ffprobe 输出 csv（duration|width|height）单行，-v error 静默；失败（损坏/探测中
+// 退出）留空缓存不重试——下次版本代数变化自然重查
+void PlayerController::mediaInfoBrief(const QString& path)
+{
+    if (path.isEmpty())
+        return;
+    {
+        std::lock_guard<std::mutex> lk(mediaInfoMu_);
+        if (mediaInfoCache_.contains(path))
+            return; // 已有结果（或已失败留空）——不重复起子进程
+        mediaInfoCache_.insert(path, QString()); // 占位防并发重复探测
+    }
+    auto* proc = new QProcess(this);
+    proc->setProcessChannelMode(QProcess::SeparateChannels);
+    connect(proc, &QProcess::finished, this,
+            [this, proc, path](int code, QProcess::ExitStatus) {
+                proc->deleteLater();
+                QString brief;
+                if (code == 0) {
+                    const QStringList parts =
+                        QString::fromUtf8(proc->readAllStandardOutput()).trimmed().split(',');
+                    if (parts.size() >= 3) {
+                        const double dur = parts[0].toDouble();
+                        const int w = parts[1].toInt(), h = parts[2].toInt();
+                        if (dur > 0) {
+                            const int m = (int)(dur / 60), s = (int)dur % 60;
+                            brief = QStringLiteral("%1:%2").arg(m).arg(s, 2, 10, QChar('0'));
+                            if (w > 0 && h > 0)
+                                brief += QStringLiteral(" · %1x%2").arg(w).arg(h);
+                        }
+                    }
+                }
+                {
+                    std::lock_guard<std::mutex> lk(mediaInfoMu_);
+                    mediaInfoCache_.insert(path, brief);
+                }
+                mediaInfoGen_.fetch_add(1);
+                emit mediaInfoReady(); // 代数+1 → QML playlistModelVersion 变化触发重查
+            });
+    proc->start(ffmpegExe().replace("ffmpeg", "ffprobe"), {
+        "-v", "error",
+        "-show_entries", "format=duration:stream=width,height",
+        "-select_streams", "v:0",
+        "-of", "csv=p=0", path });
+}
+
+// QML 查询接口：delegate 渲染时取缓存（探测未完成返回空串，占位不闪跳）
+QString PlayerController::mediaInfoCached(const QString& path) const
+{
+    std::lock_guard<std::mutex> lk(mediaInfoMu_);
+    return mediaInfoCache_.value(path);
+}
+
 // R5：QML Component.onCompleted 时把 VideoRhiItem 交进来（所有权仍在 QML）
 void PlayerController::attachRhiItem(QQuickItem* item)
 {

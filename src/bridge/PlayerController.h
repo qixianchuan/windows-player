@@ -286,6 +286,11 @@ public:
     int afterPlayShutdown() const { return shutdown_mode_; }
     void setAfterPlayShutdown(int m);
     Q_INVOKABLE void cancelShutdownCountdown(); // 倒数期间用户操作（开新片/改设置）可取消
+    // R65：媒体信息惰性探测（播放列表列显示用）——异步 ffprobe + 进程内缓存，结果经 mediaInfoReady 刷 QML
+    Q_INVOKABLE void mediaInfoBrief(const QString& path);
+    Q_INVOKABLE QString mediaInfoCached(const QString& path) const; // delegate 渲染时取缓存
+    Q_PROPERTY(QString playlistModelVersion READ playlistModelVersion NOTIFY mediaInfoReady) // 触发 ListView 重查
+    QString playlistModelVersion() const { return QString::number(mediaInfoGen_); }
     // 加载 srt；文件不存在/无有效条目返回 false（并清空当前字幕）
     Q_INVOKABLE bool loadSubtitle(const QString& path);
     Q_INVOKABLE void setSubtitleEnabled(bool on);
@@ -449,6 +454,7 @@ signals:
     void hotkeyCaptured(const QString& action, const QString& conflict); // R35：捕获完成（conflict 空=成功）
     void previewTickChanged(); // R36：一张预览图抽好了（QML 重查 previewTick）
     void animationExported(const QString& msg); // R47：动图导出完成（msg 含结果路径或失败原因）
+    void mediaInfoReady(); // R65：一条播放列表媒体信息探测完成（QML 借 playlistModelVersion 重查缓存）
     void stateChanged();
     void positionChanged();
     void errorOccurred(const QString& message);
@@ -580,6 +586,10 @@ private:
     bool dmAvoidSubtitle_ = true;
     QString dmBlockWords_;
     std::vector<std::string> dmBlockList_;
+    // R65：播放列表媒体信息惰性探测缓存（path → "24:31 · 1920x1080"）
+    QHash<QString, QString> mediaInfoCache_;
+    mutable std::mutex mediaInfoMu_; // mediaInfoCached 为 const，锁需 mutable
+    std::atomic<int> mediaInfoGen_{0}; // 缓存变化代数（QML playlistModelVersion 触发重查）
     QTimer* dmTimer_ = nullptr;        // 弹幕时间轴推进
     int dmIdx_ = 0;
     std::vector<InternalSub> internalSubs_; // R4 内挂字幕（同一把锁保护）

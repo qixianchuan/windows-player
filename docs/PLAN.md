@@ -716,6 +716,11 @@
 - [x] 调研结论：屏蔽词全链路 R26 早已建成——core::DanmakuFilter::isBlocked（发送侧过滤，改词即生效不需重拉弹幕）、dmBlockWords_ setter（词表解析一次缓存）+ saveAllState 持久化、设置页弹幕分组已有 TextArea 编辑框（onEditingFinished → setDanmakuBlockWords）。本轮 grep 用了 "dmBlockWords/blockWords" 而漏了 Q_PROPERTY 名 "danmakuBlockWords"，误判"无 UI 入口"并加了一个重复 TextArea——发现后立即撤回，工作区零 diff。教训=判断"某功能不存在"前，先把 C++/QML 两端属性名都 grep 一遍（Q_PROPERTY 名与成员名经常不同）。
 - 验收：不适用（无变更）。下一步候选顺延：R65 播放列表媒体信息列。
 
+### R65 — 播放列表媒体信息列 ✅ 2026-09-24
+
+- [x] 时长/分辨率列显示。（调研：delegate=36px 行高仅文件名+收藏星标，条目无现成媒体数据；探测策略=惰性——大列表逐条 ffprobe（几百条×200ms 子进程）不可接受，delegate 出现时（Component.onCompleted）才发起 mediaInfoBrief，结果进程内缓存（QHash+mutex，占位防并发重复探测，失败留空不重试）+ 代数计数（mediaInfoGen_，Q_PROPERTY playlistModelVersion NOTIFY mediaInfoReady 触发 QML 重查）；ffprobe csv=duration|width|height 单行 -v error；delegate 右侧小字 Label（空串隐藏不闪跳）；坑：ffprobe 路径由 ffmpegExe() replace("ffmpeg","ffprobe") 派生——依赖两者同目录的既有布局）
+- 验收：列表条目右侧显示 时长·分辨率，滚动到才探测、不卡 UI。✅（编译通过；异步子进程+缓存已保证不阻塞，实机核对留待用户）
+
 ### R63 — libass 特效标签透传（卡拉OK/定位）✅ 2026-09-24
 
 - [x] srt→ass 兼容路径透传 `{...}` 标签；卡拉OK `\k` 与定位 `\pos` 优先，`\fn` 字体切换过滤。（调研结论：透传现状已成立——SrtParser::stripTags 只剥 `<...>` HTML 标签，`{...}` ASS 标签经 dialogueLine 原样进 libass，`\k`/`\pos` 本就生效；loadAss 原文直装不涉及。实际缺口只有一个：`\fn` 会同样透传——字体名不可控（回退路径注入面）且破坏 defaultFontFile 统一样式。实施=新增 stripFontTags：{...} 块内逐标签扫描只删 `\fn` 段（到块内下一个 `\` 或 `}` 恢复），`\k`/`\pos`/`\i` 等原样保留；接在 stripTags 之后。坑：PLAN 前一批规划编辑曾误吞 R62 标题（分段锚点用标题行时必须含后文首行核对））

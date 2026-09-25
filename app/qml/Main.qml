@@ -2233,6 +2233,18 @@ ApplicationWindow {
                             color: index === controller.currentIndex ? Theme.accent : Theme.text
                             text: modelData.substring(modelData.lastIndexOf("/") + 1)
                         }
+                        // R65：媒体信息列（时长·分辨率）——delegate 出现时惰性探测，
+                        // 缓存命中显示；未完成不占位（空串隐藏，完成后代数变化自动刷出）
+                        Component.onCompleted: controller.mediaInfoBrief(modelData)
+                        Label {
+                            anchors.right: parent.right
+                            anchors.rightMargin: 40
+                            anchors.verticalCenter: parent.verticalCenter
+                            color: Theme.textDim
+                            font.pixelSize: 10
+                            visible: text !== ""
+                            text: controller.mediaInfoCached(modelData)
+                        }
                         // R32：收藏星标（收藏条目置顶分组）
                         Button {
                             anchors.right: parent.right
