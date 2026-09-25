@@ -295,6 +295,13 @@ public:
     Q_INVOKABLE void exportCrashBundle();
     // R60：截图连拍——当前时刻起 N 帧导出 PNG 序列（帧率可选），ffmpeg image2 输出
     Q_INVOKABLE void burstScreenshot(int frames, double fps);
+    // R74：连拍最近参数（记忆上次值，settings.json 持久化；clamp 域与内核一致）
+    Q_PROPERTY(int burstFrames READ burstFrames WRITE setBurstFrames NOTIFY settingsChanged)
+    Q_PROPERTY(double burstFps READ burstFps WRITE setBurstFps NOTIFY settingsChanged)
+    int burstFrames() const { return burst_frames_; }
+    double burstFps() const { return burst_fps_; }
+    void setBurstFrames(int n);
+    void setBurstFps(double f);
     // R67：字幕偏移导出（R57 挂账）——当前外挂 srt 按 subDelay_ 平移重写落盘
     Q_INVOKABLE QString exportShiftedSrt();
     Q_PROPERTY(double clipStart READ clipStart NOTIFY clipChanged)
@@ -566,6 +573,8 @@ private:
     bool spectrum_enabled_ = false;   // R69：频谱可视化（默认关）
     int aspect_mode_ = 0;             // R72：显示比例（0=适应源）
     bool prevent_sleep_ = true;       // R73：播放防休眠（默认开；后台听歌用户可关）
+    int burst_frames_ = 8;            // R74：连拍最近帧数（记忆上次值）
+    double burst_fps_ = 6.0;          // R74：连拍最近采样率
     void updateSleepPrevention();     // R73：stateChanged → 单点重算电源请求
     mutable std::mutex subMu_;
     QString subtitleText_;

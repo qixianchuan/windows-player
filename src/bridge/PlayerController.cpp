@@ -314,6 +314,10 @@ void PlayerController::loadState()
         aspect_mode_ = std::clamp(s.value("aspectMode").toInt(), 0, 3);
     if (s.contains("preventSleep")) // R73：防休眠开关读回
         prevent_sleep_ = s.value("preventSleep").toBool();
+    if (s.contains("burstFrames")) // R74：连拍最近参数读回（clamp 域与内核一致）
+        burst_frames_ = std::clamp(s.value("burstFrames").toInt(), 2, 30);
+    if (s.contains("burstFps"))
+        burst_fps_ = std::clamp(s.value("burstFps").toDouble(), 1.0, 24.0);
     syncAudioConfigToPlayer();
     refreshAudioDevices();
 }
@@ -1229,6 +1233,27 @@ void PlayerController::setPreventSleep(bool on)
     updateSleepPrevention(); // 开关即时生效（不必等下一次状态变化）
 }
 
+// ---- R74：连拍最近参数（记忆上次值）----
+void PlayerController::setBurstFrames(int n)
+{
+    n = std::clamp(n, 2, 30); // 与 burstScreenshot 内 clamp 同域
+    if (burst_frames_ == n)
+        return;
+    burst_frames_ = n;
+    saveAllState();
+    emit settingsChanged();
+}
+
+void PlayerController::setBurstFps(double f)
+{
+    f = std::clamp(f, 1.0, 24.0);
+    if (std::abs(burst_fps_ - f) < 0.01)
+        return;
+    burst_fps_ = f;
+    saveAllState();
+    emit settingsChanged();
+}
+
 // R5：QML Component.onCompleted 时把 VideoRhiItem 交进来（所有权仍在 QML）
 void PlayerController::attachRhiItem(QQuickItem* item)
 {
@@ -1789,6 +1814,8 @@ void PlayerController::saveAllState()
     s.insert("spectrumEnabled", spectrum_enabled_); // R69：频谱可视化开关
     s.insert("aspectMode", aspect_mode_); // R72：显示比例
     s.insert("preventSleep", prevent_sleep_); // R73：播放防休眠开关
+    s.insert("burstFrames", burst_frames_); // R74：连拍最近帧数
+    s.insert("burstFps", burst_fps_); // R74：连拍最近采样率
     // R29：画面调节
     s.insert("videoBrightness", videoBrightness_);
     s.insert("videoContrast", videoContrast_);

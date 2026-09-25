@@ -742,6 +742,11 @@
 - [x] 播放中保持系统/屏幕常亮，暂停/停止释放 + 开关持久化。（调研：stateChanged 发射点 ~10 处且遍布 GUI/解码线程（EOF 回调）——SetThreadExecutionState 是 per-thread 语义，置位与清除必须同线程，故构造函数用 QueuedConnection 把 stateChanged 汇聚到 GUI 线程单点 updateSleepPrevention（DirectConnection 跨线程会错乱）；"真在播"谓词与 R49 心跳同口径（isPlaying=is_open，需再 !isPaused）；置位=ES_CONTINUOUS|ES_SYSTEM_REQUIRED|ES_DISPLAY_REQUIRED（视频播放器屏幕也常亮），释放=裸 ES_CONTINUOUS；preventSleep 默认开（视频场景正确默认）+ settings.json 读写 + 设置页"播放"分组 Switch；坑：setPreventSleep 曾因编辑锚点错位写出重复定义——编译前自查发现删掉）
 - 验收：播放中系统不休眠屏幕不灭，暂停后恢复休眠计划。✅（编译通过；电源请求行为需实机长播放核对，留待用户）
 
+### R74 — 连拍参数 UI 化 ✅ 2026-09-24
+
+- [x] frames/fps 可配 + 最近值记忆持久化 + 右键菜单弹对话框。（调研：硬编码点=右键菜单 burstScreenshot(8, 6)；实现=burstFrames（SpinBox 2~30）/burstFps（Slider 1~24 步进 0.5）Q_PROPERTY + settings.json 读写（clamp 域与内核 burstScreenshot 一致），菜单项改"连拍 PNG…"弹 burstDialog（Ok 后用持久化值执行；对话框含说明文案）；R60 的 clamp 逻辑保留为最终防线（UI 与内核双保险））
+- 验收：改参数后连拍按新值执行、重启记住。✅（编译通过；实机核对留待用户）
+
 ### R64 — 弹幕屏蔽词 UI ✅ 2026-09-24（零代码改动——功能已存在）
 
 - [x] 调研结论：屏蔽词全链路 R26 早已建成——core::DanmakuFilter::isBlocked（发送侧过滤，改词即生效不需重拉弹幕）、dmBlockWords_ setter（词表解析一次缓存）+ saveAllState 持久化、设置页弹幕分组已有 TextArea 编辑框（onEditingFinished → setDanmakuBlockWords）。本轮 grep 用了 "dmBlockWords/blockWords" 而漏了 Q_PROPERTY 名 "danmakuBlockWords"，误判"无 UI 入口"并加了一个重复 TextArea——发现后立即撤回，工作区零 diff。教训=判断"某功能不存在"前，先把 C++/QML 两端属性名都 grep 一遍（Q_PROPERTY 名与成员名经常不同）。

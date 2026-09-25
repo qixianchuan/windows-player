@@ -1224,6 +1224,48 @@ ApplicationWindow {
         }
     }
 
+    // R74：连拍参数对话框——帧数/采样率可配，最近值经 controller 持久化记忆。
+    // 放在 clipMenu 前（QML id 同文件全局可见，菜单项可直接 open()）
+    Dialog {
+        id: burstDialog
+        title: qsTr("连拍 PNG")
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        anchors.centerIn: parent
+        width: 320
+        padding: 16
+        onAccepted: controller.burstScreenshot(controller.burstFrames, controller.burstFps)
+        ColumnLayout {
+            width: parent.width
+            RowLayout {
+                width: parent.width
+                Label { text: qsTr("帧数"); Layout.preferredWidth: 60 }
+                SpinBox {
+                    from: 2; to: 30
+                    value: controller.burstFrames
+                    onValueModified: controller.setBurstFrames(value)
+                }
+            }
+            RowLayout {
+                width: parent.width
+                Label { text: qsTr("采样率"); Layout.preferredWidth: 60 }
+                Slider {
+                    Layout.fillWidth: true
+                    from: 1; to: 24; stepSize: 0.5
+                    value: controller.burstFps
+                    onMoved: controller.setBurstFps(value)
+                }
+                Label { color: Theme.textDim; text: controller.burstFps.toFixed(1) + "fps" }
+            }
+            Label {
+                color: Theme.textDim
+                font.pixelSize: 10
+                wrapMode: Text.Wrap
+                width: parent.width
+                text: qsTr("从当前播放位置起按采样率取帧，输出独立目录 PNG 序列")
+            }
+        }
+    }
+
     // R47：视频区右键菜单——片段标记/导出 + 动图导出（复用 R30 起止点）
     Menu {
         id: clipMenu
@@ -1258,10 +1300,10 @@ ApplicationWindow {
             onTriggered: controller.exportAnimation("apng", 1)
         }
         MenuSeparator {}
-        // R60：截图连拍——当前时刻起 8 帧 @6fps（挑构图的密集采样）
+        // R60/R74：截图连拍——帧数/采样率可配（最近值记忆），确认后执行
         MenuItem {
-            text: qsTr("连拍 8 帧 PNG（6fps）")
-            onTriggered: controller.burstScreenshot(8, 6)
+            text: qsTr("连拍 PNG…")
+            onTriggered: burstDialog.open()
         }
         // R67：字幕偏移导出（R57 挂账）——把当前时间偏移固化进 srt 文件
         MenuItem {
