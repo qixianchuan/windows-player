@@ -41,6 +41,18 @@ ApplicationWindow {
     property int pipSavedW: 960
     property int pipSavedH: 600
 
+    // ---- R50：画面手势（缩放/平移/旋转）——状态存 root，transform 挂两路渲染项 ----
+    property real videoZoom: 1.0   // 1~5
+    property point videoPan: Qt.point(0, 0)
+    property real videoRot: 0.0    // 度
+    property bool videoTransformed: videoZoom !== 1.0 || videoRot !== 0.0
+            || videoPan.x !== 0 || videoPan.y !== 0
+    function resetVideoTransform() {
+        videoZoom = 1.0
+        videoPan = Qt.point(0, 0)
+        videoRot = 0.0
+    }
+
     function togglePip() {
         if (!pipMode) {
             pipSavedX = x; pipSavedY = y; pipSavedW = width; pipSavedH = height
@@ -285,6 +297,18 @@ ApplicationWindow {
                    ? Math.min(parent.width, parent.height * frameWidth / frameHeight)
                    : 0
             height: frameWidth > 0 ? width * frameHeight / frameWidth : 0
+            // R50：手势变换（与 videoFrame 共用一组状态；origin 取项中心）
+            transform: [
+                Scale {
+                    xScale: root.videoZoom; yScale: root.videoZoom
+                    origin.x: rhiVideo.width / 2; origin.y: rhiVideo.height / 2
+                },
+                Rotation {
+                    angle: root.videoRot
+                    origin.x: rhiVideo.width / 2; origin.y: rhiVideo.height / 2
+                },
+                Translate { x: root.videoPan.x; y: root.videoPan.y }
+            ]
         }
 
         // 视频画面（RGB 兜底路径）：frameReady 时轮换 requestId 触发重新取图
@@ -292,6 +316,18 @@ ApplicationWindow {
             id: videoFrame
             anchors.centerIn: parent
             visible: controller.renderMode === 0 && source !== ""
+            // R50：手势变换（与 rhiVideo 共用一组状态；origin 取项中心）
+            transform: [
+                Scale {
+                    xScale: root.videoZoom; yScale: root.videoZoom
+                    origin.x: videoFrame.width / 2; origin.y: videoFrame.height / 2
+                },
+                Rotation {
+                    angle: root.videoRot
+                    origin.x: videoFrame.width / 2; origin.y: videoFrame.height / 2
+                },
+                Translate { x: root.videoPan.x; y: root.videoPan.y }
+            ]
             // 注意：不能用 sourceSize（那是输入属性，默认 0x0），
             // 图片实际尺寸在 implicitWidth/implicitHeight 里
             width: implicitWidth > 0
@@ -579,20 +615,38 @@ ApplicationWindow {
         }
 
         // 视频区输入层：鼠标移动唤醒控制栏、双击全屏、滚轮音量；
-        // R47：右键弹出片段/动图菜单
+        // R47：右键弹出片段/动图菜单；R50：缩放态左键拖拽平移、双击复位
         MouseArea {
+            id: videoMouse
             anchors.fill: parent
             hoverEnabled: true
             acceptedButtons: Qt.LeftButton | Qt.RightButton
+            property point panLast: Qt.point(-1, -1) // -1 = 非拖拽
             onPositionChanged: {
                 root.controlsVisible = true
                 hideTimer.restart()
+                // R50：缩放/旋转态下按住左键拖拽 = 平移画面
+                if (pressed && root.videoTransformed && panLast.x >= 0) {
+                    root.videoPan = Qt.point(root.videoPan.x + x - panLast.x,
+                                             root.videoPan.y + y - panLast.y)
+                    panLast = Qt.point(x, y)
+                }
             }
             onEntered: {
                 root.controlsVisible = true
                 hideTimer.restart()
             }
-            onDoubleClicked: (m) => { if (m.button === Qt.LeftButton) root.toggleFullscreen() }
+            onPressed: (m) => {
+                if (m.button === Qt.LeftButton && root.videoTransformed)
+                    panLast = Qt.point(m.x, m.y)
+            }
+            onReleased: (m) => { if (m.button === Qt.LeftButton) panLast = Qt.point(-1, -1) }
+            onDoubleClicked: (m) => {
+                if (m.button !== Qt.LeftButton) return
+                // R50：画面已变换时双击复位手势，否则维持原全屏语义
+                if (root.videoTransformed) root.resetVideoTransform()
+                else root.toggleFullscreen()
+            }
             onClicked: (m) => {
                 if (m.button === Qt.RightButton) clipMenu.popup()
             }
@@ -600,9 +654,33 @@ ApplicationWindow {
         WheelHandler {
             acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
             onWheel: (ev) => {
-                root.stepVolume(ev.angleDelta.y > 0 ? 0.05 : -0.05)
+                // R50：Ctrl+滚轮 = 缩放画面（无触屏时的模拟手势）；普通滚轮仍是音量
+                if (ev.modifiers & Qt.ControlModifier) {
+                    const f = ev.angleDelta.y > 0 ? 1.1 : 1 / 1.1
+                    root.videoZoom = Math.max(1.0, Math.min(5.0, root.videoZoom * f))
+                    if (root.videoZoom === 1.0) root.videoPan = Qt.point(0, 0) // 回到 1x 清平移
+                } else {
+                    root.stepVolume(ev.angleDelta.y > 0 ? 0.05 : -0.05)
+                }
                 root.controlsVisible = true
                 hideTimer.restart()
+            }
+        }
+        // R50：双指手势——缩放/旋转/平移（target:null 手动累积，避免整项被接管
+        // 与 MouseArea 的单击/右键冲突；阈值内轻微旋转钳到 0 防止手抖歪斜）
+        PinchHandler {
+            target: null
+            acceptedModifiers: Qt.NoModifier
+            onScaleChanged: (ev) => {
+                root.videoZoom = Math.max(1.0, Math.min(5.0, root.videoZoom * ev.scale))
+            }
+            onRotationChanged: (ev) => {
+                const r = root.videoRot + ev.rotation
+                root.videoRot = Math.abs(r) < 2 ? 0 : Math.max(-180, Math.min(180, r))
+            }
+            onTranslationChanged: (ev) => {
+                if (root.videoZoom > 1.0) // 1x 时平移无意义（画面就是窗口大小）
+                    root.videoPan = Qt.point(root.videoPan.x + ev.x, root.videoPan.y + ev.y)
             }
         }
 

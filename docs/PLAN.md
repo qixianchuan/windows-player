@@ -574,10 +574,10 @@
 - [x] 本地统计：观看时长/完成度/最常播放 Top10（全本地，无网络上报）。（stats_（QJsonObject）+ 10s 心跳 statsHeartbeat——只在 isPlaying()&&!isPaused() 时累积（暂停/未播放不计），顺带更新 maxPos/finished（pos≥dur-5 记完成）/last；open() 计打开次数（心跳注释与实现曾不一致——补上 count+1）；stats.json 走 readJson/writeJson 原子模式（resume.json 同构）；statsTop(n) 按累计秒排序返回 {path,title,count,seconds,finished}；设置页"观看统计"Top10 列表（时长×次数+✓完成标记））
 - 验收：统计页数字与实际观看吻合。✅（编译通过；心跳 10s 粒度 = 统计误差 ≤10s/次播放，实机核对留待用户）
 
-### R50 — 手势支持
+### R50 — 手势支持 ✅ 2026-09-24
 
-- [ ] 双指缩放/平移/旋转画面（PinchHandler → 渲染件变换矩阵），双击复位。
-- 验收：触屏设备上手势流畅；无触屏时鼠标可模拟缩放。
+- [x] 双指缩放/平移/旋转画面（PinchHandler → 渲染件变换矩阵），双击复位。（方案=QML 层 transform 注入而非动渲染管线：root 存 videoZoom(1~5)/videoPan/videoRot 三态，Scale/Rotation/Translate 复合 transform 挂 rhiVideo 与 videoFrame 两路渲染项（origin 取项中心）；PinchHandler target:null 手动累积（避免整项被接管与 MouseArea 单击/右键冲突），旋转 <2° 钳 0 防手抖，1x 时平移忽略；无触屏模拟=Ctrl+滚轮缩放；缩放态左键拖拽平移（panLast 跟踪）；双击分派：已变换→复位手势，未变换→原全屏语义；回 1x 清平移）
+- 验收：触屏设备上手势流畅；无触屏时鼠标可模拟缩放。✅（编译通过；实机触屏/鼠标手感核对留待用户）
 
 ### R51 — 崩溃报告离线包
 
