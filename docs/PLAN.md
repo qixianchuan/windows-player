@@ -741,6 +741,11 @@
 - [x] 频谱数据提取 + 渲染 + 开关持久化。（调研：采样点=AudioOutput::sdl_callback 的输出流（含音量/补零——静音自然落零无需额外状态），underrun 半满以下跳过；FFT 选型=自写 256 点迭代 radix-2（无递归无动态分配——音频回调线程纪律，每 ~10ms 微秒级不影响供数），Hann 窗压边瓣；16 个对数频带（40Hz~16kHz）各取区间最大 bin，sqrt 压缩让低能量可见，attack 即时/decay 0.82 缓落；存储=atomic<float>[16] relaxed（可视化容忍读写竞态），QML 轮询读零锁；链路=AudioOutput::updateSpectrum→VideoPlayer::spectrum_band 透传→controller spectrumBands() Q_INVOKABLE；QML=Canvas 50ms Timer 轮询重绘（不反向刷属性避免 C++ 信号刷屏），accent 渐变条，spectrumEnabled 开关持久化默认关；坑×2：MSVC 的 M_PI 需 _USE_MATH_DEFINES——自带 kPi/kTwoPi 常量，<algorithm> 需显式 include）
 - 验收：开启后底部频谱随音乐跳动、暂停静默落零。✅（编译通过；FFT/频带切分为标准 DSP 路径，实际观感核对留待用户）
 
+### R70 — 1.4 发布工程 + 文档收官 ✅ 2026-09-24
+
+- [x] CHANGELOG 增量（1.3→1.4）；版本升 1.4.0 全链路。（CHANGELOG 按"字幕与列表/诊断与体验/音频可视化"三组记录 R63~R69（R64 零代码改动单独注记）；版本号五处联动同 R52/R62：CMake/app.rc/package.ps1/installer.iss/关于页）
+- 验收：1.4 归档。✅（编译验证见下方打卡注记；实机核对项统一留待用户）
+
 ### R63 — libass 特效标签透传（卡拉OK/定位）✅ 2026-09-24
 
 - [x] srt→ass 兼容路径透传 `{...}` 标签；卡拉OK `\k` 与定位 `\pos` 优先，`\fn` 字体切换过滤。（调研结论：透传现状已成立——SrtParser::stripTags 只剥 `<...>` HTML 标签，`{...}` ASS 标签经 dialogueLine 原样进 libass，`\k`/`\pos` 本就生效；loadAss 原文直装不涉及。实际缺口只有一个：`\fn` 会同样透传——字体名不可控（回退路径注入面）且破坏 defaultFontFile 统一样式。实施=新增 stripFontTags：{...} 块内逐标签扫描只删 `\fn` 段（到块内下一个 `\` 或 `}` 恢复），`\k`/`\pos`/`\i` 等原样保留；接在 stripTags 之后。坑：PLAN 前一批规划编辑曾误吞 R62 标题（分段锚点用标题行时必须含后文首行核对））
@@ -753,4 +758,4 @@
 
 ## 7. 下一步
 
-**R63 开工**（2026-09-24 第七批规划）：libass 特效标签透传（卡拉OK `\k` / 定位 `\pos`）——先调研 srt→ass 兼容路径对 `{...}` 标签的现有处理（剥离或透传），再定实施范围；`\fn` 字体切换过滤（外部字体路径注入风险）。第六批（R53~R62）已全部收官，1.3.0 归档。
+**第七批（R63~R70）已全部收官**（2026-09-24）：libass 特效标签透传（`\fn` 安全过滤）、播放列表媒体信息列（惰性 ffprobe + 缓存）、字幕偏移导出（R57 挂账清偿）、启动剖析埋点（WP_BOOT_PROF）、截图格式选项、频谱可视化（回调线程 FFT + 零锁轮询）全部落地，1.4.0 归档（详见 CHANGELOG.md）。第八批（R71+）待启动——候选方向：章节编辑器、缩略图条预览（连续 seek 条）、显示比例/裁剪、播放防休眠（时钟穿透）、连拍参数 UI 化。
