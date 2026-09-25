@@ -762,6 +762,11 @@
 - [x] COM 接口复用 + 播放状态映射 + 节流 + 销毁释放。（调研：R21-2 已有完整 ITaskbarList3 栈（ThumbBar 类：ComPtr/CoCreateInstance/HrInit/hwnd_，shobjidl include 齐全）——无需新建 COM 设施，复用 taskbar_ 加 SetProgressValue/SetProgressState 即可；实现=updateProgress（playing=TBPF_NORMAL 绿 / paused=TBPF_PAUSED 黄 / 停止=TBPF_NOPROGRESS 清除，last_state_ 记忆防重复 Set），1s 节流（SetProgressValue 高频调用拖任务栏重绘，状态变化不节流、invalidate 立即刷值），接线=stateChanged（状态即时）+ positionChanged（50ms 高频，节流兜底）双 connect；析构=SetProgressState(TBPF_NOPROGRESS) 防窗口先亡时残留；坑：QElapsedTimer 无 operator=（C2679）——重置用 invalidate() 而非 =0）
 - 验收：播放时任务栏图标显示绿色进度、暂停变黄、停止清除。✅（编译通过；任务栏行为需实机核对，留待用户）
 
+### R78 — 1.5 发布工程 + 文档收官 ✅ 2026-09-24
+
+- [x] CHANGELOG 增量（1.4→1.5）；版本升 1.5.0 全链路。（CHANGELOG 按"画面与交互/系统协同/内容管理"三组记录 R71~R77（R71 零代码注记单列）；版本号五处联动同 R52/R62/R70：CMake/app.rc/package.ps1/installer.iss/关于页）
+- 验收：1.5 归档。✅（编译验证见下方打卡注记；实机核对项统一留待用户）
+
 ### R64 — 弹幕屏蔽词 UI ✅ 2026-09-24（零代码改动——功能已存在）
 
 - [x] 调研结论：屏蔽词全链路 R26 早已建成——core::DanmakuFilter::isBlocked（发送侧过滤，改词即生效不需重拉弹幕）、dmBlockWords_ setter（词表解析一次缓存）+ saveAllState 持久化、设置页弹幕分组已有 TextArea 编辑框（onEditingFinished → setDanmakuBlockWords）。本轮 grep 用了 "dmBlockWords/blockWords" 而漏了 Q_PROPERTY 名 "danmakuBlockWords"，误判"无 UI 入口"并加了一个重复 TextArea——发现后立即撤回，工作区零 diff。教训=判断"某功能不存在"前，先把 C++/QML 两端属性名都 grep 一遍（Q_PROPERTY 名与成员名经常不同）。
@@ -809,4 +814,4 @@
 
 ## 7. 下一步
 
-**R72 开工**（2026-09-24 第八批顺延）：显示比例/裁剪（fit/16:9/4:3/拉伸）——QML transform 层 vs 渲染 uniform 的取舍先调研（R50 手势已占 transform 层，需协调）。R71 经调研转零代码轮（R36 已覆盖核心价值）。第七批（R63~R70）已全部收官，1.4.0 归档。
+**第八批（R71~R78）已全部收官**（2026-09-24）：显示比例四档（几何层分层设计）、播放防休眠（per-thread 语义的 QueuedConnection 单点重算）、设置导出/导入（schemaVersion + 热应用）、任务栏进度条（复用 R21-2 COM 栈 + 节流）、章节标记导出（OBS/YouTube 格式）、连拍参数化（最近值记忆）全部落地，1.5.0 归档（详见 CHANGELOG.md）。R71 缩略图条经调研转零代码轮（R36 已覆盖）。第九批（R79+）待启动——候选方向：自动跳过片头/片尾（黑帧检测）、播放列表搜索过滤、HDR 亮度微调、视频旋转持久化、1.6 发布。
