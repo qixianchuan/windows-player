@@ -1188,6 +1188,10 @@ ApplicationWindow {
             text: qsTr("导出片段 MP4 (Ctrl+E)")
             onTriggered: resumeTip.show(controller.clipExport())
         }
+        MenuItem {
+            text: qsTr("导出片段 MP4（精确，重编码）")
+            onTriggered: controller.exportClipPrecise()
+        }
         MenuSeparator {}
         MenuItem {
             text: qsTr("导出 GIF（标准 12fps/320w）")

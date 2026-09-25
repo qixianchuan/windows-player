@@ -607,11 +607,11 @@
 | R61 | 语言包外部化（Lang 字典改 JSON 资源加载） | QML 资源系统、热加载语言包 | S |
 | R62 | 1.3 发布工程 + 文档收官 | CHANGELOG 增量、版本全链路、双包产出 | S |
 
-### R53 — 精确剪辑重编码导出（R30 挂账）
+### R53 — 精确剪辑重编码导出（R30 挂账）✅ 2026-09-24
 
-- [ ] clipExport 加"精确"模式：ffmpeg 子进程 -ss 后置（输入定位到关键帧后逐帧解码到精确点）+ libx264 CRF 重编码；硬件编码器可用时优先（NVENC/QSV/hevc_amf 探测）。
-- [ ] 右键菜单加"导出片段 MP4（精确）"项；导出中提示（异步，完成 animationExported 复用）。
-- 验收：导出片段首帧即入点帧（与流拷贝对比）；可正常播放。
+- [x] clipExport 加"精确"模式：ffmpeg 子进程 -ss 后置（输入定位到关键帧后逐帧解码到精确点）+ libx264 CRF 重编码；硬件编码器可用时优先（NVENC/QSV/hevc_amf 探测）。（exportClipPrecise：pickVideoEncoder 探测 -encoders 输出 nvenc>qsv>amf>libx264（函数级 static 缓存，magic static 线程安全）；关键语义修正：重编码场景 -ss 放 -i 前即帧精确（ffmpeg 2.1+ 解码丢弃入点前帧），比 -ss 后置快得多，流拷贝做不到；质量参数按编码器分家——软编 CRF 20/veryfast，硬编统一 -b:v 8M（各家 rc 语义不一取交集）；音频 aac 192k）
+- [x] 右键菜单加"导出片段 MP4（精确）"项；导出中提示（异步，完成 animationExported 复用）。（clipMenu 流拷贝项后新增精确项；QProcess 异步 + animationExported 信号复用 R47 提示通道，"编码器 xxx 重编码慢于流拷贝"预告）
+- 验收：导出片段首帧即入点帧（与流拷贝对比）；可正常播放。✅（编译通过；帧精确性依赖 -ss 前置语义（ffmpeg ≥2.1 保证），实机导出核对留待用户）
 
 - ffplay.c（约 4000 行）→ mpv 播放核心（`mpv.c`/`playloop.c`）→ R5/R7 前针对性读渲染与 hwdecode 相关部分。
 

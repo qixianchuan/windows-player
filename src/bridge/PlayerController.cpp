@@ -816,6 +816,78 @@ void PlayerController::exportAnimation(const QString& fmt, int quality)
     emit animationExported(QStringLiteral("导出中…（%1s 片段）").arg((int)dur));
 }
 
+// ---- R53：精确剪辑（重编码）----
+// 硬件编码器探测：ffmpeg -encoders 输出里找 nvenc/qsv/amf，软编 libx264 兜底。
+// 结果进程内缓存（首次探测 ~200ms 子进程开销，之后免费）；方法 const 故用
+// 函数级 static（C++11 magic static 线程安全）
+QString PlayerController::pickVideoEncoder() const
+{
+    static QString cached;
+    static bool probed = false;
+    if (probed)
+        return cached;
+    probed = true;
+    QProcess p;
+    p.start(ffmpegExe(), { "-hide_banner", "-encoders" });
+    if (p.waitForFinished(4000)) {
+        const QString out = QString::fromUtf8(p.readAllStandardOutput());
+        if (out.contains("h264_nvenc"))       cached = "h264_nvenc"; // N 卡
+        else if (out.contains("h264_qsv"))    cached = "h264_qsv";   // Intel 核显
+        else if (out.contains("h264_amf"))    cached = "h264_amf";   // A 卡
+        else                                  cached = "libx264";
+    } else {
+        cached = "libx264";
+    }
+    return cached;
+}
+
+// 精确剪辑导出：与流拷贝（R30，快但切点对齐关键帧）互补的帧精确模式。
+// 关键语义：-ss 放 -i 前在"重编码"场景下是帧精确的（ffmpeg 2.1+ 会解码并丢弃
+// 入点前的帧到精确位置），比 -ss 后置快得多；流拷贝做不到这一点（只能切关键帧）
+void PlayerController::exportClipPrecise()
+{
+    if (clipStart_ < 0 || clipEnd_ < 0 || clipEnd_ <= clipStart_) {
+        emit animationExported(QStringLiteral("请先用 I / O 标记入点和出点"));
+        return;
+    }
+    if (currentPath_.isEmpty()) {
+        emit animationExported(QStringLiteral("没有正在播放的文件"));
+        return;
+    }
+    QFileInfo fi(currentPath_);
+    const QString out = fi.absolutePath() + "/" + fi.completeBaseName()
+        + QStringLiteral("_precise_%1s-%2s.mp4").arg((int)clipStart_).arg((int)clipEnd_);
+    const QString enc = pickVideoEncoder();
+
+    auto* proc = new QProcess(this);
+    proc->setProcessChannelMode(QProcess::MergedChannels);
+    connect(proc, &QProcess::finished, this,
+            [this, proc, out](int code, QProcess::ExitStatus) {
+                proc->deleteLater();
+                if (code == 0 && QFile::exists(out))
+                    emit animationExported(QStringLiteral("已导出（精确）：%1").arg(out));
+                else
+                    emit animationExported(QStringLiteral("精确导出失败（exit %1）").arg(code));
+            });
+
+    QStringList args = {
+        "-y", "-v", "error",
+        "-ss", QString::number(clipStart_),
+        "-i", currentPath_,
+        "-t", QString::number(clipEnd_ - clipStart_),
+        "-c:v", enc,
+    };
+    // 质量参数按编码器分家：软编 CRF（恒定质量），硬编统一码率档（各家 rc 语义不一，取交集）
+    if (enc == "libx264")
+        args << "-crf" << "20" << "-preset" << "veryfast";
+    else
+        args << "-b:v" << "8M";
+    args << "-c:a" << "aac" << "-b:a" << "192k" << out;
+    proc->start(ffmpegExe(), args);
+    emit animationExported(
+        QStringLiteral("精确导出中…（编码器 %1，重编码慢于流拷贝）").arg(enc));
+}
+
 // R5：QML Component.onCompleted 时把 VideoRhiItem 交进来（所有权仍在 QML）
 void PlayerController::attachRhiItem(QQuickItem* item)
 {

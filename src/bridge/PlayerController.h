@@ -256,6 +256,10 @@ public:
     // 异步执行（GUI 不阻塞），完成后发 animationExported(msg)
     Q_INVOKABLE void exportAnimation(const QString& fmt, int quality);
     QString ffmpegExe() const; // R36/R47 共用：exe 旁 → third_party 逐处探测
+    // R53：精确剪辑导出——-ss 前置 + 逐帧解码到精确点 + CRF 重编码（帧精确，慢于流拷贝）。
+    // 异步子进程，结果走 animationExported（复用 R47 提示通道）
+    Q_INVOKABLE void exportClipPrecise();
+    QString pickVideoEncoder() const; // R53：硬件编码器探测（nvenc>qsv>amf>libx264，一次缓存）
     Q_PROPERTY(double clipStart READ clipStart NOTIFY clipChanged)
     Q_PROPERTY(double clipEnd READ clipEnd NOTIFY clipChanged)
     double clipStart() const { return clipStart_; }
