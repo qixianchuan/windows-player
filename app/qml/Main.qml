@@ -1025,11 +1025,11 @@ ApplicationWindow {
     function snapshot() {
         // R30：抓 videoStage（整个视频区容器）而非 RGB 兜底 Image——
         // GPU 主路径（VideoRhiItem）、字幕层、弹幕层都是 videoFrame 的兄弟节点，
-        // 旧写法在 GPU 路径下截出来是空/黑图；抓容器整棵子树一并入图
+        // 旧写法在 GPU 路径下截出来是空/黑图；抓容器整棵子树一并入图。
+        // R68：落盘走 controller（saveToFile 无 JPEG 质量参数，格式/质量在 C++ 侧持久化）
         videoStage.grabToImage(function(result) {
-            const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19)
-            const path = controller.snapshotsDir() + "\\wp_" + stamp + ".png"
-            if (result.saveToFile(path))
+            const path = controller.saveSnapshotImage(result.image)
+            if (path !== "" && path !== undefined)
                 resumeTip.show(qsTr("已截图：%1").arg(path))
             else
                 resumeTip.show(qsTr("截图失败"))
@@ -1602,6 +1602,31 @@ ApplicationWindow {
             }
 
             Label { text: qsTr("画面"); color: Theme.accent; font.bold: true }
+            // R68：截图格式（PNG 无损 / JPEG 有损+质量；持久化，即时生效）
+            RowLayout {
+                width: parent.width
+                Label { text: qsTr("截图格式"); Layout.preferredWidth: 60 }
+                ComboBox {
+                    id: snapFmtBox
+                    Layout.preferredWidth: 140
+                    textRole: "name"
+                    model: [ { name: "PNG（无损）", f: "png" }, { name: "JPEG（更小）", f: "jpg" } ]
+                    currentIndex: controller.snapshotFormat === "jpg" ? 1 : 0
+                    onActivated: (i) => controller.setSnapshotFormat(model[i].f)
+                }
+            }
+            RowLayout {
+                width: parent.width
+                visible: controller.snapshotFormat === "jpg"
+                Label { text: qsTr("JPEG 质量"); Layout.preferredWidth: 60 }
+                Slider {
+                    Layout.fillWidth: true
+                    from: 1; to: 99; stepSize: 1
+                    value: controller.snapshotQuality
+                    onMoved: controller.setSnapshotQuality(value)
+                }
+                Label { text: controller.snapshotQuality + "%"; color: Theme.textDim }
+            }
             RowLayout {
                 width: parent.width
                 Label { text: qsTr("亮度"); Layout.preferredWidth: 60 }

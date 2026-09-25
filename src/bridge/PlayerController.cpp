@@ -299,6 +299,10 @@ void PlayerController::loadState()
         subDelay_ = std::clamp(s.value("subDelay").toDouble(), -60.0, 60.0);
     if (s.contains("audioDelay")) // R58：音轨延迟读回（±5s 合理范围）
         player_.set_audio_delay(s.value("audioDelay").toDouble());
+    if (s.contains("snapshotFormat")) // R68：截图格式读回（非法值回落 png）
+        snapshot_format_ = s.value("snapshotFormat").toString() == "jpg" ? "jpg" : "png";
+    if (s.contains("snapshotQuality"))
+        snapshot_quality_ = std::clamp(s.value("snapshotQuality").toInt(), 1, 99);
     syncAudioConfigToPlayer();
     refreshAudioDevices();
 }
@@ -1135,6 +1139,41 @@ QString PlayerController::exportShiftedSrt()
         .arg(shift >= 0 ? "+" : "").arg(shift, 0, 'f', 1).arg(out);
 }
 
+// ---- R68：截图格式选项 ----
+// QML grabToImage 的 saveToFile 无法控制 JPEG 质量，所以 QImage 交到这里落盘。
+// PNG 无损（quality 参数被 QImage 忽略）；JPEG 按持久化质量（1~99）
+QString PlayerController::saveSnapshotImage(const QImage& img)
+{
+    if (img.isNull())
+        return QString();
+    const QString stamp = QDateTime::currentDateTime().toString("yyyy-MM-dd HH-mm-ss");
+    const bool jpg = snapshot_format_.compare("jpg", Qt::CaseInsensitive) == 0;
+    const QString path = snapshotsDir() + QStringLiteral("/wp_%1.%2").arg(stamp).arg(jpg ? "jpg" : "png");
+    if (!img.save(path, jpg ? "JPG" : "PNG", jpg ? snapshot_quality_ : -1))
+        return QString();
+    return path;
+}
+
+void PlayerController::setSnapshotFormat(const QString& f)
+{
+    const QString v = (f.compare("jpg", Qt::CaseInsensitive) == 0) ? "jpg" : "png";
+    if (snapshot_format_ == v)
+        return;
+    snapshot_format_ = v;
+    saveAllState();
+    emit settingsChanged();
+}
+
+void PlayerController::setSnapshotQuality(int q)
+{
+    q = std::clamp(q, 1, 99);
+    if (snapshot_quality_ == q)
+        return;
+    snapshot_quality_ = q;
+    saveAllState();
+    emit settingsChanged();
+}
+
 // R5：QML Component.onCompleted 时把 VideoRhiItem 交进来（所有权仍在 QML）
 void PlayerController::attachRhiItem(QQuickItem* item)
 {
@@ -1690,6 +1729,8 @@ void PlayerController::saveAllState()
     s.insert("smartSort", smart_sort_); // R55：智能排序开关
     s.insert("subDelay", subDelay_); // R57：字幕时间轴偏移（对白不同步补偿，记住上次值）
     s.insert("audioDelay", player_.audio_delay()); // R58：音轨延迟（音画不同步补偿）
+    s.insert("snapshotFormat", snapshot_format_); // R68：截图格式
+    s.insert("snapshotQuality", snapshot_quality_); // R68：JPEG 质量
     // R29：画面调节
     s.insert("videoBrightness", videoBrightness_);
     s.insert("videoContrast", videoContrast_);

@@ -731,6 +731,11 @@
 - [x] srt 重写（时间戳平移+重编号）+ 右键菜单导出。（调研：素材=subs_ 缓存（已过解析/剥标签，与屏幕所见一致）+ subDelay_（已持久化）；assTimecode 输出 h:mm:ss.cc 与 SRT 的 hh:mm:ss,mmm 不同——srtTime 格式化器另写（llround 毫秒防截断，同 assTimecode 教训）；缺口=controller 未记当前字幕源路径→新增 subPath_（loadSubtitle 里记录，仅 .srt 外挂算，.ass 原文/内挂/空路径不算——导出语义仅对外挂 srt）；实现=exportShiftedSrt：<原名>.shifted±x.xs.srt 落源同目录，时间戳+subDelay_（播放语义"字幕推迟 X 秒"=重写加 X），负平移首条 clamp 0（srt 无负时间），偏移 0 拒绝导出；重编号 +1 起；右键菜单"导出偏移字幕"）
 - 验收：调好偏移后导出，新文件用任意播放器直接对上口型。✅（编译通过；srt 重写为纯文本操作，实机核对留待用户）
 
+### R68 — 截图水印/格式选项 ✅ 2026-09-24
+
+- [x] JPEG/PNG 可选 + JPEG 质量。（调研：截图链路=QML grabToImage 回调→saveToFile——扩展名/格式硬编码 PNG 且 saveToFile 无质量参数，JPEG 质量必须走 QImage::save(格式, 质量)；实施=saveSnapshotImage(QImage) 移交 controller 侧落盘（时间戳命名迁入 C++，QML 只交 result.image），PNG 无损（quality=-1 被 QImage 忽略）/JPEG 按持久化质量 1~99；snapshotFormat/snapshotQuality Q_PROPERTY + settings.json 读写（格式读回非法值回落 png，质量 clamp 1~99）；设置页"画面"分组加格式 ComboBox + JPEG 质量滑杆（仅 jpg 时可见）；水印项评估后本轮不做——grabToImage 无叠加时机，需渲染层改动，挂账）
+- 验收：选 JPEG 后截图文件变小、质量滑杆生效。✅（编译通过；QImage::save 为 Qt 标准路径，实机核对留待用户）
+
 ### R63 — libass 特效标签透传（卡拉OK/定位）✅ 2026-09-24
 
 - [x] srt→ass 兼容路径透传 `{...}` 标签；卡拉OK `\k` 与定位 `\pos` 优先，`\fn` 字体切换过滤。（调研结论：透传现状已成立——SrtParser::stripTags 只剥 `<...>` HTML 标签，`{...}` ASS 标签经 dialogueLine 原样进 libass，`\k`/`\pos` 本就生效；loadAss 原文直装不涉及。实际缺口只有一个：`\fn` 会同样透传——字体名不可控（回退路径注入面）且破坏 defaultFontFile 统一样式。实施=新增 stripFontTags：{...} 块内逐标签扫描只删 `\fn` 段（到块内下一个 `\` 或 `}` 恢复），`\k`/`\pos`/`\i` 等原样保留；接在 stripTags 之后。坑：PLAN 前一批规划编辑曾误吞 R62 标题（分段锚点用标题行时必须含后文首行核对））

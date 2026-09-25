@@ -250,6 +250,15 @@ public:
     }
     // 截图保存目录（图片库/windows-player，QML grabToImage 后 saveToFile 用）
     Q_INVOKABLE QString snapshotsDir() const;
+    // R68：截图格式选项——QML grabToImage 的 QImage 交来，按持久化格式/质量落盘
+    //（grabToImage 的 saveToFile 无质量参数，JPEG 质量必须走 QImage::save）
+    Q_INVOKABLE QString saveSnapshotImage(const QImage& img);
+    Q_PROPERTY(QString snapshotFormat READ snapshotFormat WRITE setSnapshotFormat NOTIFY settingsChanged) // "png"/"jpg"
+    Q_PROPERTY(int snapshotQuality READ snapshotQuality WRITE setSnapshotQuality NOTIFY settingsChanged)   // 仅 JPEG 生效
+    QString snapshotFormat() const { return snapshot_format_; }
+    void setSnapshotFormat(const QString& f);
+    int snapshotQuality() const { return snapshot_quality_; }
+    void setSnapshotQuality(int q);
     // ---- R30：片段截取 v1（流拷贝，切点对齐关键帧）----
     Q_INVOKABLE void clipMarkStart();  // 标记入点（当前播放位置）
     Q_INVOKABLE void clipMarkEnd();    // 标记出点
@@ -532,6 +541,8 @@ private:
     // R3 字幕（subs_ 视频线程读/主线程写，subMu_ 保护）
     std::vector<core::SubtitleEntry> subs_;
     QString subPath_; // R67：当前外挂字幕源路径（偏移导出用；空=无外挂或内挂）
+    QString snapshot_format_ = "png"; // R68：截图格式（png/jpg）
+    int snapshot_quality_ = 90;       // R68：JPEG 质量（1~99，PNG 忽略）
     mutable std::mutex subMu_;
     QString subtitleText_;
     bool subEnabled_ = true;
