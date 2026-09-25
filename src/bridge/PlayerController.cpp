@@ -335,6 +335,7 @@ bool PlayerController::open(const QString& path)
     player_.start();
     currentPath_ = path;
     cancelShutdownCountdown(); // R59：用户开了新片 = 反悔了，撤掉倒数
+    chapter_marks_.clear(); // R75：章节标记是会话级，换片即清空（头文件注释的承诺）
     pushRecent(path);
     // R49：打开即计一次播放（心跳只累积时长，次数在此记录）
     {
@@ -1252,6 +1253,68 @@ void PlayerController::setBurstFps(double f)
     burst_fps_ = f;
     saveAllState();
     emit settingsChanged();
+}
+
+// ---- R75：章节标记（EDL 简版）----
+void PlayerController::markChapter()
+{
+    if (currentPath_.isEmpty())
+        return;
+    const double pos = player_.position();
+    // 同点重复标记（3s 内）忽略——手抖双击不应产生两章
+    if (!chapter_marks_.empty() && std::abs(chapter_marks_.back().first - pos) < 3.0)
+        return;
+    chapter_marks_.emplace_back(pos, QStringLiteral("章节 %1").arg(chapter_marks_.size() + 1));
+    const int sec = (int)(pos + 0.5);
+    emit animationExported(QStringLiteral("已标记 %1 @ %2:%3")
+        .arg(chapter_marks_.back().second)
+        .arg(sec / 60)
+        .arg(sec % 60, 2, 10, QChar('0')));
+}
+
+void PlayerController::clearChapterMarks()
+{
+    if (chapter_marks_.empty())
+        return;
+    chapter_marks_.clear();
+    emit animationExported(QStringLiteral("已清空章节标记"));
+}
+
+// OBS/YouTube 章节文本：每行 "M:SS 标题"（<10 分钟无前导零，YouTube 认这个格式），
+// 落视频同目录 <原名>.chapters.txt——手动贴进简介或给 OBS 用都行
+QString PlayerController::exportChapterText()
+{
+    if (currentPath_.isEmpty())
+        return QStringLiteral("没有正在播放的文件");
+    if (chapter_marks_.empty())
+        return QStringLiteral("尚无章节标记（先在右键菜单标记）");
+    std::sort(chapter_marks_.begin(), chapter_marks_.end()); // 标记可能乱序打点
+    QFileInfo fi(currentPath_);
+    const QString out = fi.absolutePath() + "/" + fi.completeBaseName() + ".chapters.txt";
+    QFile f(out);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        return QStringLiteral("写入失败：%1").arg(out);
+    for (const auto& [pos, title] : chapter_marks_) {
+        const int sec = (int)(pos + 0.5);
+        f.write(QStringLiteral("%1:%2 %3\n")
+                    .arg(sec / 60)
+                    .arg(sec % 60, 2, 10, QChar('0'))
+                    .arg(title)
+                    .toUtf8());
+    }
+    return QStringLiteral("已导出 %1 章：%2").arg(chapter_marks_.size()).arg(out);
+}
+
+QVariantList PlayerController::chapterMarks() const
+{
+    QVariantList out;
+    for (const auto& [pos, title] : chapter_marks_) {
+        QVariantMap m;
+        m.insert("pos", pos);
+        m.insert("title", title);
+        out.append(m);
+    }
+    return out;
 }
 
 // R5：QML Component.onCompleted 时把 VideoRhiItem 交进来（所有权仍在 QML）

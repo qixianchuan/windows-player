@@ -1310,6 +1310,20 @@ ApplicationWindow {
             text: qsTr("导出偏移字幕（.shifted.srt）")
             onTriggered: resumeTip.show(controller.exportShiftedSrt())
         }
+        // R75：章节标记（EDL 简版）——打点 → OBS/YouTube 兼容文本导出
+        MenuSeparator {}
+        MenuItem {
+            text: qsTr("标记章节")
+            onTriggered: controller.markChapter()
+        }
+        MenuItem {
+            text: qsTr("导出章节文本（.chapters.txt）")
+            onTriggered: resumeTip.show(controller.exportChapterText())
+        }
+        MenuItem {
+            text: qsTr("清空章节标记")
+            onTriggered: controller.clearChapterMarks()
+        }
     }
     Connections {
         target: controller

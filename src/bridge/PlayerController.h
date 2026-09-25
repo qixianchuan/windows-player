@@ -302,6 +302,12 @@ public:
     double burstFps() const { return burst_fps_; }
     void setBurstFrames(int n);
     void setBurstFps(double f);
+    // R75：章节标记（EDL 简版）——会话级标记列表 + OBS/YouTube 兼容文本导出。
+    // 标记不持久化：章节编辑是显式操作，换片（open）即清空
+    Q_INVOKABLE void markChapter();             // 当前位置追加一章（自动命名"章节 N"）
+    Q_INVOKABLE void clearChapterMarks();       // 清空本片所有标记
+    Q_INVOKABLE QString exportChapterText();    // 导出 <M:SS> 标题 行到视频同目录 .txt
+    Q_INVOKABLE QVariantList chapterMarks() const; // QML 列表展示 [{pos,title}]
     // R67：字幕偏移导出（R57 挂账）——当前外挂 srt 按 subDelay_ 平移重写落盘
     Q_INVOKABLE QString exportShiftedSrt();
     Q_PROPERTY(double clipStart READ clipStart NOTIFY clipChanged)
@@ -575,6 +581,8 @@ private:
     bool prevent_sleep_ = true;       // R73：播放防休眠（默认开；后台听歌用户可关）
     int burst_frames_ = 8;            // R74：连拍最近帧数（记忆上次值）
     double burst_fps_ = 6.0;          // R74：连拍最近采样率
+    // R75：章节标记（会话级，按时间升序；换片清空）
+    std::vector<std::pair<double, QString>> chapter_marks_;
     void updateSleepPrevention();     // R73：stateChanged → 单点重算电源请求
     mutable std::mutex subMu_;
     QString subtitleText_;
