@@ -3,7 +3,7 @@
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 $release = Join-Path $root "build\Release"
-$out = Join-Path $root "dist\windows-player-1.2.0-portable"
+$out = Join-Path $root "dist\windows-player-1.3.0-portable"
 
 if (-not (Test-Path "$release\player-app.exe")) {
     Write-Error "先构建: cmake --build build --config Release --target player-app"
@@ -36,7 +36,7 @@ foreach ($rt in @("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll")) {
 
 # 3) 说明文件
 @"
-windows-player 1.2.0 - portable
+windows-player 1.3.0 - portable
 ===============================
 C++ + Qt(QML) + FFmpeg self-built video player (learning project).
 

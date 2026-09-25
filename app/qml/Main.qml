@@ -1340,7 +1340,7 @@ ApplicationWindow {
                 // 减去左右 padding 16 后约 388，取 360 留出余量）
                 Layout.preferredWidth: 360
                 wrapMode: Text.WordWrap
-                text: qsTr("windows-player 1.2.0 — 自研内核(C++/FFmpeg/SDL2) + Qt QML 界面")
+                text: qsTr("windows-player 1.3.0 — 自研内核(C++/FFmpeg/SDL2) + Qt QML 界面")
             }
             // R24：更新提示（仅在有新版本时出现，点击打开 Release 页）
             Label {
