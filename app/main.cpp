@@ -100,6 +100,7 @@ constexpr PROPERTYKEY kPKEY_AppUserModelId = {
 } // namespace
 
 #include <QDir>
+#include <QDateTime> // R66：bootMark 计时
 #include <QPainter>
 #include <QPolygon>
 
@@ -501,7 +502,19 @@ int main(int argc, char* argv[])
     // 无缓冲保证每条日志即时落盘（soak/崩溃诊断必需）
     setvbuf(stderr, nullptr, _IONBF, 0);
 
+    // R66：启动剖析——WP_BOOT_PROF=1 时输出各阶段耗时（进程起点对齐的累计毫秒）。
+    // 默认关闭（零成本：一次 qputenv 查询），剖析时 `set WP_BOOT_PROF=1` 即开
+    const bool bootProf = qEnvironmentVariableIsSet("WP_BOOT_PROF");
+    const qint64 bootT0 = bootProf ? QDateTime::currentMSecsSinceEpoch() : 0;
+    auto bootMark = [&](const char* stage) {
+        if (bootProf)
+            fprintf(stderr, "[boot] %-18s %lld ms\n", stage,
+                    QDateTime::currentMSecsSinceEpoch() - bootT0);
+    };
+    bootMark("proc-start");
+
     QGuiApplication app(argc, argv);
+    bootMark("qt-app"); // QGuiApplication：平台插件/DPI/字体初始化
     app.setOrganizationName("windows-player");
 
 #ifdef Q_OS_WIN
@@ -539,6 +552,7 @@ int main(int argc, char* argv[])
     qmlRegisterType<VideoRhiItem>("player", 1, 0, "VideoRhiItem"); // R5：GPU 渲染项
 
     PlayerController controller;
+    bootMark("controller"); // controller 构造：设置读回/设备枚举/媒体库句柄
     MediaLibrary library; // R15：媒体库
     UpdateChecker updater; // R24：更新检查（生命周期与 app 一致，QML 读开关/收提示）
 
@@ -552,8 +566,10 @@ int main(int argc, char* argv[])
         QLatin1String("startupFile"),
         argc > 1 ? QString::fromLocal8Bit(argv[1]) : QString());
     engine.loadFromModule("player", "Main");
+    bootMark("qml-loaded"); // QML 编译缓存加载 + 全部 Component 实例化（通常是最大头）
     if (engine.rootObjects().isEmpty())
         return -1;
+    bootMark("window-ready"); // rootObjects 非空 = 主窗口可显示（含首帧合成前的最后一步）
     // H4：app.exec() 返回前（engine/VideoRhiItem 仍存活时）先停内核、join 视频线程，
     // 杜绝局部变量逆序析构（engine 先亡、controller 后亡）窗口内视频线程回调已释放的 rhiItem_
     QObject::connect(&app, &QGuiApplication::aboutToQuit, &controller,

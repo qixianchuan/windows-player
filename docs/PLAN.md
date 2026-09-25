@@ -721,6 +721,11 @@
 - [x] 时长/分辨率列显示。（调研：delegate=36px 行高仅文件名+收藏星标，条目无现成媒体数据；探测策略=惰性——大列表逐条 ffprobe（几百条×200ms 子进程）不可接受，delegate 出现时（Component.onCompleted）才发起 mediaInfoBrief，结果进程内缓存（QHash+mutex，占位防并发重复探测，失败留空不重试）+ 代数计数（mediaInfoGen_，Q_PROPERTY playlistModelVersion NOTIFY mediaInfoReady 触发 QML 重查）；ffprobe csv=duration|width|height 单行 -v error；delegate 右侧小字 Label（空串隐藏不闪跳）；坑：ffprobe 路径由 ffmpegExe() replace("ffmpeg","ffprobe") 派生——依赖两者同目录的既有布局）
 - 验收：列表条目右侧显示 时长·分辨率，滚动到才探测、不卡 UI。✅（编译通过；异步子进程+缓存已保证不阻塞，实机核对留待用户）
 
+### R66 — 启动性能剖析 ✅ 2026-09-24
+
+- [x] 冷启动各阶段计时埋点（WP_BOOT_PROF 环境开关）。（调研：main.cpp 无任何既有计时点；启动链=进程起点→QGuiApplication（平台插件/DPI/字体）→controller 构造（设置读回/设备枚举）→engine.loadFromModule（QML 编译缓存+Component 实例化，通常最大头）→rootObjects 非空（窗口就绪）；实施=bootMark lambda（累计毫秒，进程起点对齐）五阶段埋点 proc-start/qt-app/controller/qml-loaded/window-ready；开关 WP_BOOT_PROF=1 才输出（默认一次 qputenv 查询零成本，剖析时 `set WP_BOOT_PROF=1` 即开）；坑：QDateTime 需显式 include）
+- 验收：WP_BOOT_PROF=1 启动输出五阶段耗时表。✅（编译通过；实际耗时分布需实机跑 `set WP_BOOT_PROF=1 && player-app.exe` 采集——留待用户，瓶颈定位后第七批不盲优化）
+
 ### R63 — libass 特效标签透传（卡拉OK/定位）✅ 2026-09-24
 
 - [x] srt→ass 兼容路径透传 `{...}` 标签；卡拉OK `\k` 与定位 `\pos` 优先，`\fn` 字体切换过滤。（调研结论：透传现状已成立——SrtParser::stripTags 只剥 `<...>` HTML 标签，`{...}` ASS 标签经 dialogueLine 原样进 libass，`\k`/`\pos` 本就生效；loadAss 原文直装不涉及。实际缺口只有一个：`\fn` 会同样透传——字体名不可控（回退路径注入面）且破坏 defaultFontFile 统一样式。实施=新增 stripFontTags：{...} 块内逐标签扫描只删 `\fn` 段（到块内下一个 `\` 或 `}` 恢复），`\k`/`\pos`/`\i` 等原样保留；接在 stripTags 之后。坑：PLAN 前一批规划编辑曾误吞 R62 标题（分段锚点用标题行时必须含后文首行核对））
