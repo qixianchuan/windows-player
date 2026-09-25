@@ -775,6 +775,11 @@
 - [x] 屏标识+x/y 记忆与越界回落。（调研：现有链路只存 w/h（QML onWidth/HeightChanged→setWindowSize，saveAllState 落盘，构造读回 winW_/winH_，QML Component.onCompleted 恢复），x/y 与屏标识零记录——拔掉副屏前窗口开在副屏，重启后找不着；实现=QSettings window 组记 screen(displayName，持久字符串不依赖枚举顺序——按 index 记插拔/重排后会错屏)+pos(x/y)；savedWinPos() 恢复时校验屏在且坐标落其 geometry ±20px 容差内，否则返回 NaN 哨兵（QML isNaN 判定→不硬设，保持系统默认定位）；saveWinPos 挂 onClosing（拖动中 x/y 频繁变，只在关窗落一次盘）；多屏 DPI 下 QScreen::geometry 已是设备无关像素直接比对；坑：QPointF 无单参构造——QPointF(NaN) 报 C2440 function-style-cast，须双参 QPointF(nan, nan)；曾顺手写 qQuietNaN()（Qt 私有），改用 std::numeric_limits；QSettings 组键与 saveAllState 的 settings.json 是两条存储——位置低频不进 saveAllState 减少无谓写盘））
 - 验收：副屏关窗重启回原屏原位、拔掉副屏后回落主屏。✅（编译通过；多屏行为实机核对留待用户）
 
+### R89 — 1.7 发布工程 + 文档收官 ✅ 2026-09-25
+
+- [x] CHANGELOG 增量（1.6→1.7）；版本升 1.7.0 全链路。（CHANGELOG 按"字幕/导航/多屏"三组记录 R85~R88；版本号五处联动同 R52/R62/R70/R78/R84：CMake/app.rc/package.ps1/installer.iss/关于页）
+- 验收：1.7 归档。✅（编译验证见下方打卡注记；实机核对项统一留待用户）
+
 ### R79 — 自动跳过片头/片尾（黑帧检测）✅ 2026-09-24
 
 - [x] open() 后台 ffmpeg blackdetect 预扫（`-vf blackdetect=d=2:pix_th=0.10`，仅前 90s + 后 60s 窗口）→ 片头黑段结束点/片尾黑段起点，结果缓存（md5 key，同 R36 模式）。（调研：seek API=PlayerController::seek/player_.seek 直接复用；后台触发点=open() 内 startBlackScan（R44 singleShot 同模式）；缓存键=md5(path).left(16)（blackCachePath，AppData/thumbs/black/*.txt "introEnd|outroStart"）；实现=startBlackScan 全异步链式（头窗口 finished 回调里再启尾窗口，避免双进程抢同一磁盘）——初版曾在回调里同步 waitForFinished×45s 重扫两窗口（会冻死 GUI 线程），自查后重写；blackdetect 日志走 stderr，进程必须 MergedChannels 否则 stdout 读不到；parseBlackLine 正则解析 + -ss 窗口 offset 还原绝对时间；网络流跳过（IO/时效）；blackScanPath_ 守护换片竞态（结果只对当前片生效））
@@ -893,4 +898,4 @@
 
 ## 7. 下一步
 
-**R85 开工**（2026-09-24 第十批规划）：字幕样式预设（多套保存/切换）——现散参数（字号/双语次行间距/次行颜色/边距）打包为命名预设，应用链写回既有 Q_PROPERTY（不新增第二真值源）。第九批（R79~R84）已全部收官，1.6.0 归档。
+**第十批（R85~R89）已全部收官**（2026-09-25）：字幕深水区（样式预设四参数快照，快照非第二真值源）、导航补件（章节 Shift+Left/Right + 菜单当前章高亮、F1 快捷键提示卡实时读键位表）、多屏协同（窗口位置按屏 displayName 记忆 + 越界 NaN 回落）全部落地，1.7.0 归档（详见 CHANGELOG.md）。第十一批（R90+）待启动——候选方向：章节快捷键并入 R35 键位表（放开改键）、设置页分组导航瘦身、播放列表右键菜单（单曲定位/移除）、任务栏缩略图按钮（播放/暂停/上下集）、1.8 发布。
