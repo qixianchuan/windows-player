@@ -1437,6 +1437,12 @@ ApplicationWindow {
                 checked: controller.loopPlaylist
                 onToggled: controller.setLoopPlaylist(checked)
             }
+            // R73：播放防休眠——真在播时系统/屏幕保持常亮（暂停/停止即恢复休眠计划）
+            Switch {
+                text: qsTr("播放时防止休眠")
+                checked: controller.preventSleep
+                onToggled: controller.setPreventSleep(checked)
+            }
 
             // ---- R27：音频输出（设备热切换 + 重采样参数）----
             Label { text: qsTr("音频输出"); color: Theme.accent; font.bold: true }

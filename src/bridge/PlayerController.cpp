@@ -172,6 +172,11 @@ PlayerController::PlayerController(QObject* parent)
     statsTimer_->setInterval(10000);
     connect(statsTimer_, &QTimer::timeout, this, &PlayerController::statsHeartbeat);
     statsTimer_->start();
+    // R73：防休眠单点重算——stateChanged 发射点遍布 GUI/解码线程（EOF 回调），
+    // QueuedConnection 汇聚到 GUI 线程执行（SetThreadExecutionState 是 per-thread
+    // 语义，置位与清除必须同线程；DirectConnection 会跨线程错乱）
+    connect(this, &PlayerController::stateChanged, this,
+            &PlayerController::updateSleepPrevention, Qt::QueuedConnection);
 #ifdef HAVE_LIBASS
     // R25：libass 渲染器。放在 loadState() 之后才能把持久化的 subScale_/subOffsetY_ 一并应用。
     // 字体走 Windows 字体目录 + 自动挑一个中文可用的兜底字体（provider=NONE 时兜底字体必填）。
@@ -307,6 +312,8 @@ void PlayerController::loadState()
         spectrum_enabled_ = s.value("spectrumEnabled").toBool();
     if (s.contains("aspectMode")) // R72：显示比例读回（0~3 合法域，越界回落适应源）
         aspect_mode_ = std::clamp(s.value("aspectMode").toInt(), 0, 3);
+    if (s.contains("preventSleep")) // R73：防休眠开关读回
+        prevent_sleep_ = s.value("preventSleep").toBool();
     syncAudioConfigToPlayer();
     refreshAudioDevices();
 }
@@ -1197,6 +1204,31 @@ void PlayerController::setAspectMode(int m) // R72：显示比例（0=适应源 
     emit settingsChanged();
 }
 
+// ---- R73：播放防休眠 ----
+// SetThreadExecutionState 是 **per-thread** 语义：置位线程必须就是之后清除的线程，
+// 否则 A 线程置的请求没人清。stateChanged 的发射点遍布 GUI 线程与解码线程（EOF 回调），
+// 全部经 QueuedConnection 汇聚到 GUI 线程单点执行——跨线程直连会错乱
+void PlayerController::updateSleepPrevention()
+{
+#ifdef Q_OS_WIN
+    // "真在播"谓词与 R49 心跳同口径：isPlaying() 是 is_open()，暂停不算在播
+    const bool playing = prevent_sleep_ && isPlaying() && !isPaused();
+    SetThreadExecutionState(playing
+        ? ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED // 视频：屏幕也别灭
+        : ES_CONTINUOUS);                                          // 裸 CONTINUOUS = 清除本线程请求
+#endif
+}
+
+void PlayerController::setPreventSleep(bool on)
+{
+    if (prevent_sleep_ == on)
+        return;
+    prevent_sleep_ = on;
+    saveAllState();
+    emit settingsChanged();
+    updateSleepPrevention(); // 开关即时生效（不必等下一次状态变化）
+}
+
 // R5：QML Component.onCompleted 时把 VideoRhiItem 交进来（所有权仍在 QML）
 void PlayerController::attachRhiItem(QQuickItem* item)
 {
@@ -1756,6 +1788,7 @@ void PlayerController::saveAllState()
     s.insert("snapshotQuality", snapshot_quality_); // R68：JPEG 质量
     s.insert("spectrumEnabled", spectrum_enabled_); // R69：频谱可视化开关
     s.insert("aspectMode", aspect_mode_); // R72：显示比例
+    s.insert("preventSleep", prevent_sleep_); // R73：播放防休眠开关
     // R29：画面调节
     s.insert("videoBrightness", videoBrightness_);
     s.insert("videoContrast", videoContrast_);

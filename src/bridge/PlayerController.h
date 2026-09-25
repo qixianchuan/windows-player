@@ -275,6 +275,10 @@ public:
     Q_PROPERTY(int aspectMode READ aspectMode WRITE setAspectMode NOTIFY settingsChanged)
     int aspectMode() const { return aspect_mode_; }
     void setAspectMode(int m);
+    // R73：播放防休眠——真在播时保持系统/屏幕常亮（SetThreadExecutionState，默认开+持久化）
+    Q_PROPERTY(bool preventSleep READ preventSleep WRITE setPreventSleep NOTIFY settingsChanged)
+    bool preventSleep() const { return prevent_sleep_; }
+    void setPreventSleep(bool on);
     // ---- R30：片段截取 v1（流拷贝，切点对齐关键帧）----
     Q_INVOKABLE void clipMarkStart();  // 标记入点（当前播放位置）
     Q_INVOKABLE void clipMarkEnd();    // 标记出点
@@ -561,6 +565,8 @@ private:
     int snapshot_quality_ = 90;       // R68：JPEG 质量（1~99，PNG 忽略）
     bool spectrum_enabled_ = false;   // R69：频谱可视化（默认关）
     int aspect_mode_ = 0;             // R72：显示比例（0=适应源）
+    bool prevent_sleep_ = true;       // R73：播放防休眠（默认开；后台听歌用户可关）
+    void updateSleepPrevention();     // R73：stateChanged → 单点重算电源请求
     mutable std::mutex subMu_;
     QString subtitleText_;
     bool subEnabled_ = true;

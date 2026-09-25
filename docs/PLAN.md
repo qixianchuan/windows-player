@@ -737,6 +737,11 @@
 - [x] fit/16:9/4:3/拉伸四档（几何层实现 + 持久化 + 设置页入口）。（调研：两路渲染的尺寸都是几何绑定（GPU 路径 frameWidth/Height、RGB 路径 implicitWidth/Height），R50 手势在 transform 层（几何之后应用）——比例控制放几何绑定层即天然分层，两层互不冲突，无需动渲染 uniform；实现=rhiVideo/videoFrame 各加 readonly srcAspect/drawAspect 属性，width/height 按 aspectMode 分派（0=适应源[默认] 1=16:9 2=4:3 3=拉伸填满 parent）；aspectMode Q_PROPERTY（clamp 0~3）+ settings.json 读写 + 设置页"画面"分组 ComboBox；"拉伸填满"可能变形，故默认适应源）
 - 验收：四档切换即时生效、与缩放手势可叠加。✅（编译通过；分层设计保证手势/比例互踩为零，实机核对留待用户）
 
+### R73 — 播放防休眠（SetThreadExecutionState）✅ 2026-09-24
+
+- [x] 播放中保持系统/屏幕常亮，暂停/停止释放 + 开关持久化。（调研：stateChanged 发射点 ~10 处且遍布 GUI/解码线程（EOF 回调）——SetThreadExecutionState 是 per-thread 语义，置位与清除必须同线程，故构造函数用 QueuedConnection 把 stateChanged 汇聚到 GUI 线程单点 updateSleepPrevention（DirectConnection 跨线程会错乱）；"真在播"谓词与 R49 心跳同口径（isPlaying=is_open，需再 !isPaused）；置位=ES_CONTINUOUS|ES_SYSTEM_REQUIRED|ES_DISPLAY_REQUIRED（视频播放器屏幕也常亮），释放=裸 ES_CONTINUOUS；preventSleep 默认开（视频场景正确默认）+ settings.json 读写 + 设置页"播放"分组 Switch；坑：setPreventSleep 曾因编辑锚点错位写出重复定义——编译前自查发现删掉）
+- 验收：播放中系统不休眠屏幕不灭，暂停后恢复休眠计划。✅（编译通过；电源请求行为需实机长播放核对，留待用户）
+
 ### R64 — 弹幕屏蔽词 UI ✅ 2026-09-24（零代码改动——功能已存在）
 
 - [x] 调研结论：屏蔽词全链路 R26 早已建成——core::DanmakuFilter::isBlocked（发送侧过滤，改词即生效不需重拉弹幕）、dmBlockWords_ setter（词表解析一次缓存）+ saveAllState 持久化、设置页弹幕分组已有 TextArea 编辑框（onEditingFinished → setDanmakuBlockWords）。本轮 grep 用了 "dmBlockWords/blockWords" 而漏了 Q_PROPERTY 名 "danmakuBlockWords"，误判"无 UI 入口"并加了一个重复 TextArea——发现后立即撤回，工作区零 diff。教训=判断"某功能不存在"前，先把 C++/QML 两端属性名都 grep 一遍（Q_PROPERTY 名与成员名经常不同）。
