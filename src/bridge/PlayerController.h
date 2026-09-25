@@ -273,6 +273,10 @@ public:
     Q_PROPERTY(double subtitleDelay READ subtitleDelay WRITE setSubtitleDelay NOTIFY subtitleChanged)
     Q_PROPERTY(double subtitleScale READ subtitleScale WRITE setSubtitleScale NOTIFY subtitleChanged)
     Q_PROPERTY(int subtitleOffsetY READ subtitleOffsetY WRITE setSubtitleOffsetY NOTIFY subtitleChanged)
+    // R58：音轨延迟（秒，-5~5）——音画不同步补偿（正=音频推迟/画面提前）；实时生效 + 持久化
+    Q_PROPERTY(double audioDelay READ audioDelay WRITE setAudioDelay NOTIFY settingsChanged)
+    double audioDelay() const { return player_.audio_delay(); }
+    void setAudioDelay(double d) { player_.set_audio_delay(d); saveAllState(); emit settingsChanged(); }
     // 加载 srt；文件不存在/无有效条目返回 false（并清空当前字幕）
     Q_INVOKABLE bool loadSubtitle(const QString& path);
     Q_INVOKABLE void setSubtitleEnabled(bool on);

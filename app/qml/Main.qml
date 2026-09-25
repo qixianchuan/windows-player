@@ -1383,6 +1383,19 @@ ApplicationWindow {
                 checked: controller.smartSort
                 onToggled: controller.setSmartSort(checked)
             }
+            // R58：音轨延迟（音画不同步补偿；正=音频推迟/画面提前，实时生效）
+            RowLayout {
+                width: parent.width
+                Label { text: qsTr("音轨延迟"); Layout.preferredWidth: 60 }
+                Slider {
+                    id: audioDelaySlider
+                    Layout.fillWidth: true
+                    from: -5; to: 5; stepSize: 0.1
+                    value: controller.audioDelay
+                    onMoved: controller.setAudioDelay(value)
+                }
+                Label { color: Theme.textDim; text: audioDelaySlider.value.toFixed(1) + "s" }
+            }
             // R46：响度归一化（loudnorm，EBU R128）——对白忽大忽小时开启可拉平响度
             Switch {
                 text: qsTr("响度归一化")

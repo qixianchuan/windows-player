@@ -151,6 +151,9 @@ public:
     int hdrMode() const { return hdr_mode_; }
     // R54：HDR 白点（nits，0=未知）——MaxCLL 优先、mastering max_luminance 兜底，tonemap 用
     int maxLum() const { return max_lum_; }
+    // R58：音轨延迟（秒）——音画不同步补偿，正=音频推迟；实时生效（atomic）
+    void set_audio_delay(double d) { audio_delay_.store(std::clamp(d, -5.0, 5.0)); }
+    double audio_delay() const { return audio_delay_.load(); }
     // R48：信息面板——codec 名/像素格式（acodec_ 的 sample_fmt 在 audioTracks 里已有线索，
     // 但信息面板要的是"当前流参数"而非轨道列表，直接暴露这两个只读查询）
     std::string videoCodecName() const
@@ -210,6 +213,7 @@ private:
     int sub_stream_ = -1;      // 内挂字幕流（R4，可选）
     int hdr_mode_ = 0;         // R28：0=SDR 1=PQ(HDR10) 2=HLG（open 时从 color_trc 判定）
     int max_lum_ = 0;          // R54：HDR 白点 nits（0=未知）——MaxCLL 优先，mastering 兜底
+    std::atomic<double> audio_delay_{0.0}; // R58：音轨延迟（秒，>0=音频推迟=画面等它）——只影响同步比较，不改 position
     bool is_live_ = false;     // R34：直播流（无时长且输入不可 seek）
     double loop_a_ = -1.0, loop_b_ = -1.0; // R37：A-B 循环区间（秒；b<=0 未启用）
     // R46：响度归一化（loudnorm；开/关 + 目标响度 LUFS，-30~0）

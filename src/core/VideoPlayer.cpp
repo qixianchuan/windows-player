@@ -585,9 +585,11 @@ void VideoPlayer::video_loop()
                 : av_q2d(st->time_base) * vframe_->pts;
             position_sec_.store(pts);
 
-            // 音频主时钟同步：视频帧 pts 对齐 audio clock（单步时直接上屏不等时钟）
+            // 音频主时钟同步：视频帧 pts 对齐 audio clock（单步时直接上屏不等时钟）。
+            // R58：audio_delay 只作用于这一处比较——画面相对音频平移（正=画面提前等音频），
+            // position/进度条不受影响（clock() 本身不改，改了会连累 seek/进度显示）
             if (audio_stream_ >= 0 && !stepping) {
-                double ac = audio_.clock();
+                double ac = audio_.clock() - audio_delay_.load();
                 if (ac >= 0) {
                     const double diff = pts - ac; // >0 视频超前（该等），<0 落后（该追/丢）
                     if (diff < -kDropThreshold) {

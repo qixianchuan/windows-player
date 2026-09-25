@@ -297,6 +297,8 @@ void PlayerController::loadState()
         smart_sort_ = s.value("smartSort").toBool();
     if (s.contains("subDelay")) // R57：字幕时间轴偏移读回（±60s 合理范围）
         subDelay_ = std::clamp(s.value("subDelay").toDouble(), -60.0, 60.0);
+    if (s.contains("audioDelay")) // R58：音轨延迟读回（±5s 合理范围）
+        player_.set_audio_delay(s.value("audioDelay").toDouble());
     syncAudioConfigToPlayer();
     refreshAudioDevices();
 }
@@ -1465,6 +1467,7 @@ void PlayerController::saveAllState()
     s.insert("loopPlaylist", loopPlaylist_);
     s.insert("smartSort", smart_sort_); // R55：智能排序开关
     s.insert("subDelay", subDelay_); // R57：字幕时间轴偏移（对白不同步补偿，记住上次值）
+    s.insert("audioDelay", player_.audio_delay()); // R58：音轨延迟（音画不同步补偿）
     // R29：画面调节
     s.insert("videoBrightness", videoBrightness_);
     s.insert("videoContrast", videoContrast_);

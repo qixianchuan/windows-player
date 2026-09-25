@@ -638,6 +638,11 @@
 - 坑：core::clampTo 想当然（不存在，C++20 std::clamp 已 include）。
 - 验收：偏移滑杆拖动字幕即时平移、重启记住。✅（编译通过；实机手感核对留待用户）
 
+### R58 — 音轨延迟调节（音画不同步补偿）✅ 2026-09-24
+
+- [x] audioDelay 属性（±5s）+ 渲染链生效 + QML 控件。（调研：AudioOutput::clock()=last_end_pts−未播秒（内容时间），消费点三处——position 更新/音视频同步比较/性能面板；注入点选同步比较处（diff = pts − (clock − delay)）而非 clock() 内部——改 clock() 会连累 position/seek/进度显示；正=音频推迟画面提前；std::atomic<double> 实时生效无需重建任何链；controller audioDelay Q_PROPERTY + settings.json 读写；设置页"音轨延迟"滑杆）
+- 验收：拖动滑杆画面相对声音平移、进度条不动、重启记住。✅（编译通过；实机音画手感核对留待用户）
+
 - ffplay.c（约 4000 行）→ mpv 播放核心（`mpv.c`/`playloop.c`）→ R5/R7 前针对性读渲染与 hwdecode 相关部分。
 
 ## 5. 已知难点与对策
