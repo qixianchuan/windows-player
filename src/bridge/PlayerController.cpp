@@ -292,6 +292,8 @@ void PlayerController::loadState()
         audioResampler_ = core::parseResampler(s.value("audioResampler").toString().toStdString());
     if (s.contains("audioSoxrPrecision"))
         audioPrecision_ = core::clampPrecision(s.value("audioSoxrPrecision").toDouble());
+    if (s.contains("smartSort")) // R55：智能排序开关读回
+        smart_sort_ = s.value("smartSort").toBool();
     syncAudioConfigToPlayer();
     refreshAudioDevices();
 }
@@ -431,12 +433,50 @@ void PlayerController::setSpeed(float s)
 
 // ---- 播放列表（M5）----
 
+// ---- R55：播放列表智能排序 ----
+// 自然排序：QCollator numericMode 把 "S2E10" 与 "S2E9" 当数字比较（字典序会
+// 把 10 排在 9 前），剧名-季-集的常见命名（Show S01E02 / Show 1x02 / Show 2）
+// 无需手写正则拆段即可正确归组。手动拖拽顺序（moveInPlaylist）仍优先——
+// 排序只在"批量入列"和"开关切换"时应用一次，不覆盖用户的整理结果
+void PlayerController::setSmartSort(bool on)
+{
+    if (smart_sort_ == on)
+        return;
+    smart_sort_ = on;
+    saveAllState(); // settings.json 持久化（loadState 读回）
+    emit settingsChanged();
+    if (!smart_sort_ || playlist_.isEmpty())
+        return;
+    // 开启时对现有列表重排（正在播的条目跟随移动，current_ 同步修正）
+    const QString cur = currentIndex() >= 0 ? playlist_[current_] : QString();
+    QCollator col;
+    col.setNumericMode(true);
+    col.setCaseSensitivity(Qt::CaseInsensitive);
+    std::sort(playlist_.begin(), playlist_.end(),
+              [&col](const QString& a, const QString& b) { return col.compare(a, b) < 0; });
+    current_ = playlist_.indexOf(cur); // 找不到（被去重？）才回 -1，正常恒命中
+    emit playlistChanged();
+}
+
 void PlayerController::addToPlaylist(const QStringList& paths)
 {
+    bool added = false;
     for (const QString& p : paths) {
         const QString local = p.startsWith("file://") ? QUrl(p).toLocalFile() : p;
-        if (!local.isEmpty() && !playlist_.contains(local))
+        if (!local.isEmpty() && !playlist_.contains(local)) {
             playlist_.append(local);
+            added = true;
+        }
+    }
+    // R55：批量入列（文件夹监视/整目录）后按自然序重排一次；单个追加不打乱手动整理
+    if (added && smart_sort_ && paths.size() > 1) {
+        const QString cur = current_ >= 0 ? playlist_[current_] : QString();
+        QCollator col;
+        col.setNumericMode(true);
+        col.setCaseSensitivity(Qt::CaseInsensitive);
+        std::sort(playlist_.begin(), playlist_.end(),
+                  [&col](const QString& a, const QString& b) { return col.compare(a, b) < 0; });
+        current_ = playlist_.indexOf(cur);
     }
     emit playlistChanged();
     // 尚未在播：列表来文件就直接开第一集
@@ -1367,6 +1407,7 @@ void PlayerController::saveAllState()
         s.insert("subSecondColor", subSecondColor_);
     s.insert("hwDecode", hwDecode_);
     s.insert("loopPlaylist", loopPlaylist_);
+    s.insert("smartSort", smart_sort_); // R55：智能排序开关
     // R29：画面调节
     s.insert("videoBrightness", videoBrightness_);
     s.insert("videoContrast", videoContrast_);

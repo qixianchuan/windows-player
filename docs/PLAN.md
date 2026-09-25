@@ -620,6 +620,11 @@
 - 坑：结构体名是 AVContentLightMetadata 而非 AVContentLightLevel（C2065×2 后 grep 头文件确认）；音频侧 include 需显式 libavutil/mastering_display_metadata.h。
 - 验收：HDR 片段高光不再死白/灰暗；画面调节四参数首次真正生效。✅（编译通过；带 HDR 元数据源与画面调切实机核对留待用户）
 
+### R55 — 播放列表智能排序 ✅ 2026-09-24
+
+- [x] 剧名-季-集自然排序开关（持久化 + 即时重排）。（QCollator::setNumericMode(true)——Qt 自带自然排序免手写正则拆段，"S2E10" 正确排在 "S2E9" 后；设计原则：排序只在「批量入列（>1 条）」和「开关切换」时应用一次，单个追加与手动拖拽（moveInPlaylist）顺序不被覆盖；开关切换时正在播条目跟随移动（current_ 同步 indexOf 修正）；smartSort Q_PROPERTY + settings.json 读写（loadState 读回/saveAllState 落盘）；设置页 Switch 开关）
+- 验收：多集文件夹入列后按集数顺序播放。✅（编译通过；实机排序核对留待用户）
+
 - ffplay.c（约 4000 行）→ mpv 播放核心（`mpv.c`/`playloop.c`）→ R5/R7 前针对性读渲染与 hwdecode 相关部分。
 
 ## 5. 已知难点与对策

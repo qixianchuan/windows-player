@@ -400,6 +400,10 @@ public:
     void saveAllState();
 
     QStringList playlist() const { return playlist_; }
+    // R55：智能排序开关（剧名-季-集自然排序；settings.json 持久化，即时重排）
+    Q_PROPERTY(bool smartSort READ smartSort WRITE setSmartSort NOTIFY settingsChanged)
+    bool smartSort() const { return smart_sort_; }
+    void setSmartSort(bool on);
     int currentIndex() const { return current_; }
     QString currentTitle() const
     {
@@ -488,6 +492,7 @@ private:
     VideoImageProvider image_provider_;
     QString error_;
     QStringList playlist_;
+    bool smart_sort_ = false; // R55：智能排序开关（剧名-季-集自然排序）
     int current_ = -1;
 
     // R2 持久化真相源

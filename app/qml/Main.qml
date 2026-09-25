@@ -1372,6 +1372,12 @@ ApplicationWindow {
 
             // ---- R27：音频输出（设备热切换 + 重采样参数）----
             Label { text: qsTr("音频输出"); color: Theme.accent; font.bold: true }
+            // R55：播放列表智能排序（剧名-季-集自然排序，S2E10 排在 S2E9 后）
+            Switch {
+                text: qsTr("播放列表智能排序")
+                checked: controller.smartSort
+                onToggled: controller.setSmartSort(checked)
+            }
             // R46：响度归一化（loudnorm，EBU R128）——对白忽大忽小时开启可拉平响度
             Switch {
                 text: qsTr("响度归一化")
