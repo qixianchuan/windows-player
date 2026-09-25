@@ -584,10 +584,10 @@
 - [x] minidump 落盘 + 离线包三件套（dmp/日志/版本）+ 复现步骤模板。（wpCrashHandler 内 LoadLibrary dbghelp + GetProcAddress MiniDumpWriteDump（延迟加载——崩溃路径上不依赖静态链接），MiniDumpNormal|WithHandleData（FullMemory 会上百 MB，收集目标是"可定位"非"可复活"），防御性拷贝 EXCEPTION_POINTERS；crash.dmp 落 AppData；stderr 打印三件套说明（dmp 路径/启动方式重定向的 stderr 日志/关于页版本，复现步骤留给用户补填）；坑：MINIDUMP_TYPE 是强类型枚举，按位或结果需 static_cast）
 - 验收：崩溃后能拿到可用于定位的完整离线包。✅（编译通过；dump 内容正确性需真实崩溃验证——正常使用不应触发 handler，实机核对留待用户）
 
-### R52 — 1.2 发布工程 + 文档收官
+### R52 — 1.2 发布工程 + 文档收官 ✅ 2026-09-24
 
-- [ ] CHANGELOG 增量（1.1→1.2）；版本升 1.2.0 全链路；双包产出。
-- 验收：1.2 归档。
+- [x] CHANGELOG 增量（1.1→1.2）；版本升 1.2.0 全链路；双包产出。（CHANGELOG 按"全局与诊断/画质与音质/播放与导出/界面与信息"四组记录 R43~R51；版本号五处联动：CMake project()（APP_VERSION 随之）、app.rc（数字对+字符串）、package.ps1（目录+readme）、installer.iss（版本+DistDir）、Main.qml 关于页）
+- 验收：1.2 归档。✅（编译验证见下方打卡注记；实机核对项统一留待用户）
 
 ### 支线 L — 源码精读（贯穿全程，每周 1~2 小时）
 
@@ -629,4 +629,4 @@
 
 ## 7. 下一步
 
-**第四批（R23~R42）已全部收官**（2026-09-24）：稳定性债清偿、深水区功能（libass/HDR/流拷贝/直播）、体验横向铺开（改键/PiP/主题/国际化/测试回归网）全部落地，1.1.0 归档（详见 CHANGELOG.md）。第五批规划（R43+）待启动——候选方向：R35 挂账的全局快捷键（RegisterHotKey）、R36 挂账的预览缓存上限清理、精确剪辑（重编码路径）、libass 双语字幕、MaxCLL/MaxFALL 逐帧色调映射。
+**第五批（R43~R52）已全部收官**（2026-09-24）：R35/R36 挂账清偿（全局热键/预览缓存上限）、体验补件（双语字幕/搜索/响度归一化/均衡器/动图导出/信息面板/观看统计/画面手势）、可诊断性（崩溃离线包）全部落地，1.2.0 归档（详见 CHANGELOG.md）。第六批（R53+）待启动——候选方向：精确剪辑（重编码路径）、MaxCLL/MaxFALL 逐帧色调映射、libass 特效标签透传（卡拉OK/定位）、播放列表智能排序、崩溃离线包一键打 zip。

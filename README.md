@@ -2,7 +2,7 @@
 
 Windows 本地视频播放器，**C++20 + Qt(QML) + FFmpeg 自研内核**，学习优先项目——解码、音视频同步、渲染、多线程全部自己写，Qt 只做界面层。
 
-**当前版本 1.1.0**（2026-09-24）：功能已覆盖 硬解 / HDR / libass 特效字幕 / 弹幕 / 媒体库 / 桌面集成 / 画中画 / 改键 / 主题 / 双语界面 / 截图与片段导出 / A-B 循环 / 书签 / 章节，四批 42 轮迭代收官（[CHANGELOG](CHANGELOG.md)），演进史见 [docs/PLAN.md](docs/PLAN.md)。
+**当前版本 1.2.0**（2026-09-24）：功能已覆盖 硬解 / HDR / libass 特效字幕 / 弹幕 / 媒体库 / 桌面集成 / 画中画 / 改键 / 主题 / 双语界面 / 截图与片段导出 / 动图导出 / A-B 循环 / 书签 / 章节 / 全局热键 / 响度归一化 / 均衡器 / 画面手势 / 观看统计，五批 52 轮迭代收官（[CHANGELOG](CHANGELOG.md)），演进史见 [docs/PLAN.md](docs/PLAN.md)。
 
 ## 文档导航
 
@@ -32,9 +32,9 @@ Windows 本地视频播放器，**C++20 + Qt(QML) + FFmpeg 自研内核**，学�
 
 ```powershell
 # 直接用打包好的版本（推荐，自带 Qt/FFmpeg/SDL2 运行时）
-dist\windows-player-1.1.0-portable\player-app.exe "D:\video\某片.mkv"
+dist\windows-player-1.2.0-portable\player-app.exe "D:\video\某片.mkv"
 # 或装安装包（含"打开方式"关联）
-dist\windows-player-1.1.0-setup.exe
+dist\windows-player-1.2.0-setup.exe
 
 # 从源码跑（exe 旁需已有依赖 DLL，跑一次 scripts\package.ps1 就有）
 cmake -S . -B build -G "Visual Studio 17 2022" -A x64
@@ -65,6 +65,7 @@ build\Release\player-app.exe "D:\video\某片.mkv"
 | R26 | 弹幕体验打磨（字号/不透明度/区域/密度/屏蔽词、三模式轨道池、避让字幕） | ✅ |
 | R27 | 音频输出：设备枚举与热切换、soxr/swr 重采样参数（**动手前实测发现 soxr 在同率链路静默失效**，改为由 swr 承担重采样） | ✅ |
 | R28~R42 | HDR/10bit 色调映射 / 画面调节 / 截图+片段导出 / 字幕自动匹配 / 播放列表 2.0 / 媒体库增量扫描 / 直播语义 / 改键 / 悬停缩略图 / A-B+书签+章节 / 画中画 / 主题 2.0 / 双语界面 / 测试回归网 / 1.1 发布 | ✅ |
+| R43~R52 | 全局热键 / 预览缓存上限 / 双语叠放+字幕搜索 / 响度归一化+均衡器 / 动图导出 / F4 信息面板 / 观看统计 / 画面手势 / 崩溃离线包 / 1.2 发布 | ✅ |
 
 ## 技术栈
 
@@ -111,7 +112,7 @@ cmake --build build --config Release --target wp-core-tests   # 倍速时钟契�
 cmake --build build --config Release --target wp-srt-tests    # SRT 解析
 $env:SDL_AUDIODRIVER="dummy"; build\Release\wp-core-tests.exe
 
-# 打包（→ dist\windows-player-1.1.0-portable + .zip）
+# 打包（→ dist\windows-player-1.2.0-portable + .zip）
 powershell -ExecutionPolicy Bypass -File scripts\package.ps1
 ```
 
