@@ -63,7 +63,7 @@ PlayerController::PlayerController(QObject* parent)
             emit renderModeChanged();
         Q_UNUSED(pts)
         if (rhiItem_)
-            rhiItem_->presentYuv(yuv, stride, w, h, player_.hdrMode());
+            rhiItem_->presentYuv(yuv, stride, w, h, player_.hdrMode(), player_.maxLum());
         emit positionChanged();
         updateSubtitle(player_.position());
     });

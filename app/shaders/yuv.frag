@@ -53,8 +53,12 @@ vec3 bt2020To709(vec3 rgb)
 // 简单 Reinhard 变体压缩到 SDR（0~1），保肤色亮度层次
 vec3 tonemapSDR(vec3 lin)
 {
-    lin *= 2.0; // 峰值余量：默认按 ~200nit 显示目标压缩
-    return lin / (1.0 + lin);
+    // R54：白点用流侧真实元数据（MaxCLL/mastering，nits），未知时按 1000 兜底
+    // （流媒体 HDR10 常见母版白点）；R28 的固定 ×2（≈200nit 目标）对高亮场景
+    // 高光压缩过猛、对暗场景又提不动，真白点让映射随内容自适应
+    float srcPeak = ci.maxLum > 0.0 ? ci.maxLum : 1000.0;
+    lin *= srcPeak / 100.0; // 压到 SDR 参考白 ~100nit
+    return lin / (1.0 + lin); // Reinhard
 }
 
 void main()

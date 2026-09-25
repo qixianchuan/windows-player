@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <cstdio>
+#include <libavutil/mastering_display_metadata.h> // R54：MaxCLL/mastering 白点
 
 namespace core {
 
@@ -156,6 +157,27 @@ bool VideoPlayer::open(const std::string& path, std::string* err,
         hdr_mode_ = 2;
         fprintf(stderr, "[video] HDR: HLG → SDR 色调映射启用\n");
     }
+
+    // R54：流侧 HDR 亮度元数据——tonemap 白点（替换 R28 的固定 ×2 余量）。
+    // MaxCLL 单位就是 nits；mastering display 的 max_luminance rational 分母 10000，
+    // av_q2d 直接得 nits。CLL 优先（内容实测峰值），mastering 兜底（母版显示器能力）
+    max_lum_ = 0;
+    for (int i = 0; i < vst->codecpar->nb_coded_side_data && max_lum_ <= 0; ++i) {
+        const AVPacketSideData& sd = vst->codecpar->coded_side_data[i];
+        if (sd.type == AV_PKT_DATA_CONTENT_LIGHT_LEVEL &&
+            sd.size >= (int)sizeof(AVContentLightMetadata))
+            max_lum_ = (int)((const AVContentLightMetadata*)sd.data)->MaxCLL;
+    }
+    for (int i = 0; i < vst->codecpar->nb_coded_side_data && max_lum_ <= 0; ++i) {
+        const AVPacketSideData& sd = vst->codecpar->coded_side_data[i];
+        if (sd.type == AV_PKT_DATA_MASTERING_DISPLAY_METADATA &&
+            sd.size >= (int)sizeof(AVMasteringDisplayMetadata) &&
+            ((const AVMasteringDisplayMetadata*)sd.data)->max_luminance.num > 0)
+            max_lum_ = (int)av_q2d(((const AVMasteringDisplayMetadata*)sd.data)->max_luminance);
+    }
+    if (hdr_mode_ > 0)
+        fprintf(stderr, "[video] HDR 白点：%s nits\n",
+                max_lum_ > 0 ? std::to_string(max_lum_).c_str() : "未知（按 1000 兜底）");
 
     // R34：直播流判定——无时长且输入不可 seek（HLS live/直播推流）。
     // 点播网络流有 duration>0，不误伤；本地文件恒可 seek，也不误伤。

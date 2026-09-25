@@ -149,6 +149,8 @@ public:
     int subtitleStream() const { return sub_stream_; }
     // R28：视频传递函数（0=SDR，1=PQ，2=HLG）——open 时从 color_trc 判定，渲染端选 tone mapping
     int hdrMode() const { return hdr_mode_; }
+    // R54：HDR 白点（nits，0=未知）——MaxCLL 优先、mastering max_luminance 兜底，tonemap 用
+    int maxLum() const { return max_lum_; }
     // R48：信息面板——codec 名/像素格式（acodec_ 的 sample_fmt 在 audioTracks 里已有线索，
     // 但信息面板要的是"当前流参数"而非轨道列表，直接暴露这两个只读查询）
     std::string videoCodecName() const
@@ -207,6 +209,7 @@ private:
     int audio_stream_ = -1;
     int sub_stream_ = -1;      // 内挂字幕流（R4，可选）
     int hdr_mode_ = 0;         // R28：0=SDR 1=PQ(HDR10) 2=HLG（open 时从 color_trc 判定）
+    int max_lum_ = 0;          // R54：HDR 白点 nits（0=未知）——MaxCLL 优先，mastering 兜底
     bool is_live_ = false;     // R34：直播流（无时长且输入不可 seek）
     double loop_a_ = -1.0, loop_b_ = -1.0; // R37：A-B 循环区间（秒；b<=0 未启用）
     // R46：响度归一化（loudnorm；开/关 + 目标响度 LUFS，-30~0）

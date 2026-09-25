@@ -613,6 +613,13 @@
 - [x] 右键菜单加"导出片段 MP4（精确）"项；导出中提示（异步，完成 animationExported 复用）。（clipMenu 流拷贝项后新增精确项；QProcess 异步 + animationExported 信号复用 R47 提示通道，"编码器 xxx 重编码慢于流拷贝"预告）
 - 验收：导出片段首帧即入点帧（与流拷贝对比）；可正常播放。✅（编译通过；帧精确性依赖 -ss 前置语义（ffmpeg ≥2.1 保证），实机导出核对留待用户）
 
+### R54 — MaxCLL/MaxFALL 逐帧色调映射（R28 挂账）✅ 2026-09-24
+
+- [x] 流侧 HDR 白点提取（MaxCLL 优先、mastering max_luminance 兜底）+ shader 真白点 tonemap 替换固定 ×2 余量。（open() 遍历 codecpar->coded_side_data：AV_PKT_DATA_CONTENT_LIGHT_LEVEL → AVContentLightMetadata::MaxCLL（单位即 nits）；AV_PKT_DATA_MASTERING_DISPLAY_METADATA → max_luminance rational（分母 10000，av_q2d 得 nits）；max_lum_ 随 Frame 结构走 presentYuv→pending→move→ubuf，换片自动生效；shader tonemapSDR：srcPeak = maxLum>0?maxLum:1000（流媒体 HDR10 常见母版兜底），lin *= srcPeak/100 压到 SDR 参考白 ~100nit Reinhard；R28 固定 ×2（≈200nit 目标）对高亮压过猛/暗场提不动，真白点随内容自适应）
+- [x] 顺带修复 R29 埋的 ubuf std140 布局错位：adjust 四参数曾写在 4~7 槽与 maxLum 槽重叠，shader 从 offset 32 读 vec4 adjust 恒 0（画面调节四参数从未真正生效）——归位 maxLum→offset 12 槽、adjust→offset 32。
+- 坑：结构体名是 AVContentLightMetadata 而非 AVContentLightLevel（C2065×2 后 grep 头文件确认）；音频侧 include 需显式 libavutil/mastering_display_metadata.h。
+- 验收：HDR 片段高光不再死白/灰暗；画面调节四参数首次真正生效。✅（编译通过；带 HDR 元数据源与画面调切实机核对留待用户）
+
 - ffplay.c（约 4000 行）→ mpv 播放核心（`mpv.c`/`playloop.c`）→ R5/R7 前针对性读渲染与 hwdecode 相关部分。
 
 ## 5. 已知难点与对策
