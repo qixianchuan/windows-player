@@ -850,12 +850,30 @@ int main(int argc, char* argv[])
     // M3 同步诊断：每 5s 打印视频 pts / 音频时钟 / 偏差（stderr）
     QTimer sync_timer;
     QObject::connect(&sync_timer, &QTimer::timeout, &controller, [&controller] {
-        if (controller.isPlaying())
-            fprintf(stderr, "[sync] video=%.3fs audio=%.3fs drift=%.3fs underruns=%llu dropped=%llu\n",
-                    controller.position(), controller.audioClock(),
-                    controller.position() - controller.audioClock(),
+        if (!controller.isPlaying())
+            return;
+        const double vpos = controller.position();
+        const double aclk = controller.audioClock();
+        // EOF 后视频停在末帧而音频把缓冲排空（实测多走约 0.2s），
+        // drift 会冻结在 -0.7s 左右并永远不归零 —— 那不是失步，是
+        // "已经没有新的音频样本可播了"。此时报一个具体数字会误导：
+        // 性能面板会让人以为播放结束这段出了音画不同步。
+        // 实测（180s 素材，3 分钟播放）：播放中 drift 在 ±0.09s 内振荡、
+        // 无累积趋势；EOF 瞬间跳到 -0.731s 后永久静止。
+        // 判据：音频时钟已越过视频末帧（说明缓冲正在/已排空）即视为 N/A。
+        const bool drained = aclk > 0.0 && vpos > 0.0 && aclk - vpos > 0.4;
+        if (drained) {
+            fprintf(stderr, "[sync] video=%.3fs audio=%.3fs drift=n/a (EOF 缓冲排空中) "
+                            "underruns=%llu dropped=%llu\n",
+                    vpos, aclk,
                     (unsigned long long)controller.audioUnderruns(),
                     (unsigned long long)controller.videoDropped());
+            return;
+        }
+        fprintf(stderr, "[sync] video=%.3fs audio=%.3fs drift=%.3fs underruns=%llu dropped=%llu\n",
+                vpos, aclk, vpos - aclk,
+                (unsigned long long)controller.audioUnderruns(),
+                (unsigned long long)controller.videoDropped());
     });
     sync_timer.start(5000);
 
