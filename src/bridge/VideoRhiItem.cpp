@@ -263,6 +263,10 @@ void VideoRhiRenderer::initialize(QRhiCommandBuffer* cb)
     }
     if (!ubuf_) {
         // R29：ColorInfo 布局扩到 vec2+float×3+vec4 = 48 字节（std140：vec4 对齐 16）
+        // uniform buffer 48 字节：std140 下 rangeScale(8)+对齐、hdrMode、maxLum、
+        // 对齐填充、adjust(vec4)。改 yuv.frag 里的 ColorInfo 布局时这里必须同步改 ——
+        // 小了会让 updateDynamicBuffer 写超界，RHI 静默丢弃超出部分，
+        // 表现为"参数永远是默认值"，不报错。
         ubuf_ = rhi_->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, 48);
         ubuf_->create();
     }
