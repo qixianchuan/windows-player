@@ -20,12 +20,23 @@ std::string trim(const std::string& s)
 bool parseTime(const std::string& s, double* out)
 {
     std::string t = s;
-    const size_t comma = t.find(',');
-    if (comma != std::string::npos)
-        t[comma] = '.';
+    // 把所有 ',' 归一为 '.'。原实现只换第一个，多逗号畸形输入
+    // （"00:00:01,000,500"）会解析失败丢整条 —— 换成只保留第一个即可容错。
+    size_t seen = 0;
+    for (size_t k = 0; k < t.size(); ++k) {
+        if (t[k] == ',') {
+            if (seen == 0) t[k] = '.';
+            else t[k] = ' ';   // 后续逗号变空格，让 sscanf 在此停下
+            ++seen;
+        }
+    }
     int h = 0, m = 0;
     double sec = 0;
     if (sscanf(t.c_str(), "%d:%d:%lf", &h, &m, &sec) == 3) {
+        // %lf 能解析 "nan"/"inf"，会产出 NaN 条目。
+        // NaN 的所有比较都为 false，findAt 永远命中不了 —— 死条目。
+        // 且 `if (*out < 0.0)` 对 NaN 也不成立，夹不到 0，只能在这里挡。
+        if (!(sec >= 0.0) || h < 0 || m < 0) return false;
         *out = h * 3600 + m * 60 + sec;
         // sscanf 允许前导负号（"-5" 会被读成 sec=-5），负时间轴会让
         // findAt 的区间比较恒不成立，该条字幕永不上屏。夹到 0 语义更安全
@@ -33,6 +44,7 @@ bool parseTime(const std::string& s, double* out)
         return true;
     }
     if (sscanf(t.c_str(), "%d:%lf", &m, &sec) == 2) {
+        if (!(sec >= 0.0) || m < 0) return false;
         *out = m * 60 + sec;
         if (*out < 0.0) *out = 0.0;
         return true;
@@ -41,15 +53,39 @@ bool parseTime(const std::string& s, double* out)
 }
 
 // 剥掉 <i>/<font ...> 等 HTML 风格标签（srt 生态常见污染源）
+//
+// 未闭合 '<' 的处理：原实现一旦遇到 '<' 就进入"标签内"状态，直到看见 '>'
+// 才恢复。若整行没有 '>'（字幕里写 "5<10"、"a<b"、单个 '<' 结尾都是合法内容），
+// 该行剩余文本会被整段吞掉 —— 实测 "a < b and 5<10" 只剩 "a "。
+// 现在改为：只有当 '<' 与 '>' 配对成功、且标签内容像一个标签时才剥离；
+// 否则把 '<' 当普通字符原样保留。
 std::string stripTags(const std::string& s)
 {
     std::string out;
     out.reserve(s.size());
-    bool in_tag = false;
-    for (char c : s) {
-        if (c == '<') { in_tag = true; continue; }
-        if (c == '>') { in_tag = false; continue; }
-        if (!in_tag) out += c;
+    size_t i = 0;
+    while (i < s.size()) {
+        if (s[i] != '<') { out += s[i++]; continue; }
+        // 找配对的 '>'，限制在 64 字节内（正常标签都很短；超长的多半不是标签）
+        const size_t limit = (s.size() - i < 64) ? s.size() : i + 64;
+        size_t j = i + 1;
+        while (j < limit && s[j] != '>') ++j;
+        if (j >= limit || s[j] != '>') {          // 无配对 '>'：'<' 是普通字符
+            out += s[i++];
+            continue;
+        }
+        // 标签体至少含一个字母，且不含空白 —— 排除 "3 < 4 > 1" 这类表达式
+        bool looks_tag = false;
+        for (size_t k = i + 1; k < j; ++k) {
+            const char c = s[k];
+            if (std::isalpha((unsigned char)c)) { looks_tag = true; break; }
+            if (std::isspace((unsigned char)c)) { looks_tag = false; break; }
+        }
+        if (!looks_tag) {                          // 形如 " < 2 " 的数学表达式
+            out += s[i++];
+            continue;
+        }
+        i = j + 1;                                 // 跳过整个标签
     }
     return out;
 }
@@ -91,20 +127,25 @@ std::vector<SubtitleEntry> SrtParser::parse(const std::string& content)
         (unsigned char)text[1] == 0xBB && (unsigned char)text[2] == 0xBF)
         text.erase(0, 3);
 
-    // 统一按 \n 切行（容忍 \r\n）
+    // 切行：容忍 \n / \r\n / 纯 \r（2002 年前的 Mac 格式至今仍有）。
+    // 原实现只找 '\n'，纯 \r 文件会被当成**一行**处理 → 整份字幕解析为空。
     std::vector<std::string> lines;
-    size_t pos = 0;
-    while (pos <= text.size()) {
-        size_t nl = text.find('\n', pos);
-        if (nl == std::string::npos) {
-            if (pos < text.size()) lines.push_back(text.substr(pos));
-            break;
+    std::string cur;
+    for (size_t k = 0; k < text.size(); ++k) {
+        const char c = text[k];
+        if (c == '\n') {
+            lines.push_back(cur);
+            cur.clear();
+        } else if (c == '\r') {
+            // \r\n 只切一次；单独的 \r 也切
+            if (k + 1 < text.size() && text[k + 1] == '\n') ++k;
+            lines.push_back(cur);
+            cur.clear();
+        } else {
+            cur += c;
         }
-        std::string line = text.substr(pos, nl - pos);
-        if (!line.empty() && line.back() == '\r') line.pop_back();
-        lines.push_back(line);
-        pos = nl + 1;
     }
+    if (!cur.empty()) lines.push_back(cur);
 
     std::vector<SubtitleEntry> out;
     size_t i = 0;
@@ -126,7 +167,13 @@ std::vector<SubtitleEntry> SrtParser::parse(const std::string& content)
             body += stripFontTags(stripTags(trim(lines[i]))); // HTML 标签 + \fn 字体注入（R63），其余 ASS 标签透传
             ++i;
         }
-        if (!body.empty())
+        // end <= start 的条目必然"永不命中"：findAt 用的是半开区间
+        // t >= start && t < end，end<=start 时该条件不可能同时成立。
+        // 原实现照样收进列表 —— 解析结果看起来正常（条数对得上），
+        // 但那条字幕永远不显示，且每次 findAt 都白扫一遍。
+        // 这类输入在真实世界里不罕见（AI 生成/转换器产出的 srt 常见）。
+        // 丢弃它而不是"纠正"：把 00:00:05-->00:00:02 猜成 4 秒是编造数据。
+        if (!body.empty() && en > st)
             out.push_back(SubtitleEntry{st, en, body});
         if (i < lines.size()) ++i; // 跳过块间空行
     }
