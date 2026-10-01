@@ -586,6 +586,38 @@ QML 的 `function foo(){}` 声明不会因为没人调用而报错，qmllint 也
 windeployqt 靠**扫描 import** 决定部署哪些 QML 模块，不是靠二进制依赖。
 本项目的部署已固化进 `CMakeLists.txt` 的 POST_BUILD（见 §13 的构建侧教训）。
 
+### 12.6 附加属性（Attached Property）附着失败会静默丢弃功能
+
+`Keys`、`Focus`、`Drag`、`DropArea` 这类**附加属性**只能挂在 `Item` 及其子类上。
+挂在非 Item 对象（如 `ApplicationWindow`）上时，引擎报一句 warning 就**静默跳过**，
+不抛异常、不中断加载 —— 那一整块代码等于不存在。
+
+```
+Could not attach Keys property to: Main_QMLTYPE_0(0x...) is not an Item
+```
+
+**本项目实例**：`Main.qml` 的 `Keys.onPressed` 原挂在 `ApplicationWindow` 上。
+它的唯一职责是"快捷键捕获态拦截按键"，于是快捷键录制功能整体失效 ——
+设置里点"改"、界面提示"请按下新按键"，按任何键都没反应，`captureAction_`
+永远等不到清除。常规快捷键因为 R35 已迁到 `Shortcut`（基于窗口、不需要 Item）
+而一直能用，正好掩盖了这个洞。
+
+修法：移到铺满窗口的 `Item` 上并显式 `focus: true`：
+
+```qml
+Item {
+    id: videoStage
+    anchors.fill: parent          // 覆盖整个窗口范围
+    focus: true
+    Keys.onPressed: (e) => { /* ... */ }
+}
+```
+
+**为什么编译期发现不了**：qmllint 不校验附加属性的宿主类型是否合法；
+运行期也只是 warning 而非 error。这类缺陷只能靠**扫 stderr**发现 ——
+这也是 `ci-check.ps1` 必须设 `QT_FORCE_STDERR_LOGGING=1` 的原因。
+守卫脚本上线第一天就抓到了这个一直存在的洞。
+
 ---
 
 ## 13. 堆损坏（0xC0000374）的定位流程
@@ -714,4 +746,4 @@ LONG WINAPI vehHandler(EXCEPTION_POINTERS* ep) {
 | R26 | 弹幕体验 | 模式字段被丢弃 / 轨道池中段交叉 / 固定时长导致宽弹幕追尾 / CJK 宽度低估（见上方 §7） |
 | R27 | 音频输出 | **soxr 在同率链路静默失效**（探针实测 5 档）/ 设备切换死锁与静音窗口 294→44ms / 重采样内部延迟与 EOF 冲刷 / Q_PROPERTY 缺通知 / QML 宽度排查方法论（见上方 §8） |
 | 三轮评审 | 加固 | 遗留中危（do_seek 失败态/EOF 区分/帧尺寸重建）+ R70~R89 增量（ClipExporter time_base/switchDevice 竞争/黑帧时序/ffprobe 路径/HICON 时序/QML percent 解码与方法调用），详见 §11 |
-| 第四轮 | 全量 code review（内核/桥接/应用） | **应用在本环境启动即不可用**（`Frame.color` 使 QML 模块加载失败 + `setPosition` 未定义 + 单例属性 undefined 致 70+ 处配色失效 + native 样式不支持 background 定制）+ 退出期堆损坏 0xc0000374（带锁的类被 `addImageProvider` 值复制）+ 分辨率切换 `sws_` 崩溃 + 1x 下均衡器静默失效 + 内核越界用 `QString` + 配置非原子写 + `previewPending_` 泄漏 + RHI 资源泄漏，共 **28 项**（§11 + §12 + §13） |
+| 第四轮 | 全量 code review（内核/桥接/应用） | **应用在本环境启动即不可用**（`Frame.color` 使 QML 模块加载失败 + `setPosition` 未定义 + 单例属性 undefined 致 70+ 处配色失效 + native 样式不支持 background 定制）+ 退出期堆损坏 0xc0000374（带锁的类被 `addImageProvider` 值复制）+ 分辨率切换 `sws_` 崩溃 + 1x 下均衡器静默失效 + 内核越界用 `QString` + 配置非原子写 + `previewPending_` 泄漏 + RHI 资源泄漏， + `Keys` 挂非 Item 致录制失效（守卫首日抓到）， **29 项**（§11 + §12 + §13） |

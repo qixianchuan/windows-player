@@ -41,9 +41,21 @@ dist\windows-player-1.7.0-setup.exe
 cmake -S . -B build -G "Visual Studio 17 2022" -A x64
 cmake --build build --config Release --target player-app
 build\Release\player-app.exe "D:\video\某片.mkv"
+
+# 提交前自查（约 1 分钟：环境体检 + 编译 + 6 个单元测试）
+powershell -ExecutionPolicy Bypass -File scripts\ci-check.ps1 -Fast
+
+# 完整门禁（追加打包校验 + 便携包多场景冒烟）
+powershell -ExecutionPolicy Bypass -File scripts\ci-check.ps1
 ```
 
 拖文件/文件夹进窗口也能打开；快捷键与设置见 [USER-GUIDE](docs/USER-GUIDE.md)。
+
+> **为什么需要 ci-check**：编译通过 ≠ 应用能跑。第四轮 review 发现 4 个 P0 级
+> 故障会让 QML 模块加载失败、进程启动即退，而编译与 qmllint 全程零告警。
+> `ci-check.ps1` 就是那道"必须真跑一次"的门禁 —— 它同时检查**退出码**与
+> **stderr 里的 QML 错误**，能抓住"跑起来了但功能不对"（如配色静默失效、
+> 附加属性附着失败）。详见 [PITFALLS §12](docs/PITFALLS.md)。
 
 ## 迭代进度
 
@@ -72,6 +84,7 @@ build\Release\player-app.exe "D:\video\某片.mkv"
 | R71~R78 | 显示比例四档 / 连拍参数化 / 播放防休眠 / 章节标记导出 / 设置导出导入 / 任务栏进度条 / 1.5 发布 | ✅ |
 | R79~R84 | 跳过片头片尾（黑帧预扫）/ 列表搜索过滤 / HDR 亮度曝光化 / 旋转按片记忆 / 任务栏图标拖拽 / 1.6 发布 | ✅ |
 | R85~R89 | 字幕样式预设 / 章节导航 / F1 快捷键提示卡 / 窗口按屏记忆 / 1.7 发布 | ✅ |
+| 第四轮 review | 全量 code review 28 项修复（含 4 个启动即退的 P0）· 退出期堆损坏根因 · 构建后自动部署 Qt 运行时 · 打包脚本重写 · `ci-check.ps1` 门禁 | ✅ |
 
 ## 技术栈
 

@@ -5,7 +5,7 @@
 
 ## [Unreleased]
 
-第四轮全量 code review（2026-09-30）：分内核 / 桥接 / 应用三批推进，共修复 28 项，
+第四轮全量 code review（2026-09-30）：分内核 / 桥接 / 应用三批推进，共修复 29 项，
 均为修复，无新增用户功能。本轮最关键的发现是**应用在本环境启动即完全失效**，
 以及一个长期存在的退出期堆损坏。
 
@@ -26,6 +26,10 @@
   自定义底色被静默丢弃。已显式 `QQuickStyle::setStyle("Fusion")`。
 
 ### 修复
+
+- **快捷键录制功能整体失效**（守卫脚本首日抓到）：`Keys.onPressed` 原挂在 `ApplicationWindow` 上，而 `ApplicationWindow` 不是 `Item`，附加属性附着必然跳过（引擎报 `Could not attach Keys property ... is not an Item`）。设置里点「改」后按任何键都无反应，捕获状态卡住不退出。已移至铺满窗口的 `Item videoStage` 并加 `focus: true`。常规快捷键因 R35 已迁至 `Shortcut`（基于窗口、不需要 Item）而一直可用，恰好掩盖了这个洞。
+- **CI 门禁缺少 QML 运行时判据**：新增 `scripts/ci-check.ps1`，同时检查进程退出码与 stderr 中的 QML 错误 —— 后者才能抓住「跑起来了但功能不对」（配色静默失效、附加属性附着失败）。已实测可复现拦截：注入 `Frame.color` 后应用 `exit=-1`，守卫报出首条根因 `Cannot assign to non-existent property "color"`。
+
 
 - **退出期堆损坏（0xC0000374，长期存在）**：`VideoImageProvider` 把 `std::mutex` +
   `QImage` 作为成员，而 `QQmlEngine::addImageProvider` 会**值复制** provider——
