@@ -1,4 +1,4 @@
-#include "ClipExporter.h"
+﻿#include "ClipExporter.h"
 
 extern "C" {
 #include <libavformat/avformat.h>
@@ -85,7 +85,14 @@ ClipResult exportClipStreamCopy(const std::string& inPath,
     // 包级拷贝循环：终点时间戳（按流各自时基换算）后停
     AVPacket* pkt = av_packet_alloc();
     int64_t copied = 0;
+    int write_failed = 0;
     while (av_read_frame(in, pkt) >= 0) {
+        // 输出流按输入顺序逐个新建（上面的循环保证 1:1 对应），但仍要防御：
+        // 容器若新增/合并流，索引就可能越界，越界会直接读野指针
+        if (pkt->stream_index < 0 || (unsigned)pkt->stream_index >= out->nb_streams) {
+            av_packet_unref(pkt);
+            continue;
+        }
         AVStream* is = in->streams[pkt->stream_index];
         AVStream* os = out->streams[pkt->stream_index];
         // 终点判断：用该流自己的时基
@@ -109,20 +116,39 @@ ClipResult exportClipStreamCopy(const std::string& inPath,
         pkt->stream_index = os->index;
 
         ret = av_interleaved_write_frame(out, pkt); // pkt 所有权转给 muxer（内部 unref）
-        if (ret < 0)
-            fprintf(stderr, "[clip] 写包失败 %d（跳过）\n", ret);
-        else
+        if (ret < 0) {
+            // 连续写失败说明输出端已不可写（磁盘满/文件被占用），继续写只是浪费 CPU，
+            // 且最终产物必然损坏——中止并如实报错
+            fprintf(stderr, "[clip] 写包失败 %d\n", ret);
+            if (++write_failed >= 8) {
+                fprintf(stderr, "[clip] 连续 8 次写失败，中止导出\n");
+                break;
+            }
+        } else {
             ++copied;
+        }
     }
     av_packet_free(&pkt);
 
-    av_write_trailer(out);
+    // 写尾失败（索引/时长写不进去）产出的是结构损坏的文件，必须让调用方知道，
+    // 否则用户会拿到一个"导出成功"但多数播放器打不开的 mp4
+    ret = av_write_trailer(out);
+    if (ret < 0)
+        fprintf(stderr, "[clip] 写尾失败 %d（文件可能不完整）\n", ret);
     if (!(out->oformat->flags & AVFMT_NOFILE)) avio_closep(&out->pb);
     avformat_free_context(out);
     avformat_close_input(&in);
 
     if (copied == 0) {
         r.err = "没有写出任何包（入点越界？）";
+        return r;
+    }
+    if (ret < 0) {
+        r.err = "写尾失败，导出文件可能不完整";
+        return r;
+    }
+    if (write_failed) {
+        r.err = "部分数据块写入失败，导出文件可能不完整";
         return r;
     }
     r.ok = true;

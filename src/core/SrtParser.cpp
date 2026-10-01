@@ -1,4 +1,4 @@
-#include "SrtParser.h"
+﻿#include "SrtParser.h"
 
 #include <cstdio>
 #include <cctype>
@@ -27,10 +27,14 @@ bool parseTime(const std::string& s, double* out)
     double sec = 0;
     if (sscanf(t.c_str(), "%d:%d:%lf", &h, &m, &sec) == 3) {
         *out = h * 3600 + m * 60 + sec;
+        // sscanf 允许前导负号（"-5" 会被读成 sec=-5），负时间轴会让
+        // findAt 的区间比较恒不成立，该条字幕永不上屏。夹到 0 语义更安全
+        if (*out < 0.0) *out = 0.0;
         return true;
     }
     if (sscanf(t.c_str(), "%d:%lf", &m, &sec) == 2) {
         *out = m * 60 + sec;
+        if (*out < 0.0) *out = 0.0;
         return true;
     }
     return false;

@@ -1,4 +1,4 @@
-#include "VideoPlayer.h"
+﻿#include "VideoPlayer.h"
 
 #include <chrono>
 #include <cstdio>
@@ -194,9 +194,15 @@ bool VideoPlayer::open(const std::string& path, std::string* err,
 
     vframe_ = av_frame_alloc();
     rgb_frame_ = av_frame_alloc();
-    rgb_buf_ = (uint8_t*)av_malloc((size_t)width_ * height_ * 3);
-    av_image_fill_arrays(rgb_frame_->data, rgb_frame_->linesize, rgb_buf_,
-                         AV_PIX_FMT_RGB24, width_, height_, 1);
+    if (!vframe_ || !rgb_frame_)
+        return fail("视频帧分配失败（内存不足？）");
+    // 尺寸乘法用 size_t：4K(3840×2160×3) 已在 int 边界附近，再乘高会溢出成负数
+    rgb_buf_ = (uint8_t*)av_malloc((size_t)width_ * (size_t)height_ * 3u);
+    if (!rgb_buf_)
+        return fail("RGB 缓冲分配失败（内存不足？）");
+    if (av_image_fill_arrays(rgb_frame_->data, rgb_frame_->linesize, rgb_buf_,
+                             AV_PIX_FMT_RGB24, width_, height_, 1) < 0)
+        return fail("RGB 缓冲绑定失败");
 
     // ---- 音频流（可选：没有也能无声播）；audioPref 指定流号用于换轨 ----
     audio_stream_ = av_find_best_stream(fmt_, AVMEDIA_TYPE_AUDIO, audioPref, -1, nullptr, 0);
@@ -224,8 +230,23 @@ bool VideoPlayer::open(const std::string& path, std::string* err,
                     audio_stream_ = -1; // 重采样失败退回无声
                 } else {
                     aframe_ = av_frame_alloc();
-                    conv_buf_ = (uint8_t*)av_malloc(1 << 16);
-                    conv_buf_bytes_ = 1 << 16;
+                    if (aframe_) {
+                        conv_buf_ = (uint8_t*)av_malloc(1 << 16);
+                        if (!conv_buf_) {
+                            av_frame_free(&aframe_);
+                            fprintf(stderr, "[audio] conv_buf 分配失败，退回无声\n");
+                            audio_.close();
+                            avcodec_free_context(&acodec_);
+                            audio_stream_ = -1;
+                        } else {
+                            conv_buf_bytes_ = 1 << 16;
+                        }
+                    } else {
+                        fprintf(stderr, "[audio] 音频帧分配失败，退回无声\n");
+                        audio_.close();
+                        avcodec_free_context(&acodec_);
+                        audio_stream_ = -1;
+                    }
                 }
             } else if (acodec_) {
                 avcodec_free_context(&acodec_);
@@ -324,7 +345,6 @@ void VideoPlayer::stop()
     pause_cv_.notify_all();
     vq_.close();
     aq_.close();
-    std::lock_guard<std::mutex> lk(restart_mu_); // 与后台重启线程竞争线程对象
     if (demux_th_.joinable()) demux_th_.join();
     if (video_th_.joinable()) video_th_.join();
     if (audio_th_.joinable()) audio_th_.join();
@@ -358,8 +378,9 @@ void VideoPlayer::demux_loop()
             break;
         }
         read_retry = 0;
-        { // R4 诊断：包分布统计（每 1000 包一行）
-            static int n_v = 0, n_a = 0, n_s = 0, n_o = 0, n = 0;
+        { // R4 诊断：包分布统计（每 1000 包一行）。用循环内局部而非 static——
+          // 函数级 static 会跨 open() 累加，换片后日志里的分布全是上一部的尾巴
+            int n_v = 0, n_a = 0, n_s = 0, n_o = 0, n = 0;
             ++n;
             if (pkt->stream_index == video_stream_) ++n_v;
             else if (pkt->stream_index == audio_stream_) ++n_a;
@@ -567,13 +588,23 @@ void VideoPlayer::rebuild_video_buffers()
 {
     fprintf(stderr, "[video] 帧尺寸变化 → %dx%d，重建缓冲/缩放链\n", width_, height_);
     if (rgb_buf_) { av_free(rgb_buf_); rgb_buf_ = nullptr; }
-    rgb_buf_ = (uint8_t*)av_malloc((size_t)width_ * height_ * 3);
+    rgb_buf_ = (uint8_t*)av_malloc((size_t)width_ * (size_t)height_ * 3u);
+    if (!rgb_buf_)
+        fprintf(stderr, "[video] %dx%d RGB 缓冲分配失败，本次重建放弃\n", width_, height_);
     if (rgb_frame_ && rgb_buf_) {
         av_frame_unref(rgb_frame_);
         av_image_fill_arrays(rgb_frame_->data, rgb_frame_->linesize, rgb_buf_,
                              AV_PIX_FMT_RGB24, width_, height_, 1);
     }
+    // sws_ 必须与新尺寸一起重建：RGB 回退路径（下方 sws_scale(sws_,…)）在尺寸变化后
+    // 仍会走，若只释放不重建就是空指针解引用。源格式沿用 open() 的口径（vcodec_->pix_fmt）
     if (sws_) { sws_freeContext(sws_); sws_ = nullptr; }
+    if (vcodec_)
+        sws_ = sws_getContext(width_, height_, vcodec_->pix_fmt,
+                              width_, height_, AV_PIX_FMT_RGB24,
+                              SWS_BILINEAR, nullptr, nullptr, nullptr);
+    if (!sws_)
+        fprintf(stderr, "[video] %dx%d 重建 sws 失败，本片后续走 YUV 路径\n", width_, height_);
     if (hw_sws_) { sws_freeContext(hw_sws_); hw_sws_ = nullptr; }
     if (hw_yuv_frame_) av_frame_free(&hw_yuv_frame_);
     if (yuv_sws_ && yuv_sws_ != (SwsContext*)-1) sws_freeContext(yuv_sws_);
@@ -683,17 +714,22 @@ void VideoPlayer::video_loop()
                 if (yuv_sws_ != (SwsContext*)-1) {
                     if (!yuv_norm_frame_) {
                         yuv_norm_frame_ = av_frame_alloc();
+                        if (!yuv_norm_frame_) { fprintf(stderr, "[video] 归一化帧分配失败，丢一帧\n"); continue; }
                         yuv_norm_frame_->format = AV_PIX_FMT_YUV420P;
                         yuv_norm_frame_->width = width_;
                         yuv_norm_frame_->height = height_;
-                        av_frame_get_buffer(yuv_norm_frame_, 1);
+                        if (av_frame_get_buffer(yuv_norm_frame_, 1) < 0) {
+                            av_frame_free(&yuv_norm_frame_);
+                            fprintf(stderr, "[video] 归一化帧缓冲分配失败，丢一帧\n");
+                            continue;
+                        }
                     }
                     sws_scale(yuv_sws_, vframe_->data, vframe_->linesize,
                               0, height_, yuv_norm_frame_->data, yuv_norm_frame_->linesize);
                     const uint8_t* planes[3] = { yuv_norm_frame_->data[0], yuv_norm_frame_->data[1], yuv_norm_frame_->data[2] };
                     const int strides[3] = { yuv_norm_frame_->linesize[0], yuv_norm_frame_->linesize[1], yuv_norm_frame_->linesize[2] };
                     yuv_cb_(planes, strides, width_, height_, pts);
-                } else {
+                } else if (sws_) {
                     sws_scale(sws_, vframe_->data, vframe_->linesize,
                               0, vframe_->height, rgb_frame_->data, rgb_frame_->linesize);
                     if (frame_cb_)
@@ -709,21 +745,31 @@ void VideoPlayer::video_loop()
                     hw_yuv_frame_->width != vframe_->width ||
                     hw_yuv_frame_->height != vframe_->height) {
                     if (hw_sws_) { sws_freeContext(hw_sws_); hw_sws_ = nullptr; }
+                    if (hw_yuv_frame_) { av_frame_free(&hw_yuv_frame_); hw_yuv_frame_ = nullptr; }
                     hw_sws_ = sws_getContext(width_, height_, AV_PIX_FMT_NV12,
                                              width_, height_, AV_PIX_FMT_YUV420P,
                                              SWS_BILINEAR, nullptr, nullptr, nullptr);
+                    if (!hw_sws_) {
+                        fprintf(stderr, "[hw] NV12 解交错链创建失败，丢一帧\n");
+                        continue;
+                    }
                     hw_yuv_frame_ = av_frame_alloc();
+                    if (!hw_yuv_frame_) { fprintf(stderr, "[hw] 解交错帧分配失败，丢一帧\n"); continue; }
                     hw_yuv_frame_->format = AV_PIX_FMT_YUV420P;
                     hw_yuv_frame_->width = width_;
                     hw_yuv_frame_->height = height_;
-                    av_frame_get_buffer(hw_yuv_frame_, 1);
+                    if (av_frame_get_buffer(hw_yuv_frame_, 1) < 0) {
+                        av_frame_free(&hw_yuv_frame_);
+                        fprintf(stderr, "[hw] 解交错帧缓冲分配失败，丢一帧\n");
+                        continue;
+                    }
                 }
                 sws_scale(hw_sws_, hw_sw_frame_->data, hw_sw_frame_->linesize,
                           0, height_, hw_yuv_frame_->data, hw_yuv_frame_->linesize);
                 const uint8_t* planes[3] = { hw_yuv_frame_->data[0], hw_yuv_frame_->data[1], hw_yuv_frame_->data[2] };
                 const int strides[3] = { hw_yuv_frame_->linesize[0], hw_yuv_frame_->linesize[1], hw_yuv_frame_->linesize[2] };
                 yuv_cb_(planes, strides, width_, height_, pts);
-            } else {
+            } else if (sws_ && rgb_frame_) {
                 sws_scale(sws_, vframe_->data, vframe_->linesize,
                           0, vframe_->height, rgb_frame_->data, rgb_frame_->linesize);
                 if (frame_cb_)
@@ -769,9 +815,10 @@ const int kEqMovie[10] = { 5, 4, 1, 2, 1, 0, 0, 1, 2, 2 };
 bool VideoPlayer::apply_tempo(float speed)
 {
     std::lock_guard<std::mutex> lk(speed_mu_);
-    // R46：loudnorm 开启时 1x 不能走 swr 直通——滤镜图（含 loudnorm）会被销毁。
-    // 此时仍建图，atempo=1.0 是无代价占位，loudnorm 才能持续生效
-    if (speed == 1.0f && !loudnorm_.load()) {
+    // R46：loudnorm / 均衡器开启时 1x 不能走 swr 直通——滤镜图会被销毁，
+    // 两者的参数都在图里。此时仍建图，atempo=1.0 是无代价占位，滤镜才能持续生效。
+    // 判据必须同时看 eqPreset_：漏判会让用户在 1x 下开 EQ 却毫无声音变化（静默失效）
+    if (speed == 1.0f && !loudnorm_.load() && eqPreset_.load() == 0) {
         tempo_.destroy();
         audio_.setSpeed(1.0f);
         fprintf(stderr, "[speed] 回到 1x 直通\n");
@@ -791,16 +838,13 @@ bool VideoPlayer::apply_tempo(float speed)
     // R46：均衡器——非 0 档时按 eqGains_ 生成 10 段 equalizer（peaking 滤镜，Q=1.4）。
     // 增益全 0 时跳过（省 CPU）；追加在 loudnorm 之后、atempo 之前
     if (eqPreset_.load() != 0) {
-        bool any = false;
         for (int i = 0; i < 10; ++i) {
             const int g = eqGains_[i].load();
-            if (g == 0) continue;
-            any = true;
+            if (g == 0) continue; // 全 0 的段不进图，省一个滤镜节点
             if (!pre.empty()) pre += ",";
             pre += "equalizer=f=" + std::to_string(kEqFreqs[i]) +
                    ":t=q:w=1.4:g=" + std::to_string(g);
         }
-        if (!any) { /* 全 0：不加 */ }
     }
     if (!tempo_.init(audio_rate_, out_rate, acodec_->ch_layout, acodec_->sample_fmt, speed,
                      audio_cfg_.resampler, clampPrecision(audio_cfg_.precision), &err, pre)) {
@@ -1049,9 +1093,14 @@ void VideoPlayer::decodeSubtitle(AVPacket* pkt)
     AVSubtitle sub;
     int got = 0;
     const int dret = avcodec_decode_subtitle2(subcodec_, &sub, &got, pkt);
-    fprintf(stderr, "[subtitle] demux: decode ret=%d got=%d size=%d\n",
-            dret, got, pkt->size);
-    if (dret < 0 || !got) {
+    // 逐条字幕的诊断输出会拖慢 demux 线程（它同时在给两个解码队列供料），
+    // 一部电影上千条字幕 = 上万行日志。改为只报异常（解码失败/空文本）
+    if (dret < 0) {
+        fprintf(stderr, "[subtitle] decode 失败 ret=%d size=%d\n", dret, pkt->size);
+        av_packet_unref(pkt);
+        return;
+    }
+    if (!got) {
         av_packet_unref(pkt);
         return;
     }
@@ -1072,9 +1121,9 @@ void VideoPlayer::decodeSubtitle(AVPacket* pkt)
                 text = cleanupAssText(assEventText(r->ass)); // 先按 Dialogue 结构取 Text 字段，再剥样式指令
         }
         if (!text.empty() && sub_cb_) {
-            fprintf(stderr, "[subtitle] demux OK: start=%.2f end=%.2f text='%s'\n",
-                    start, end, text.c_str());
             sub_cb_(start, end, text);
+        } else if (!text.empty()) {
+            fprintf(stderr, "[subtitle] 解出文本但无回调（字幕流 %d）\n", sub_stream_);
         }
     }
     avsubtitle_free(&sub);
@@ -1124,7 +1173,12 @@ std::vector<VideoPlayer::TrackInfo> VideoPlayer::chapters() const
         TrackInfo t;
         t.index = (int)i;
         t.codec = std::to_string((int)(start + 0.5)); // 整秒字符串，QML 侧跳转用
-        t.lang = title ? title->value : (QString("第 %1 章").arg(i + 1)).toStdString();
+        // 兜底标题用 snprintf 而非 QString：core 层约定不含任何 Qt 头
+        // （历史上这里用 QString，靠 player-app 的 /FI 强制包含才编过，
+        //   一旦链进不链 Qt 的目标（如 wp-core-tests）就断）
+        char fallback[32];
+        snprintf(fallback, sizeof(fallback), "第 %u 章", i + 1);
+        t.lang = title ? title->value : std::string(fallback);
         out.push_back(std::move(t));
     }
     return out;

@@ -1,4 +1,4 @@
-// VideoPlayer.h — 播放内核（M3）：读包线程 + 视频/音频双解码线程 + 有界队列
+﻿// VideoPlayer.h — 播放内核（M3）：读包线程 + 视频/音频双解码线程 + 有界队列
 // 音频主时钟同步：视频帧按 pts 对照 audio clock，超前等待、落后丢帧
 // 纯 C++/FFmpeg，不含任何 Qt 头；UI 层通过回调拿 RGB 帧
 #pragma once
@@ -252,7 +252,6 @@ private:
     PacketQueue vq_{256};
     PacketQueue aq_{256};
     std::thread demux_th_, video_th_, audio_th_;
-    std::mutex restart_mu_; // R8：线程对象的重启/join 互斥（后台重启线程与 stop 竞争）
     std::atomic<bool> running_{false};
     std::atomic<bool> paused_{false};
     std::atomic<bool> demux_done_{false}; // R8：demux 线程 EOF 退出后置位；上层 seek 时据此重开文件

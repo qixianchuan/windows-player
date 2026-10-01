@@ -1,4 +1,4 @@
-#ifndef NOMINMAX
+﻿#ifndef NOMINMAX
 #define NOMINMAX // 必须在任何 windows.h 之前定义，防止 min/max 宏污染 std::min/std::max
 #endif
 #include "AudioOutput.h"
@@ -405,27 +405,29 @@ void AudioOutput::sdl_callback(void* userdata, uint8_t* stream, int len)
 // ---- R69：频谱提取（输出样本 → 256 点 FFT → 16 个对数频带能量）----
 void AudioOutput::updateSpectrum(const int16_t* s, int frames)
 {
-    constexpr int kN = 256;
+    constexpr int kN = kFftSize;
     if (frames < kN / 2 || device_rate_ <= 0)
         return;
     const int ch = std::max(1, device_channels_);
     const int take = std::min(frames, kN);
 
     // 取首声道 + Hann 窗（频带泄漏压边瓣；幅度补偿窗损 ×2）
-    static float re[kN], im[kN];
     for (int i = 0; i < take; ++i) {
         const float w = 0.5f * (1.f - std::cos(kTwoPi * i / (take - 1)));
-        re[i] = (s[(size_t)i * ch] / 32768.f) * w;
-        im[i] = 0.f;
+        fft_re_[i] = (s[(size_t)i * ch] / 32768.f) * w;
+        fft_im_[i] = 0.f;
     }
-    for (int i = take; i < kN; ++i) { re[i] = 0.f; im[i] = 0.f; }
+    for (int i = take; i < kN; ++i) { fft_re_[i] = 0.f; fft_im_[i] = 0.f; }
 
     // 位反转置换 + 迭代 radix-2（无递归、无动态分配——音频回调线程纪律）
     for (int i = 1, j = 0; i < kN; ++i) {
         int bit = kN >> 1;
         for (; j & bit; bit >>= 1) j ^= bit;
         j ^= bit;
-        if (i < j) { std::swap(re[i], re[j]); std::swap(im[i], im[j]); }
+        if (i < j) {
+            std::swap(fft_re_[i], fft_re_[j]);
+            std::swap(fft_im_[i], fft_im_[j]);
+        }
     }
     for (int len = 2; len <= kN; len <<= 1) {
         const float ang = -kTwoPi / len;
@@ -433,11 +435,11 @@ void AudioOutput::updateSpectrum(const int16_t* s, int frames)
         for (int i = 0; i < kN; i += len) {
             float cr = 1.f, ci = 0.f;
             for (int k = 0; k < len / 2; ++k) {
-                const float ur = re[i + k], ui = im[i + k];
-                const float vr = re[i + k + len / 2] * cr - im[i + k + len / 2] * ci;
-                const float vi = re[i + k + len / 2] * ci + im[i + k + len / 2] * cr;
-                re[i + k] = ur + vr; im[i + k] = ui + vi;
-                re[i + k + len / 2] = ur - vr; im[i + k + len / 2] = ui - vi;
+                const float ur = fft_re_[i + k], ui = fft_im_[i + k];
+                const float vr = fft_re_[i + k + len / 2] * cr - fft_im_[i + k + len / 2] * ci;
+                const float vi = fft_re_[i + k + len / 2] * ci + fft_im_[i + k + len / 2] * cr;
+                fft_re_[i + k] = ur + vr; fft_im_[i + k] = ui + vi;
+                fft_re_[i + k + len / 2] = ur - vr; fft_im_[i + k + len / 2] = ui - vi;
                 const float ncr = cr * wr - ci * wi;
                 ci = cr * wi + ci * wr; cr = ncr;
             }
@@ -455,7 +457,7 @@ void AudioOutput::updateSpectrum(const int16_t* s, int frames)
         const int bin1 = std::max(bin0 + 1, std::min(kN / 2, (int)(f1 / nyquist * (kN / 2))));
         float peak = 0.f;
         for (int k = bin0; k < bin1; ++k) {
-            const float mag = std::sqrt(re[k] * re[k] + im[k] * im[k]);
+            const float mag = std::sqrt(fft_re_[k] * fft_re_[k] + fft_im_[k] * fft_im_[k]);
             peak = std::max(peak, mag);
         }
         float v = std::sqrt(peak * 2.f * (float)kN / 4.f); // 窗损≈½，粗归一

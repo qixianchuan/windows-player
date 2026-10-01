@@ -1,4 +1,4 @@
-// AudioOutput.h — SDL2 音频输出（M2 建立，M3 增加音频主时钟）
+﻿// AudioOutput.h — SDL2 音频输出（M2 建立，M3 增加音频主时钟）
 // 解码线程 write() 进环形缓冲，SDL 回调线程拉取喂卡；S16SYS 交错格式
 // M3：write 附带 pts 起点后可估算当前播放时刻 clock()（= 末尾pts - 未播时长）
 // R27：输出设备可选/可热切换（切换不断播）；采样率由调用方按配置决定
@@ -131,6 +131,10 @@ private:
     // 可视化容忍读写竞态读到半新值）
     std::atomic<float> spectrum_[kSpectrumBands] = {};
     void updateSpectrum(const int16_t* s, int frames); // R69：输出采样→FFT→频带能量
+    // FFT 暂存。成员而非函数级 static：static 版本被所有实例共享，
+    // 与"音频回调无共享可变状态"的纪律相悖（当前单实例无害，但属于埋雷）
+    static constexpr int kFftSize = 256;
+    float fft_re_[kFftSize] = {}, fft_im_[kFftSize] = {};
     // 设备切换期间置位：回调在**取 mu_ 之前**检查它并直接输出静音。
     // 原因：SDL_CloseAudioDevice 会等待音频线程退出，而回调要拿 mu_；
     // 若切换流程持有 mu_ 去关设备就是死锁。让回调提前退出即可解耦（见 PITFALLS §8）
