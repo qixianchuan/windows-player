@@ -10,6 +10,7 @@
 
 | 我想… | 跑什么 | 耗时 |
 |---|---|---|
+| **装上提交门禁**（一次性，之后每次 commit 自动跑） | `scripts\install-hooks.ps1` | 秒级 |
 | 提交前自查（环境 + 编译 + 6 个单测） | `scripts\ci-check.ps1 -Fast` | ~1 min |
 | 确认"能不能用"（上面 + 打包校验 + 便携包冒烟） | `scripts\ci-check.ps1` | ~5 min |
 | 出可分发的包（便携包 / 安装器） | `scripts\package.ps1` | ~6 min |
@@ -882,3 +883,59 @@ powershell -ExecutionPolicy Bypass -File scripts\package.ps1 -SkipBuild -NoZip
 ```
 
 无显示器环境加 `-SkipGui` 或 `$env:WP_CI_NO_GUI = '1'`。
+
+---
+
+## 10. 提交门禁（git pre-commit hook）
+
+### 10.1 装 / 卸
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\install-hooks.ps1            # 装
+powershell -ExecutionPolicy Bypass -File scripts\install-hooks.ps1 -Status    # 查状态
+powershell -ExecutionPolicy Bypass -File scripts\install-hooks.ps1 -Uninstall # 卸
+```
+
+装完每次 `git commit` 自动跑 `ci-check.ps1 -Fast`（约 1 分钟），不通过就拦下提交。
+单次跳过：`git commit --no-verify`。
+
+### 10.2 为什么用 `core.hooksPath` 而不是直接放 `.git/hooks`
+
+`.git/` 不受版本控制 —— 新克隆或换机器就失效。真正生效的写法是把 hook 放在
+仓库内的 `.githooks/`（随代码走），再让 git 指过去：
+
+```powershell
+git config core.hooksPath '.githooks'
+```
+
+这样每个人 clone 一次就自动拥有同一套门禁，不依赖谁记得手工配。
+
+`install-hooks.ps1` 还会顺手把 `.githooks/pre-commit` 的 CRLF 转成 LF ——
+CRLF 会让 sh 在 shebang 后看到 `\r` 而报 `bad interpreter`，
+这是 Windows 上装 hook 最常见的坑。
+
+### 10.3 为什么只跑 `-Fast`，不跑完整门禁
+
+pre-commit 必须**快**。完整门禁含打包 + 便携包 GUI 冒烟，要 5 分钟 ——
+每次提交都等 5 分钟，坚持不过三天就会开始习惯性 `--no-verify`，门禁也就废了。
+
+所以分工是：
+
+| 时机 | 命令 | 内容 | 耗时 |
+|---|---|---|---|
+| 每次 commit（自动） | `ci-check.ps1 -Fast` | 体检 + 编译 + 6 个单测 | ~1 min |
+| push 前（手动） | `ci-check.ps1` | 上面 + 打包校验 + 便携包冒烟 | ~5 min |
+
+真正危险的那类问题（QML 模块加载失败、附加属性附着失败、退出崩溃）**编译期
+和单测都抓不到**，只在完整门禁的冒烟阶段暴露。所以 push 前那次不能省。
+
+### 10.4 hook 的三个设计取舍
+
+- **非交互式终端自动跳过**：IDE 内建 git（VS/Rider/VSCode）与部分 CI 容器
+  会把 stdin 关掉，PowerShell 读控制台可能异常或挂住。跳过时会打印原因，
+  不静默放行 —— 否则你会以为有门禁其实没有。
+- **非 Windows 平台直接放行**：本项目是 MSVC 构建，Linux/macOS 上的
+  hook 去跑 PowerShell 只会制造假失败。
+- **给出可操作提示**：拦截时不只说"失败"，而是区分"环境没配好"（跑
+  `fetch-deps.ps1`）与"代码有问题"（修 or 应急 `--no-verify`，
+  但提醒 push 前补跑完整门禁）。

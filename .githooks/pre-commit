@@ -1,0 +1,90 @@
+#!/bin/sh
+# pre-commit — 提交前跑"它还活着吗"门禁
+#
+# 为什么要有这个：第四轮 code review 发现 4 个 P0 级故障会让 QML 模块加载
+# 失败、进程启动即退，而编译与 qmllint 全程零告警。缺的不是静态检查，是
+# "改完必须真跑一次"。这个 hook 就是那道门禁。
+#
+# 装法（一次性，装完对所有克隆生效）：
+#   powershell -ExecutionPolicy Bypass -File scripts\install-hooks.ps1
+#
+# 为什么用 core.hooksPath 而不是直接放 .git/hooks：
+# .git/ 不受版本控制，新克隆 / 换机器就失效。指向仓库内的 .githooks/
+# 才会跟着代码走，团队每个人 clone 一次就自动拥有同一套 hook。
+#
+# 逃逸方式（确实需要跳过时）：
+#   git commit --no-verify
+#   或设环境变量 WP_SKIP_HOOK=1
+#
+# 设计取舍：
+#   * 只跑 -Fast（环境体检 + 编译 + 单元测试），不含打包与 GUI 冒烟 ——
+#     后者要 5 分钟，对 pre-commit 太重。push 前手动跑完整版。
+#   * 无终端环境（IDE 内建 git、CI 容器）自动跳过：那些地方常常没有
+#     交互终端，跑 PowerShell 会莫名失败或挂住。
+#   * 不允许静默失败：跳过时明确打印原因，让人知道这次没设防。
+
+# ---- 逃逸口 ----------------------------------------------------------
+if [ -n "$WP_SKIP_HOOK" ]; then
+    echo "pre-commit: 已通过 WP_SKIP_HOOK=1 跳过门禁"
+    exit 0
+fi
+
+# ---- 定位仓库根（可能在子目录里被调用）------------------------------
+repo_root=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
+cd "$repo_root" || exit 0
+
+# ---- Windows PowerShell 是主力平台 ---------------------------------
+# 本 hook 只在 Windows + PowerShell 5.1 下启用。其他平台（Linux/macOS
+# 的开发或 CI 环境）直接放行：那些环境通常跑的是 Linux 流水线，
+# 与本项目的 MSVC 构建无关，让它们去跑 PowerShell 只会制造假失败。
+case "$(uname -s 2>/dev/null || echo Windows)" in
+    MINGW*|MSYS*|CYGWIN*|Windows_NT) ;;
+    *) exit 0 ;;
+esac
+
+if ! command -v powershell.exe >/dev/null 2>&1; then
+    echo "pre-commit: 找不到 powershell.exe，跳过门禁"
+    echo "           （确认 PowerShell 在 PATH 中，或用 --no-verify）"
+    exit 0
+fi
+
+# ---- 无交互终端时跳过 ------------------------------------------------
+# IDE 内建 git（VS / Rider / VSCode）与部分容器把 stdin 关掉，
+# PowerShell 读控制台可能直接异常或挂住。
+if [ ! -t 0 ] && [ -z "$WP_HOOK_FORCE" ]; then
+    echo "pre-commit: 非交互式终端，跳过门禁"
+    echo "           （手动验证：scripts\\ci-check.ps1 -Fast）"
+    exit 0
+fi
+
+CI_SCRIPT="scripts/ci-check.ps1"
+if [ ! -f "$CI_SCRIPT" ]; then
+    exit 0
+fi
+
+echo ""
+echo "==============================================="
+echo " pre-commit 门禁：编译 + 单元测试"
+echo "（完整门禁含打包与 GUI 冒烟，约 5 分钟；提交前只跑这一层）"
+echo "==============================================="
+echo ""
+
+if powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$CI_SCRIPT" -Fast; then
+    echo ""
+    echo "pre-commit: 通过 ✓"
+    exit 0
+fi
+
+echo ""
+echo "==============================================="
+echo " pre-commit 门禁未通过，提交已被拦下"
+echo "==============================================="
+echo ""
+echo "常见原因与处理："
+echo "  · 只是本地环境没配好（如缺 third_party 依赖）"
+echo "      -> scripts\\fetch-deps.ps1  补齐后再提交"
+echo "  · 代码确实有问题"
+echo "      -> 按上面的报错修，或先 git add 再用 --no-verify 应急提交"
+echo "        （但请记得 push 前手动跑一次完整门禁）"
+echo ""
+exit 1

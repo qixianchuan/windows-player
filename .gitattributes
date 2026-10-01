@@ -7,6 +7,10 @@
 *.sh text eol=lf
 # .py 一并固定 LF：resolve_rva.py 带 shebang，CRLF 会让 #!/usr/bin/env python3 失效
 *.py text eol=lf
+# .githooks/ 下的 hook 必须保持 LF：它们由 sh 执行，CRLF 会让 shebang 失效
+#（报 bad interpreter）。文件无扩展名，上面的 *.sh 规则覆盖不到。
+.githooks/* text eol=lf
+
 
 # Windows 脚本/资源保持 CRLF（PS 两种都吃，这里只是显式声明，避免每次提交报 LF→CRLF 警告）
 *.ps1 text eol=crlf

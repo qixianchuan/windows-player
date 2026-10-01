@@ -42,7 +42,11 @@ cmake -S . -B build -G "Visual Studio 17 2022" -A x64
 cmake --build build --config Release --target player-app
 build\Release\player-app.exe "D:\video\某片.mkv"
 
+# 一次性安装提交门禁（装完每次 commit 自动跑上面这条）
+powershell -ExecutionPolicy Bypass -File scripts\install-hooks.ps1
+
 # 提交前自查（约 1 分钟：环境体检 + 编译 + 6 个单元测试）
+powershell -ExecutionPolicy Bypass -File scripts\ci-check.ps1 -Fast
 powershell -ExecutionPolicy Bypass -File scripts\ci-check.ps1 -Fast
 
 # 完整门禁（追加打包校验 + 便携包多场景冒烟）
@@ -55,7 +59,11 @@ powershell -ExecutionPolicy Bypass -File scripts\ci-check.ps1
 > 故障会让 QML 模块加载失败、进程启动即退，而编译与 qmllint 全程零告警。
 > `ci-check.ps1` 就是那道"必须真跑一次"的门禁 —— 它同时检查**退出码**与
 > **stderr 里的 QML 错误**，能抓住"跑起来了但功能不对"（如配色静默失效、
-> 附加属性附着失败）。详见 [PITFALLS §12](docs/PITFALLS.md)。
+> 附加属性附着失败）。
+>
+> 装上 `install-hooks.ps1` 后，每次 `git commit` 会自动跑它的一半（约 1 分钟）。
+> 不通过就拦下提交 —— 让"编译过"不再等于"能跑"。详见
+> [PITFALLS §12](docs/PITFALLS.md)。
 
 ## 迭代进度
 
