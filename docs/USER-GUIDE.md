@@ -1,4 +1,4 @@
-﻿# 用户手册（windows-player 1.7.0）
+﻿# 用户手册（windows-player 1.7.1）
 
 > 这份文档讲"怎么用"。想改代码、排查崩溃、跑验证请看
 > [DEBUGGING.md](DEBUGGING.md)（调试与验证手册）、[PITFALLS.md](PITFALLS.md)（踩坑集）、
@@ -28,7 +28,7 @@ build\Release\player-app.exe "D:\video\某片.mkv"
 # 2) 直接把文件/文件夹拖进窗口（拖文件夹=整目录入列并播第一集）
 # 3) 窗口内 Ctrl+O 选文件、Ctrl+U 打开网络流
 
-# 便携包（dist\windows-player-1.7.0-portable\）双击 player-app.exe 即可，无需装 Qt
+# 便携包（dist\windows-player-1.7.1-portable\）双击 player-app.exe 即可，无需装 Qt
 ```
 
 几个"东西放哪了"：
@@ -271,7 +271,11 @@ build\Release\player-app.exe "D:\video\某片.mkv"
 
 ---
 
-## 10. 1.7.0 修订说明（第四轮 code review）
+## 10. 1.7.1 修订说明（第四轮 code review）
+
+> **从 1.7.0 升级上来的请注意**：1.7.0 本身有 4 个 P0 级故障，其中 3 个会让
+> 应用**启动即退**（双击后窗口一闪就没了，或根本不出现）。如果你的 1.7.0
+> 打不开或开一下就闪退，那不是你操作的问题 —— 直接换 1.7.1 即可。
 
 以下变化由一次系统性 code review 带来，其中若干项是**此前一直存在但没人发现**
 的问题 —— 它们不报错、不给提示，只是功能或外观不对。升级后请留意以下几处。

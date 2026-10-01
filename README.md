@@ -1,8 +1,13 @@
-# windows-player
+﻿# windows-player
 
 Windows 本地视频播放器，**C++20 + Qt(QML) + FFmpeg 自研内核**，学习优先项目——解码、音视频同步、渲染、多线程全部自己写，Qt 只做界面层。
 
-**当前版本 1.7.0**（2026-09-25）：功能已覆盖 硬解 / HDR（MaxCLL 白点色调映射）/ libass 特效字幕 / 弹幕 / 媒体库 / 桌面集成 / 画中画 / 改键 / 主题 / 双语界面 / 截图连拍与片段导出（流拷贝+精确重编码）/ 动图导出 / A-B 循环 / 书签 / 章节 / 全局热键 / 响度归一化 / 均衡器 / 画面手势 / 观看统计 / 智能排序 / 字幕与音轨偏移 / 看完关机 / 语言包外部化 / 频谱可视化 / 播放列表媒体信息列 / 特效标签透传 / 显示比例 / 防休眠 / 任务栏进度 / 章节标记 / 设置迁移 / 字幕样式预设 / 章节导航 / 快捷键提示卡 / 按屏位置记忆，十批 89 轮迭代收官（[CHANGELOG](CHANGELOG.md)），演进史见 [docs/PLAN.md](docs/PLAN.md)。
+**当前版本 1.7.1**（2026-10-01）—— **修复版，建议从 1.7.0 直接升级**。
+1.7.1 修掉了 1.7.0 自身的 4 个 P0 级故障，其中 3 个会让应用**启动即退**
+（QML 模块加载失败），也就是说 1.7.0 在多数环境下很可能根本起不来。
+本版同时修复退出期堆损坏、色彩矩阵按分辨率猜导致的偏色、字幕解析的
+4 类静默失效，以及性能面板在播放结束后显示假音画偏差的问题。
+功能清单见 [CHANGELOG](CHANGELOG.md)，迭代历史见 [docs/PLAN.md](docs/PLAN.md)
 
 ## 文档导航
 
@@ -33,9 +38,9 @@ Windows 本地视频播放器，**C++20 + Qt(QML) + FFmpeg 自研内核**，学�
 
 ```powershell
 # 直接用打包好的版本（推荐，自带 Qt/FFmpeg/SDL2 运行时）
-dist\windows-player-1.7.0-portable\player-app.exe "D:\video\某片.mkv"
+dist\windows-player-1.7.1-portable\player-app.exe "D:\video\某片.mkv"
 # 或装安装包（含"打开方式"关联）
-dist\windows-player-1.7.0-setup.exe
+dist\windows-player-1.7.1-setup.exe
 
 # 从源码跑（构建时已自动部署 Qt 运行时，直接双击 exe 即可）
 cmake -S . -B build -G "Visual Studio 17 2022" -A x64

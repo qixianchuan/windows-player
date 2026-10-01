@@ -1,12 +1,12 @@
-; installer.iss — windows-player 安装包脚本（R13）
+﻿; installer.iss — windows-player 安装包脚本（R13）
 ; 编译: ISCC.exe scripts\installer.iss
 ; 特性: 便携内容安装 + 开始菜单/桌面快捷方式 + 温和文件关联
 ;       （OpenWithProgids 注册到"打开方式"列表，不抢占用户默认选择）
 
 #define AppName "windows-player"
-#define AppVersion "1.7.0"
+#define AppVersion "1.7.1"
 #define AppId "{{8B7E1C42-5D3A-4E8B-9C21-7F0A2E4D6B13}}"
-#define DistDir "..\dist\windows-player-1.7.0-portable"
+#define DistDir "..\dist\windows-player-1.7.1-portable"
 
 [Setup]
 AppId={#AppId}

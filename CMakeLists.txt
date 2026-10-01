@@ -1,5 +1,5 @@
 ﻿cmake_minimum_required(VERSION 3.24)
-project(windows-player VERSION 1.7.0 LANGUAGES CXX)
+project(windows-player VERSION 1.7.1 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -146,6 +146,26 @@ if(Qt6_FOUND AND HAVE_FFMPEG)
     target_compile_definitions(player-app PRIVATE __STDC_CONSTANT_MACROS __STDC_LIMIT_MACROS)
     # R24：构建期注入版本号，供 UpdateChecker 比较（与 project() 版本联动）
     target_compile_definitions(player-app PRIVATE APP_VERSION="${PROJECT_VERSION}")
+    # app/app.rc 的 VERSIONINFO 用这三个分量（FILEVERSION 要求逗号分隔的整数，
+    # 不能直接塞字符串）。此前 .rc 里硬编码了 4 处版本号，改 project(VERSION)
+    # 后 exe 属性面板仍显示旧版本 —— 而用户报 bug 时报的正是这个值。
+    # 单一真值源 = project(VERSION)，RC 与 UpdateChecker 都从它派生。
+    string(REPLACE "." ";" _wp_ver_parts "${PROJECT_VERSION}")
+    list(LENGTH _wp_ver_parts _wp_ver_len)
+    if(_wp_ver_len GREATER 0)
+        list(GET _wp_ver_parts 0 APP_VER_MAJOR)
+    endif()
+    if(_wp_ver_len GREATER 1)
+        list(GET _wp_ver_parts 1 APP_VER_MINOR)
+    endif()
+    if(_wp_ver_len GREATER 2)
+        list(GET _wp_ver_parts 2 APP_VER_PATCH)
+    endif()
+    target_compile_definitions(player-app PRIVATE
+        APP_VERSION_MAJOR=${APP_VER_MAJOR}
+        APP_VERSION_MINOR=${APP_VER_MINOR}
+        APP_VERSION_PATCH=${APP_VER_PATCH}
+        APP_VERSION_STRING="${PROJECT_VERSION}")
     # 崩溃排查：Release 也产出 player-app.map，供 scripts/resolve_rva.py 把裸 RVA 反解成符号。
     # 注意 map 必须与"崩溃的那个 exe"同一次链接产出——重建一次即同步，别拿陈旧 map 当依据。
     if(MSVC)
