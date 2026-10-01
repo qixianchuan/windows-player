@@ -319,6 +319,21 @@ ApplicationWindow {
         id: videoStage // R30：截图抓取对象——整个视频区（GPU 层/字幕层/弹幕层一并入图）
         anchors.fill: parent
 
+        // R35：捕获态下的按键拦截。优先级高于 Shortcut —— keysBlocked 打开时
+        // 所有 Shortcut 已禁用，改键面板因此安全地独占按键。
+        //
+        // 注意：原先这段 Keys.onPressed 挂在 ApplicationWindow 上，而
+        // ApplicationWindow 不是 Item —— Keys 是 Item 的附加属性，附着必然失败
+        // （引擎报 "Could not attach Keys property ... is not an Item" 后静默跳过）。
+        // 结果是快捷键录制功能整体失效：点"改"进入捕获态后按键没有任何回传路径。
+        // Keys 必须挂在真正的 Item 上，故移到铺满窗口的 videoStage。
+        focus: true
+        Keys.onPressed: (e) => {
+            if (controller.hotkeyKeyEvent(e.key, e.modifiers & Qt.ControlModifier,
+                                          e.modifiers & Qt.ShiftModifier, e.modifiers & Qt.AltModifier))
+                e.accepted = true
+        }
+
         // R5：GPU YUV 渲染路径（YUV420P 内容走这里，跳过 CPU swscale）
     VideoRhiItem {
         id: rhiVideo
@@ -1183,14 +1198,7 @@ ApplicationWindow {
         // 否则新列表全被旧词过滤掉看似导入失败（300ms 防抖后自然复位 filterApplied）
         function onPlaylistChanged() { if (plSearchBox.text !== "") plSearchBox.text = "" }
     }
-    // R35：捕获态下的按键拦截（优先级高于 Shortcut：keysBlocked 打开时 Shortcut 已禁用，
-    // 而 SettingsDialog 打开本身就在 keysBlocked 内，改键面板安全独占按键）
-    Keys.onPressed: (e) => {
-        if (controller.hotkeyKeyEvent(e.key, e.modifiers & Qt.ControlModifier,
-                                      e.modifiers & Qt.ShiftModifier, e.modifiers & Qt.AltModifier))
-            e.accepted = true
-    }
-    Shortcut { sequence: root.hk.seekBack5 !== undefined ? root.hk.seekBack5 : "Left";         enabled: !root.keysBlocked; onActivated: root.seekBy(-5) }
+Shortcut { sequence: root.hk.seekBack5 !== undefined ? root.hk.seekBack5 : "Left";         enabled: !root.keysBlocked; onActivated: root.seekBy(-5) }
     Shortcut { sequence: root.hk.seekFwd5 !== undefined ? root.hk.seekFwd5 : "Right";        enabled: !root.keysBlocked; onActivated: root.seekBy(5) }
     Shortcut { sequence: root.hk.seekBack30 !== undefined ? root.hk.seekBack30 : "Shift+Left";   enabled: !root.keysBlocked; onActivated: root.seekBy(-30) }
     Shortcut { sequence: root.hk.seekFwd30 !== undefined ? root.hk.seekFwd30 : "Shift+Right";  enabled: !root.keysBlocked; onActivated: root.seekBy(30) }
