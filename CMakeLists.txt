@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.24)
+﻿cmake_minimum_required(VERSION 3.24)
 project(windows-player VERSION 1.7.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
@@ -76,7 +76,7 @@ endif()
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/qt/6.8.3/msvc2022_64")
     list(APPEND CMAKE_PREFIX_PATH "${CMAKE_CURRENT_SOURCE_DIR}/third_party/qt/6.8.3/msvc2022_64")
 endif()
-find_package(Qt6 QUIET COMPONENTS Quick ShaderTools Network)
+find_package(Qt6 QUIET COMPONENTS Quick QuickControls2 ShaderTools Network)
 # 需同时具备 Qt 与 FFmpeg：ffmpeg::ffmpeg IMPORTED 目标只在 HAVE_FFMPEG 时定义，
 # 若仅有 Qt 而无 FFmpeg 就进入本块，会在下方 target_link_libraries 引用不到 ffmpeg::ffmpeg → 配置期硬报错
 if(Qt6_FOUND AND HAVE_FFMPEG)
@@ -90,6 +90,7 @@ if(Qt6_FOUND AND HAVE_FFMPEG)
         src/bridge/AssRenderer.cpp        # R25：libass 字幕位图渲染（无 Q_OBJECT）
         src/bridge/MediaLibrary.cpp       # R15：媒体库（Q_OBJECT）
         src/bridge/PlayerController.cpp   # Q_OBJECT，AUTOMOC 自动处理
+        src/bridge/Theme.cpp              # R39：主题真值源（QML 单例在本环境不可用）
         src/bridge/UpdateChecker.cpp      # R24：更新检查（Q_OBJECT）
         src/bridge/VideoRhiItem.cpp       # R5：GPU YUV 渲染（QML_ELEMENT 自动注册）
         src/core/AudioConfig.cpp         # R27：音频输出纯逻辑（采样率/重采样器/设备名匹配）
@@ -152,19 +153,21 @@ if(Qt6_FOUND AND HAVE_FFMPEG)
     endif()
     # QML 文件与 CMakeLists 不同目录时必须重映射资源别名，否则 qmldir 注册的类型路径对不上
     set_source_files_properties(app/qml/Main.qml PROPERTIES QT_RESOURCE_ALIAS "Main.qml")
+    # Theme/Lang 已下沉到 C++（src/bridge/Theme.h + PlayerController::langText）：
+    # Qt 6.8.3 + 本机构建下 pragma Singleton 的属性读取返回 undefined、JS 函数不可用
     qt_add_qml_module(player-app
         URI player
         VERSION 1.0
         QML_FILES
             app/qml/Main.qml
-            app/qml/Theme.qml   # R39：主题单例（pragma Singleton）
-            app/qml/Lang.qml    # R40：语言字典单例（LinguistTools 缺失的降级方案）
     )
     if(HAVE_SDL2)
         target_compile_definitions(player-app PRIVATE HAVE_SDL2=1)
         target_link_libraries(player-app PRIVATE SDL2::SDL2)
     endif()
-    target_link_libraries(player-app PRIVATE Qt6::Quick Qt6::QuickPrivate Qt6::Network ffmpeg::ffmpeg)
+    # QuickControls2：main.cpp 用 QQuickStyle::setStyle("Fusion")——默认的 native
+    # 风格（Win11）不支持 background 定制，控制栏/进度条的自定义底色会被丢弃
+    target_link_libraries(player-app PRIVATE Qt6::Quick Qt6::QuickPrivate Qt6::QuickControls2 Qt6::Network ffmpeg::ffmpeg)
     if(HAVE_LIBASS)
         target_link_libraries(player-app PRIVATE libass::libass)
         target_compile_definitions(player-app PRIVATE HAVE_LIBASS=1)
@@ -181,6 +184,38 @@ if(Qt6_FOUND AND HAVE_FFMPEG)
         )
     else()
         message(STATUS "Qt6::ShaderTools 未安装，GPU YUV 渲染不可用（回退 RGB 路径）")
+    endif()
+
+    # ---- Qt 运行时部署：让"构建完直接跑 build/Release/player-app.exe"成立 ----
+    # 背景：上面的 POST_BUILD 只拷贝 FFmpeg/SDL2/libass 的 DLL，Qt 的 30+ 个运行时
+    # DLL、platforms 插件与 QML 模块目录过去全靠人工跑 windeployqt。于是"删掉
+    # build/ 重建"这种本该无害的操作会变成破坏性的——exe 还在，运行时全没了：
+    #   · 0xC0000135 (STATUS_DLL_NOT_FOUND)        缺运行时 DLL
+    #   · "module QtQuick.Controls plugin not found" 缺 QML 模块/样式插件
+    # 两者都不是代码问题，但会让"我啥都没改怎么就坏了"变成常态。
+    #
+    # 挂在 POST_BUILD 上：编译链接完自动部署，构建与"能直接运行"始终一致。
+    # 关键参数 --qmldir app/qml：windeployqt 靠扫描 import 决定带哪些 QML 模块，
+    # 缺它就漏掉 QtQuick.Controls/Dialogs/Layouts 与 Fusion 样式插件
+    #（我们用了 QQuickStyle::setStyle("Fusion")，样式插件是必需的）。
+    # --no-translations：本项目不用 Qt Linguist（见 Lang 的字典方案），省下几百 KB
+    # 部署到别处：cmake --install build --config Release --prefix <dir>
+    get_target_property(_qmake_exe Qt6::qmake IMPORTED_LOCATION)
+    get_filename_component(_qt_bin_dir "${_qmake_exe}" DIRECTORY)
+    set(_windeployqt "${_qt_bin_dir}/windeployqt.exe")
+    if(EXISTS "${_windeployqt}")
+        add_custom_command(TARGET player-app POST_BUILD
+            COMMAND ${_windeployqt}
+                    --release
+                    --no-translations
+                    --qmldir "${CMAKE_CURRENT_SOURCE_DIR}/app/qml"
+                    --dir "$<TARGET_FILE_DIR:player-app>"
+                    "$<TARGET_FILE:player-app>"
+            COMMENT "部署 Qt 运行时（windeployqt）"
+            VERBATIM)
+    else()
+        message(WARNING "windeployqt.exe 未找到（找的是 ${_windeployqt}）。"
+                        "构建后需手动部署，否则直接运行 exe 会报缺 DLL / 缺 QML 插件")
     endif()
 elseif(Qt6_FOUND)
     message(STATUS "FFmpeg 缺失，跳过 player-app（解压 shared 包到 third_party/ffmpeg 后重新配置）")

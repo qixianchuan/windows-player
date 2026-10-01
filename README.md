@@ -8,6 +8,7 @@ Windows 本地视频播放器，**C++20 + Qt(QML) + FFmpeg 自研内核**，学�
 
 | 我想… | 看这份 |
 |---|---|
+| **打包发布**（环境准备、依赖安装、打包流程、产物验证、报错排查） | [docs/PACKAGING.md](docs/PACKAGING.md) |
 | **用这个播放器**（快捷键、设置项、各功能怎么用、故障速查） | [docs/USER-GUIDE.md](docs/USER-GUIDE.md) |
 | **改代码 / 排查问题**（构建、诊断日志、自动化钩子、soak、崩溃定位） | [docs/DEBUGGING.md](docs/DEBUGGING.md) |
 | **避开已知的坑**（线程铁律、FFmpeg/Qt/构建踩坑、待修清单） | [docs/PITFALLS.md](docs/PITFALLS.md) |
@@ -36,7 +37,7 @@ dist\windows-player-1.7.0-portable\player-app.exe "D:\video\某片.mkv"
 # 或装安装包（含"打开方式"关联）
 dist\windows-player-1.7.0-setup.exe
 
-# 从源码跑（exe 旁需已有依赖 DLL，跑一次 scripts\package.ps1 就有）
+# 从源码跑（构建时已自动部署 Qt 运行时，直接双击 exe 即可）
 cmake -S . -B build -G "Visual Studio 17 2022" -A x64
 cmake --build build --config Release --target player-app
 build\Release\player-app.exe "D:\video\某片.mkv"
@@ -117,12 +118,19 @@ cmake --build build --config Release --target wp-core-tests   # 倍速时钟契�
 cmake --build build --config Release --target wp-srt-tests    # SRT 解析
 $env:SDL_AUDIODRIVER="dummy"; build\Release\wp-core-tests.exe
 
-# 打包（→ dist\windows-player-1.7.0-portable + .zip）
+# 打包（→ dist\windows-player-<版本>-portable + .zip）
+#   一条命令搞定：环境体检 → 构建 → 跑单元测试 → 部署 Qt 运行时 → 组装 → 校验
+# 常用参数：-SkipBuild 跳过编译 / -NoZip 不压缩 / -Installer 出安装包
+#           -CheckOnly 只体检 / -Manual 导出等价的手工分步命令
 powershell -ExecutionPolicy Bypass -File scripts\package.ps1
+powershell -ExecutionPolicy Bypass -File scripts\package.ps1 -Help
 ```
 
+完整打包流程（含环境准备、依赖下载、产物验证、报错排查）见 **[docs/PACKAGING.md](docs/PACKAGING.md)**。
+
 依赖获取（第三方包不入库）：FFmpeg 用 BtbN/FFmpeg-Builds 的 `win64-lgpl-shared` 解压到
-`third_party/ffmpeg/`；Qt 用 `aqt install-qt windows desktop 6.8.3 win64_msvc2022_64 --archives qtbase qtdeclarative -O third_party/qt`；SDL2 解压到 `third_party/sdl2/`。
+`third_party/ffmpeg/`；Qt 用 `aqt install-qt windows desktop 6.8.3 win64_msvc2022_64 --archives qtbase qtdeclarative -O third_party/qt`；SDL2 解压到 `third_party/sdl2/`；
+libass 用 `scripts\fetch-libass-runtime.ps1`。
 
 > 详细的构建坑（`/utf-8`、`EXCLUDE_FROM_ALL`、MSBuild 环境变量重名）与验证钩子全集见 [DEBUGGING.md](docs/DEBUGGING.md)。
 
