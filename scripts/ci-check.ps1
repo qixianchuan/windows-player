@@ -259,13 +259,47 @@ if ("smoke" -in $stages) {
             @{ n = "无音轨";     a = @("third_party\testmedia\v_only.avi"); q = 8  },
             @{ n = "4K";         a = @("third_party\testmedia\uhd4k.mp4");   q = 10 }
         )
-        # 素材缺失的场景直接跳过（CI 上精简克隆是常见的）
+
+        # ---- 按需生成派生素材 --------------------------------------------
+        # t3ass.mkv（t3.mp4 + 内嵌 ASS 轨）不入库：7.3 MB 二进制，仓库里
+        # 已有 46 MB 测试素材，不值得为一个样本翻倍。
+        # 改为按需合成 —— 输入（t3.mp4 + fancy.ass）都是已追踪的小文件，
+        # 任何 CI/本地都能重建出完全一致的样本。
+        # 不这么做的话 CI 上这个场景会"素材缺失→跳过"，而 ASS 渲染恰恰是
+        # 最该守的路径（libass 特效、样式预设、GPU 叠加层都在这条路上）。
+        # —— 这个洞正是本脚本自己引入的，靠"素材缺失就跳过"掩盖过去了。
+        $assMkv = Join-Path $root "third_party\testmedia\t3ass.mkv"
+        if (-not (Test-Path $assMkv)) {
+            $src = Join-Path $root "third_party\testmedia\t3.mp4"
+            $ass = Join-Path $root "third_party\testmedia\fancy.ass"
+            $ffmpeg = Join-Path $root "third_party\ffmpeg\bin\ffmpeg.exe"
+            if ((Test-Path $src) -and (Test-Path $ass) -and (Test-Path $ffmpeg)) {
+                $prev = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+                try {
+                    # -c copy 不重编码（快，几秒）；-map 0/1 保留原视频音频轨
+                    & $ffmpeg -y -loglevel error -i $src -i $ass -map 0 -map 1 `
+                        -c copy $assMkv 2>&1 | Out-Null
+                    $genRc = $LASTEXITCODE
+                } finally { $ErrorActionPreference = $prev }
+                if ($genRc -eq 0 -and (Test-Path $assMkv)) {
+                    Step-Ok "已合成派生素材 t3ass.mkv（$([math]::Round((Get-Item $assMkv).Length/1MB,1)) MB）"
+                } else {
+                    Step-Warn "t3ass.mkv 合成失败（exit $genRc），该场景将跳过"
+                }
+            } else {
+                Step-Warn "无法合成 t3ass.mkv（缺 t3.mp4 / fancy.ass / ffmpeg），该场景将跳过"
+            }
+        }
+
+        # 素材缺失的场景直接跳过（CI 上精简克隆是常见的）。
+        # 但要显式告警 —— 静默跳过等于场景没跑，不能和"跑过了"混为一谈。
+        $skipped = 0
         foreach ($c in $cases) {
             $missing = $false
             foreach ($a in $c.a) {
                 if (-not (Test-Path (Join-Path $root $a))) { $missing = $true }
             }
-            if ($missing) { Step-Warn "$($c.n)：测试素材缺失，跳过"; continue }
+            if ($missing) { $skipped++; Step-Warn "$($c.n)：测试素材缺失，跳过"; continue }
             if (-not (Test-Path $exe)) { Step-Bad "找不到 $exeRel"; break }
 
             $logName = "wp-ci-smoke-$($c.n).log"
@@ -332,6 +366,14 @@ if ("smoke" -in $stages) {
                 Step-Ok "$($c.n) (exit 0，日志干净)"
             }
         }
+
+        # 跳过的场景不能算通过：门禁的价值在于"跑过了"，没跑就是没跑。
+        # 这里只对"素材缺失"导致的跳过判失败（因为它可修：素材或生成逻辑），
+        # 且明确告知是哪些场景 —— 否则 CI 绿灯会给出虚假的安全感。
+        if ($skipped -gt 0) {
+            Step-Bad "$skipped 个场景因素材缺失被跳过 —— 视为未覆盖"
+        }
+
         Remove-Item Env:WP_QUIT_AFTER -EA SilentlyContinue
     }
 }
