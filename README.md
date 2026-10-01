@@ -8,7 +8,7 @@ Windows 本地视频播放器，**C++20 + Qt(QML) + FFmpeg 自研内核**，学�
 
 | 我想… | 看这份 |
 |---|---|
-| **打包发布**（环境准备、依赖安装、打包流程、产物验证、报错排查） | [docs/PACKAGING.md](docs/PACKAGING.md) |
+| **打包发布**（环境准备、依赖安装、打包流程、产物验证、报错排查）、CI 流水线 | [docs/PACKAGING.md](docs/PACKAGING.md) |
 | **用这个播放器**（快捷键、设置项、各功能怎么用、故障速查） | [docs/USER-GUIDE.md](docs/USER-GUIDE.md) |
 | **改代码 / 排查问题**（构建、诊断日志、自动化钩子、soak、崩溃定位） | [docs/DEBUGGING.md](docs/DEBUGGING.md) |
 | **避开已知的坑**（线程铁律、FFmpeg/Qt/构建踩坑、待修清单） | [docs/PITFALLS.md](docs/PITFALLS.md) |
@@ -115,9 +115,10 @@ windows-player/
 │                           #   DanmakuClient(弹幕) / MediaLibrary(媒体库) / UpdateChecker
 ├── src/tools/probe.cpp     # 流信息查看工具
 ├── tests/                  # 单元测试（wp-core-tests / wp-srt-tests）
-├── scripts/                # package.ps1(打包) installer.iss(安装包) 崩溃排查 + soak/泄漏体检 runner
+├── scripts/                # ci-check.ps1(门禁) fetch-deps.ps1(依赖) package.ps1(打包) installer.iss(安装包) + soak/泄漏体检 runner
 ├── docs/                   # 本目录：用户手册 / 调试手册 / 踩坑集 / 架构 / 规划 / soak
 └── third_party/            # FFmpeg / Qt / SDL2 开发包 + 复现用测试素材（不入库）
+└── .workflow/               # CI 流水线定义
 ```
 
 ## 构建与测试

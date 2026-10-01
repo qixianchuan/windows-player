@@ -1,0 +1,74 @@
+# Gitee Go 流水线定义
+#
+# 版本：0.1
+# 触发：推送与合并请求
+# 阶段：fetch → gate → pack
+#
+# 关于阶段划分（重要）：
+#   fetch  下载 third_party（Qt 961 MB）。缓存在 D:\ci-cache，靠 -CacheDir 复用。
+#          缓存不命中时这一阶段要跑 10 分钟以上，所以只在有依赖变更时需要重跑。
+#   gate   跑 scripts/ci-check.ps1 —— 编译 + 单元测试 + QML 冒烟。
+#          这是本轮第四轮 review 的产物：编译通过 ≠ 应用能跑。
+#   pack   打包 + 产物完整性校验（不产出 zip，不做安装器）。
+#
+# 关于 GUI 冒烟在 CI 上的可行性：
+#   Windows runner 通常没有交互式桌面会话，但 Qt 的 windows 平台插件在
+#   Windows 上不依赖 X11 —— 窗口能创建、能渲染（走 D3D11 或 WARP）。
+#   若 runner 环境仍无法创建窗口，用 WP_CI_NO_GUI=1 跳过 GUI 阶段，
+#   编译与单元测试仍会正常把关（见脚本头部说明）。
+
+stages:
+  - fetch
+  - gate
+  - pack
+
+fetch:
+  plugin: ssh
+  ssh:
+    - 'echo "$(date +%F) $(pwd)"'
+    - 'powershell -ExecutionPolicy Bypass -File scripts\fetch-deps.ps1 -CacheDir D:\ci-cache'
+  executor:
+    name: windows
+    machine:
+      type: windows-2019
+      workspace_path: D:\workspace
+  env:
+    # 国内访问 qt.io / github 慢时，把这里指向内网镜像
+    WP_DEPS_MIRROR: ''
+
+gate:
+  needs: fetch
+  plugin: powershell
+  script:
+    - |
+      Write-Host "=== ci-check (gate) ==="
+      powershell -ExecutionPolicy Bypass -File scripts\ci-check.ps1 `
+        -Only check,build,test,smoke
+      if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+  executor:
+    name: windows
+    machine:
+      type: windows-2019
+      workspace_path: D:\workspace
+
+pack:
+  needs: gate
+  plugin: powershell
+  script:
+    - |
+      Write-Host "=== package (pack) ==="
+      # -SkipBuild：gate 阶段已编译过，避免重复链接
+      # -NoZip    ：CI 里不关心分发包，产物只用于完整性校验
+      powershell -ExecutionPolicy Bypass -File scripts\package.ps1 -SkipBuild -NoZip
+      if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      # 产物清单打进构建日志，便于排查缺哪个文件
+      Get-ChildItem dist\*-portable -Recurse -File |
+        Measure-Object -Property Length -Sum |
+        ForEach-Object {
+          Write-Host ("产物: {0} 个文件, {1:N1} MB" -f $_.Count, ($_.Sum / 1MB))
+        }
+  executor:
+    name: windows
+    machine:
+      type: windows-2019
+      workspace_path: D:\workspace

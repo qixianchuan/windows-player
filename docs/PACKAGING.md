@@ -1,10 +1,30 @@
-# windows-player 打包指南
+﻿# windows-player 打包指南
 
 面向团队成员：从零环境准备到产出可分发包的完整操作手册。
 
 - **一句话版本**：`powershell -ExecutionPolicy Bypass -File scripts\package.ps1`
 - **脚本位置**：`scripts/package.ps1`
 - **产物目录**：`dist/`
+
+## 我想做什么 → 跑哪个脚本
+
+| 我想… | 跑什么 | 耗时 |
+|---|---|---|
+| 提交前自查（环境 + 编译 + 6 个单测） | `scripts\ci-check.ps1 -Fast` | ~1 min |
+| 确认"能不能用"（上面 + 打包校验 + 便携包冒烟） | `scripts\ci-check.ps1` | ~5 min |
+| 出可分发的包（便携包 / 安装器） | `scripts\package.ps1` | ~6 min |
+| 换机器、或依赖丢了，重新准备 `third_party/` | `scripts\fetch-deps.ps1` | ~15 min |
+| 看手工命令（换 Ninja 生成器 / 自定义裁剪） | `scripts\package.ps1 -Manual` | 秒 |
+
+> **为什么要有 ci-check**：编译通过 ≠ 应用能跑。第四轮 review 查出 4 个 P0 级
+> 故障会让 QML 模块加载失败、进程启动即退（`engine.rootObjects()` 为空直接
+> `return -1`），而编译与 qmllint 全程零告警。它同时检查**进程退出码**与
+> **stderr 里的 QML 错误**，后者才能抓住"跑起来了但功能不对"。
+> 详见 [PITFALLS §12](PITFALLS.md)。
+
+> **三个脚本的分工**：`fetch-deps` 只管把依赖放进 `third_party/`；
+> `ci-check` 是守门（判定能不能用，可只跑局部）；`package.ps1` 面向发版
+> （产出可分发的包）。CI 里三者是流水线的前三个阶段，见 §9。
 
 ---
 
@@ -18,6 +38,7 @@
 6. [常见问题与报错解决](#6-常见问题与报错解决)
 7. [进阶：手动分步执行](#7-进阶手动分步执行)
 8. [附录](#附录)
+9. [CI 流水线](#9-ci-流水线)
 
 ---
 
@@ -776,3 +797,62 @@ powershell -ExecutionPolicy Bypass -File scripts\package.ps1 -Help
 $env:SDL_AUDIODRIVER="dummy"; $env:WP_QUIT_AFTER="6"
 .\dist\windows-player-1.7.0-portable\player-app.exe "D:\video\x.mp4"; echo $LASTEXITCODE
 ```
+
+---
+
+## 9. CI 流水线
+
+配置文件：`.workflow/build-and-test.yml`（Gitee Go 格式）。推送与合并请求时触发。
+
+### 9.1 三个阶段
+
+| 阶段 | 做什么 | 关键点 |
+|---|---|---|
+| `fetch` | 跑 `fetch-deps.ps1 -CacheDir D:\ci-cache` | Qt 开发包 961 MB，缓存命中与否差别是 15 分钟 vs 2 分钟 |
+| `gate` | 跑 `ci-check.ps1 -Only check,build,test,smoke` | 编译 + 单测 + QML 冒烟，这就是本轮 review 建的门禁 |
+| `pack` | 跑 `package.ps1 -SkipBuild -NoZip` | 不重复链接，只做产物完整性校验（脚本内 7 项检查） |
+
+`gate` 通过才会进 `pack` —— 编译或单测失败就不会浪费打包时间。
+
+### 9.2 为什么 `third_party/` 必须单独一个阶段
+
+`.gitignore` 排除了整个 `third_party/`（Qt 光开发包就 961 MB，不能入库），
+所以 CI runner 上必然是空的。`fetch-deps.ps1` 负责补齐，且做了**幂等**处理：
+
+- 目标目录已存在且非空 → 直接跳过下载（CI 上靠这个命中缓存）
+- `-SkipQt` / `-SkipFfmpeg` / `-SkipSdl2` / `-SkipLibass` 可分别跳过
+- `WP_DEPS_MIRROR` 环境变量可指向内网镜像（国内访问 qt.io/github 慢时用）
+- 缺 7-Zip 时回退到 Win10 自带的 `tar`（bsdtar 支持 .7z）
+
+### 9.3 GUI 冒烟在 CI 上能不能跑
+
+Windows runner 通常没有交互式桌面会话，但 Qt 的 `windows` 平台插件不依赖
+X11 —— 窗口能创建、能渲染（无 GPU 时走 WARP 软渲染）。因此 GUI 阶段在
+Windows runner 上可以正常执行。
+
+若 runner 环境确实无法创建窗口（例如策略限制），设置：
+
+```yaml
+env:
+  WP_CI_NO_GUI: '1'
+```
+
+GUI 冒烟会被跳过，但**编译与单元测试仍会正常把关** —— 这两阶段是无头的，
+不依赖显示器。反过来说，QML 层的问题也就失去了自动拦截，需要人工补一轮。
+
+### 9.4 本地模拟 CI
+
+不需要 CI 环境也能验证整条链路：
+
+```powershell
+# 依赖（若 third_party 已就绪会秒退）
+powershell -ExecutionPolicy Bypass -File scripts\fetch-deps.ps1 -CacheDir D:\ci-cache
+
+# gate
+powershell -ExecutionPolicy Bypass -File scripts\ci-check.ps1 -Only check,build,test,smoke
+
+# pack
+powershell -ExecutionPolicy Bypass -File scripts\package.ps1 -SkipBuild -NoZip
+```
+
+无显示器环境加 `-SkipGui` 或 `$env:WP_CI_NO_GUI = '1'`。
