@@ -1,4 +1,4 @@
-# 踩坑集（PITFALLS）
+﻿# 踩坑集（PITFALLS）
 
 > 现象 → 根因 → 修法 → 出处。**动手写新功能前先扫一遍第 0 节"线程铁律"**，
 > 那里的每一条都有真实崩溃/警告案例。
@@ -486,6 +486,216 @@ diag: dlg=420 avail=388 ci=388 col=388 colImp=360
 | 改键后 F1 提示卡不刷新 | delegate 里直接 `controller.hotkeySequence(...)` 是函数调用，**无 NOTIFY 不可被追踪**，只在创建时求值一次。修法：改读反应性 map `root.hk[action]`（`settingsChanged` 时 `refreshHotkeys()` 刷新） | `Main.qml` hotkeyCard |
 | 预设命名框/连拍参数框内输入被快捷键吞 | `keysBlocked` 门控只列了 `urlDialog`/`settingsDialog`，新增对话框漏纳。修法：门控涵盖**所有含输入框的对话框**（+ `presetNameDialog`/`burstDialog`） | `Main.qml` keysBlocked |
 
+## 12. QML 单例与 Controls 样式的失效模式（2026-09-30 第四轮 review 踩坑）
+
+> 这一节的坑有个共同特征：**代码看起来完全正确，qmllint 也不报错**，
+> 但运行时整个模块起不来或整屏属性失效。都属于"不跑起来就发现不了"的类型。
+
+### 12.1 `pragma Singleton` 的属性读取返回 undefined
+
+| 症状 | 表现 |
+|---|---|
+| 单例的**属性**读取返回 `undefined` | `Theme.bg` 等绑定报 `Unable to assign [undefined] to QColor`，**整屏 70+ 处配色静默失效**（界面能跑、颜色全乱） |
+| 单例的 **JS 函数**不可用 | `Lang.tr(...)` 报 `Property 'tr' of object Lang is not a function` |
+
+实测环境：**Qt 6.8.3 + msvc2022_64 + 本机构建**。`Theme.qml` / `Lang.qml` 都以
+`pragma Singleton` 注册，`qmldir` 路径正确、AOT 产物正常、`qmllint` 零告警，但就是不行。
+
+**有效的排查手段**（`console.warn` 不可靠——QML 引擎的日志不一定到 stderr）：
+
+```powershell
+# 强制 Qt 走 stderr，并把规则全开
+$env:QT_FORCE_STDERR_LOGGING="1"
+$env:QT_LOGGING_RULES="*=true"
+cmd /c "build\Release\player-app.exe 2>&1"
+# 关键输出行形如：
+#   qt.qml.import: ... "X"  =>  ""  TYPE/URL      ← 类型解析不到
+#   Main.qml:434:13: Cannot assign to non-existent property "color"
+```
+
+**结论与修法**：不要依赖 QML 单例承载真值源。把主题与字典下沉到 C++：
+
+- `Theme` → `src/bridge/Theme.h` 的 `QObject`，经
+  `engine.rootContext()->setContextProperty("Theme", &theme)` 注入（走 QObject 属性系统，
+  不受单例注册机制影响）
+- 语言字典 → `PlayerController::langText()`（`Q_INVOKABLE`，同样绕开）
+
+> 顺带一提：`QQuickStyle::setStyle("Fusion")` 里 `Theme.light` 这类**赋值**是正常的
+> （不报错），只有**读取**失效——这个不对称是当时判断"单例已加载、只是属性坏了"
+> 而走了弯路的原因。排查时先分别验证读写，别只测一个方向。
+
+### 12.2 `Frame` 没有 `color` / `radius`
+
+`Frame` 是 Fusion 风格的 `Pane`，**既没有 `color` 也没有 `radius`**：
+
+```qml
+// 错：让整个 QML 模块加载失败，rootObjects 为空，进程启动即退
+Frame { id: infoOverlay; color: "#B0000000"; radius: 4 }
+
+// 错 2：background 可用，但直接写 radius 同样失败
+Frame { radius: 4 }
+
+// 对：底色要经 background 覆盖
+Frame { background: Rectangle { color: Theme.barBg; radius: 4 } }
+
+// 对：本面板本就是纯背景容器，用 Rectangle 才是对的类型
+Rectangle { id: infoOverlay; color: "#B0000000"; radius: 4 }
+```
+
+选型判据：**需要 Pane 的 padding/background 结构才用 `Frame`；只是想要个带底色的
+容器就用 `Rectangle`**。`Main.qml` 的悬浮控制栏（L756）用 `Frame` 是对的
+——它内部有 `Button`/`ComboBox` 等需要 Pane 布局的子项。
+
+### 12.3 Controls 默认样式不支持 background 定制
+
+Win11 上 Controls 的默认样式是 **native**，`background` 属性被静默丢弃，日志只给 warning：
+
+```
+The current style does not support customization of this control
+(property: "background" ...). Please customize a non-native style
+(such as Basic, Fusion, Material, etc)
+```
+
+**必须在加载 QML 之前**显式指定样式（否则已经创建的控件不会回溯）：
+
+```cpp
+// CMakeLists: find_package(Qt6 ... COMPONENTS ... QuickControls2 ...)
+#include <QtQuickControls2/QQuickStyle>          // 头在 QuickControls2 模块里
+target_link_libraries(player-app PRIVATE Qt6::QuickControls2)
+
+QQuickStyle::setStyle(QStringLiteral("Fusion"));  // QGuiApplication 之后、engine.loadFromModule 之前
+```
+
+### 12.4 调用了从未实现的 QML 函数
+
+`Component.onCompleted` 里 `root.setPosition(sp.x, sp.y)`——该函数从未定义。
+抛 TypeError 后**中断 `onCompleted` 后续所有语句**，本例连带命令行启动文件的
+自动 `open()` 也不执行，表现为"传了文件参数却没反应"。
+
+QML 的 `function foo(){}` 声明不会因为没人调用而报错，qmllint 也不管跨文件调用。
+**排查手段**：日志里搜 `not a function`，`QT_FORCE_STDERR_LOGGING=1` + `2>&1`。
+
+### 12.5 windeployqt 的 `--qmldir` 必须精确到 qml 目录
+
+| 写法 | 结果 |
+|---|---|
+| `--qmldir app\qml` | ✅ 扫得到 `Main.qml` 的 import，带齐 QtQuick.Controls/Dialogs/Layouts 与 Fusion 样式插件 |
+| `--qmldir app` | ❌ 扫 `app` 根目录，找不到 `Main.qml`，**漏掉所有 QML 模块**。DLL 全装齐也照样报 `module "QtQuick.Controls" plugin "qtquickcontrols2plugin" not found` |
+| 不给 `--qmldir` | ❌ 同上 |
+
+windeployqt 靠**扫描 import** 决定部署哪些 QML 模块，不是靠二进制依赖。
+本项目的部署已固化进 `CMakeLists.txt` 的 POST_BUILD（见 §13 的构建侧教训）。
+
+---
+
+## 13. 堆损坏（0xC0000374）的定位流程
+
+> 2026-09-30 定位退出期堆损坏的完整过程。**先说结论：这个异常不走
+> `SetUnhandledExceptionFilter`**，所以"加崩溃处理器打栈"这条路一开始就是错的。
+
+### 13.1 为什么既有的崩溃处理器没抓到
+
+`STATUS_HEAP_CORRUPTION (0xC0000374)` 由 `RtlpHeapHandleError` 内部 `abort`，
+**不经过 SEH 派发**。所以：
+
+- `SetUnhandledExceptionFilter` 注册的处理器不会被调用
+- 程序自己的 `wpCrashHandler`（`main.cpp`）也不会触发
+- `%APPDATA%\windows-player\player-app\crash.dmp` 不会生成——**这本身就是征兆**：
+  崩了却没有 dmp，说明走的是 abort 而非访问违例
+
+### 13.2 `_CrtCheckMemory` 在 Release 下是空操作
+
+排查时曾用它判断"CRT 堆正常"，得出错误结论。该 API 需要 `_DEBUG` 宏，
+而 Release + `/MD` 构建里 `_CrtSetDbgFlag` 的调用被编译器优化掉，等于什么都没查。
+
+**Release 下真实有效的手段只有两个**：
+
+| 手段 | 用途 | 代码 |
+|---|---|---|
+| **`HeapValidate`** | 在若干时点校验进程堆，二分出损坏的产生区间 | `HeapValidate(GetProcessHeap(), 0, nullptr)` |
+| **VEH** | 捕获 `0xC0000374`，打印当场堆栈 | `AddVectoredExceptionHandler(1, handler)` + `CaptureStackBackTrace` |
+
+### 13.3 有效的定位流程
+
+```cpp
+// 1) 探针：在关键时点校验堆（二分"损坏在哪一步之前产生"）
+wpdiag::probe("after-exec");
+controller.shutdown();
+wpdiag::probe("after-shutdown");
+delete engine;
+wpdiag::probe("after-engine-delete");
+
+// 2) VEH：捕获损坏，定位是谁在 free
+LONG WINAPI vehHandler(EXCEPTION_POINTERS* ep) {
+    if (ep->ExceptionRecord->ExceptionCode == 0xC0000374) {
+        fprintf(stderr, "[veh] param1=%p\n", ep->ExceptionRecord->ExceptionInformation[0]);
+        printStack("[veh]", 1);   // CaptureStackBackTrace + SymFromAddr
+    }
+    return EXCEPTION_CONTINUE_SEARCH;   // 交回系统默认处理（进程终止）
+}
+```
+
+**本次的实测输出**（这三条构成了完整证据链）：
+
+```
+[heap] after-shutdown        OK          ← 析构前堆完好（含完整播放：解码/GPU/字幕/音频）
+[veh] *** 捕获 0xc0000374 ***
+[veh] param1 位于模块 ntdll.dll + 0x1cd0e0   ← free 收到 ntdll 静态数据区的指针
+[veh] #09 RtlFreeHeap
+[veh] #12 QQmlImageProviderBase::~QQmlImageProviderBase
+[veh] #14 QQmlApplicationEnginePrivate::~QQmlApplicationEnginePrivate
+```
+
+`free()` 收到一个指向 ntdll 内部的指针 = **指针被算错 / 共享计数悬垂**，
+而不是"某处越界写"。这直接排除了"缓冲区写溢出"方向。
+
+### 13.4 根因：带锁的类被值复制
+
+`QQmlEngine::addImageProvider` 有两个重载：
+
+- 指针重载 `QQmlImageProviderBase*`：**接管所有权**，引擎析构时 `delete`
+- 引用重载 `const QQuickImageProvider&`：**内部值复制**一份
+
+原 `VideoImageProvider` 把 `std::mutex` + `QImage` 直接作为成员：
+
+- **带锁的类被值复制是未定义行为** —— 锁状态被一并复制，两个副本各持一把不同的锁，
+  解码线程与引擎线程实际保护的不是同一个状态
+- **`QImage` 隐式共享** —— 引用计数跨越副本；引擎析构释放其中一份后，
+  另一份的计数指向已释放的控制块
+
+堆栈指向 `~QQmlImageProviderBase` 那一帧**极具迷惑性**——真正的问题在很早之前，
+只是恰好在那里 `free` 才被检出。
+
+**修法**（`VideoImageProvider.h` + `VideoFrameSink.h`）：provider 变成无状态适配器，
+只持一个指向外部 `VideoFrameSink` 的非拥有指针。同时满足"值复制安全"与
+"所有权无关"两个要求，且 owner 归谁都不成问题。
+
+### 13.5 排查时值得沉淀的判断
+
+| 现象 | 含义 |
+|---|---|
+| 崩了但没有 minidump | 走的是 abort 路径（堆损坏/断言），不是 SEH |
+| `HeapValidate` 全程 OK 到某一步才失败 | 损坏在该步**之前**产生，缩小到两次探针之间 |
+| `free` 的指针落在某个 DLL 的静态区 | 指针算错/悬垂，不是越界写 |
+| 栈顶在析构函数 | **不要顺着析构函数查**——那里只是"检出点"，不是"写入点" |
+
+对照实验也很有用：临时跳过某个注册（本例是 `addImageProvider`），
+若堆立刻干净，即锁定嫌疑对象。
+
+### 13.6 构建侧的配套教训
+
+定位过程中顺手发现并修掉的构建陷阱：
+
+- Qt 的 31 个运行时 DLL 过去靠**人工**跑 `windeployqt`，`CMakeLists.txt` 只自动拷
+  FFmpeg/SDL2/libass。结果"删掉 `build/` 重建"这种本该无害的操作变成破坏性的
+  （`0xC0000135` / `plugin not found`）。已挂进 POST_BUILD。
+- 清理时发现 Qt 的 961 MB debug 库（`*d.lib`）**不能删**：Qt6 的 CMake 依赖解析会
+  `find_dependency` 检查这些文件是否存在，删后 `find_package(Qt6)` 直接 configure 失败。
+  验证方式很关键——**"移走 → 试 configure → 通过再删"**，而不是直接删。
+  详见 [PACKAGING.md](PACKAGING.md) 第 1.3 节。
+
+---
+
 ## 9. 稳定性专项轮次索引
 
 完整的每轮任务与验收标准见 [PLAN.md](PLAN.md) 第 4 节；踩坑密集的几轮：
@@ -504,3 +714,4 @@ diag: dlg=420 avail=388 ci=388 col=388 colImp=360
 | R26 | 弹幕体验 | 模式字段被丢弃 / 轨道池中段交叉 / 固定时长导致宽弹幕追尾 / CJK 宽度低估（见上方 §7） |
 | R27 | 音频输出 | **soxr 在同率链路静默失效**（探针实测 5 档）/ 设备切换死锁与静音窗口 294→44ms / 重采样内部延迟与 EOF 冲刷 / Q_PROPERTY 缺通知 / QML 宽度排查方法论（见上方 §8） |
 | 三轮评审 | 加固 | 遗留中危（do_seek 失败态/EOF 区分/帧尺寸重建）+ R70~R89 增量（ClipExporter time_base/switchDevice 竞争/黑帧时序/ffprobe 路径/HICON 时序/QML percent 解码与方法调用），详见 §11 |
+| 第四轮 | 全量 code review（内核/桥接/应用） | **应用在本环境启动即不可用**（`Frame.color` 使 QML 模块加载失败 + `setPosition` 未定义 + 单例属性 undefined 致 70+ 处配色失效 + native 样式不支持 background 定制）+ 退出期堆损坏 0xc0000374（带锁的类被 `addImageProvider` 值复制）+ 分辨率切换 `sws_` 崩溃 + 1x 下均衡器静默失效 + 内核越界用 `QString` + 配置非原子写 + `previewPending_` 泄漏 + RHI 资源泄漏，共 **28 项**（§11 + §12 + §13） |

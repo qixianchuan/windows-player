@@ -1,24 +1,88 @@
-# Changelog
+﻿# Changelog
 
 本文件记录 windows-player 的版本演进。格式参考 Keep a Changelog；
 版本号遵循语义化版本（MAJOR.MINOR.PATCH）。
 
 ## [Unreleased]
 
-第三轮全仓 code review 的加固批（遗留中危 + R70~R89 新功能增量审查），均为修复，无新增用户功能。
+第四轮全量 code review（2026-09-30）：分内核 / 桥接 / 应用三批推进，共修复 28 项，
+均为修复，无新增用户功能。本轮最关键的发现是**应用在本环境启动即完全失效**，
+以及一个长期存在的退出期堆损坏。
+
+### 阻塞级（应用此前在本环境不可用）
+
+- **QML 模块加载失败**：`Main.qml` 给 `Frame` 赋 `color` 属性——Fusion 风格的 `Frame`
+  （Pane）既没有 `color` 也没有 `radius`。这会让**整个 QML 模块加载失败**，
+  `engine.rootObjects()` 为空，进程启动即退。改用 `Rectangle`（本面板本就是纯背景容器）。
+- **调用了从未定义的函数**：`Component.onCompleted` 里 `root.setPosition(...)`
+  （R88 窗口位置记忆）该函数从未实现，抛 TypeError 中断后续语句，连带命令行启动
+  文件的自动 `open()` 也不执行。已补实现。
+- **主题单例属性读取返回 undefined**：`Theme.*` 全部 70+ 处绑定报
+  `Unable to assign [undefined] to QColor`——**整屏配色静默失效**（界面能跑但配色全乱）。
+  Qt 6.8.3 + 本机构建下 `pragma Singleton` 的属性读取失效、JS 函数也不可用
+  （`Lang.tr` 报 `not a function`）。已把 Theme 下沉为 C++ context property
+  （新增 `src/bridge/Theme.h`）、Lang 字典下沉为 `PlayerController::langText()`。
+- **Controls 样式不支持 background 定制**：Win11 默认 native 风格下，控制栏与进度条的
+  自定义底色被静默丢弃。已显式 `QQuickStyle::setStyle("Fusion")`。
 
 ### 修复
-- **内核·连播**：区分网络流“瞬时错误”与“真 EOF”（EAGAIN/超时退避重试，耗尽报错暂停），网络抖动不再误跳下一集
-- **内核·seek**：容器定位失败时回跳原位置并刷解码器，不再出现画面与进度条分叉
-- **内核·渲染**：帧尺寸中途变化时重建缩放链/缓冲，修正潜在 `sws_scale` 越界写导致的花屏
-- **片段导出**：时间戳平移量改为逐流按输出时基换算（修复 MP4 导出音频 PTS 变负、时长错乱）；空容器不再崩溃
-- **音频**：设备热切换时先立静音标志再改共享字段，消除与新设备/旧回调间的数据竞争
-- **智能播放**：黑帧预扫移至续播之后（修复开片头自动跳过被续播覆盖失效）
-- **Win32**：任务栏播放/暂停图标修正销毁时序（先 Update 后 Destroy，失败回滚），消除 GDI 句柄窗口期失效
-- **信息探测**：修正 ffprobe 路径拼接误替换目录名导致开发环境媒体信息探测静默失败
-- **QML**：文件/拖入/对话框路径统一 `toLocalFile()` 解码 percent（含空格/中文路径可打开）；修复悬停预览方法漏括号、字幕搜索 `text: text` 绑定环、F1 提示卡改键不刷新、新对话框未纳入快捷键门控
 
-完整根因清单见 [docs/PITFALLS.md](docs/PITFALLS.md) §11。
+- **退出期堆损坏（0xC0000374，长期存在）**：`VideoImageProvider` 把 `std::mutex` +
+  `QImage` 作为成员，而 `QQmlEngine::addImageProvider` 会**值复制** provider——
+  带锁的类被值复制是未定义行为，且 `QImage` 隐式共享计数跨越副本。引擎析构释放其中
+  一份后，残留计数指向已释放控制块。已把帧状态外移到 `VideoFrameSink`
+  （新增 `src/bridge/VideoImageProvider.h` / `VideoFrameSink.h`），provider 变无状态适配器。
+- **内核·分辨率切换崩溃**：`rebuild_video_buffers()` 释放 `sws_` 后从不重建，而
+  `sws_getContext` 只在 `open()` 调过一次。任何分辨率中途变化（转码拼接流、HLS 自适应
+  切档）后，RGB 回退路径的 `sws_scale(sws_, ...)` 解引用空指针。已重建 + 补空指针防护。
+- **内核·均衡器静默失效**：`apply_tempo()` 的 1x 直通判据漏了 `eqPreset_`，
+  用户在 1x 下开 EQ 时滤镜图被销毁，EQ 完全不生效。已修正判据。
+- **内核·违反架构约束**：`chapters()` 用了 `QString`，但内核约定不含任何 Qt 头
+  （此前靠 player-app 的 `/FI` 强制包含才编过）。已改为 `snprintf`。
+- **内核·分配检查缺失**：`av_frame_alloc`/`av_malloc` 返回值未检查，OOM 即崩；
+  尺寸乘法在 4K 下已接近 `int` 边界。已补全部检查并改用 `size_t`。
+- **内核·字幕日志刷屏**：每条字幕打 2 行 stderr（上千条 = 上万行），拖慢 demux 供料
+  线程。已改为只报异常。
+- **内核·片段导出**：`ClipExporter` 缺流索引越界检查、忽略 `av_write_trailer` 返回值
+  ——损坏文件仍报"成功"。已修。
+- **桥接·配置写入非原子**：`settings.json` 是全部设置的唯一真值源，原实现直接
+  truncate 覆盖，写到一半被杀则 `fromJson` 失败静默返回空对象 = 用户设置全丢。
+  已统一为 `.tmp`+rename 原子写（含 `library.json`/`bookmarks.json`）。
+- **桥接·预览缓存泄漏**：`previewPending_` 只 insert 不 delete，浏览媒体库几小时
+  累积上千项，且该 key 被永久标记"正在抽"——缓存被淘汰后再也请求不回来。已修。
+- **桥接·RHI 资源泄漏**：`VideoRhiRenderer` 无析构函数，纹理/缓冲/管线/srb 全不释放。
+  已补析构，并修好 shader 加载失败时的"永久黑屏无恢复路径"。
+- **桥接·弹幕串台**：换片时上一集的弹幕响应会覆盖当前集。加世代号丢弃过期响应，
+  并把 16MB 文件哈希移出 GUI 线程。
+- **桥接·路径比较不一致**：`MediaLibrary::removeEntry` 用 `==` 而 `find` 用
+  `samePath`（归一 + 大小写不敏感），导致"找得到却删不掉"。已统一。
+- **桥接·关机权限误判**：`acquireShutdownPrivilege` 先 `CloseHandle` 再读
+  `GetLastError`，句柄关闭会重置 last error，把"权限没给上"误判成成功。已修正取值顺序。
+- **应用·minidump 无效**：`ClientPointers=FALSE` 等于声明"没有异常上下文"，
+  dump 里没有 ExceptionRecord，WinDbg 无法定位崩溃帧。已改为 `TRUE`。
+- **应用·单实例转发失效**：硬编码窗口类名 `Qt683QWindowIcon`（含 Qt 小版本号），
+  Qt 一升级即失效。改为类名族匹配（`Qt6<digits>QWindowIcon`）。
+- **应用·多选打开丢文件**：单实例只转发 `argv[1]`，资源管理器多选打开时其余文件被
+  静默丢弃。已改为转发全部参数。
+- **应用·静态局部对象生命周期倒置**：`ThumbBar`/`JumpList` 是 `static` 局部变量，
+  活到 `main` 返回——晚于栈上的 `QGuiApplication` 析构，析构时调 COM 已无源之水。
+  已改为栈对象。
+- **其他**：`SrtParser` 负时间轴防护；`AudioOutput` 的 FFT 暂存从函数级 static
+  改为成员；`DanmakuClient` 死条件清理；teardown 守卫（弹幕 item 在
+  `Component.onDestruction` 回写已释放父对象 = use-after-free）。
+
+### 构建与工程
+
+- **Qt 运行时自动部署**：此前 `CMakeLists.txt` 只自动拷 FFmpeg/SDL2/libass 的 DLL，
+  Qt 的 31 个运行时 DLL 靠人工跑 `windeployqt`。"删掉 `build/` 重建"这种本该无害的
+  操作会变成破坏性的（`0xC0000135` 或 `plugin not found`）。已挂到 POST_BUILD，
+  与 `--qmldir app/qml`（**必须带 `/qml`**）一起固化在 CMake 里。
+- **打包脚本重写**：`scripts/package.ps1` 改为单命令完成"环境体检 → 构建 → 跑测试
+  → 组装 → 校验"，版本号单一真值源（`project(VERSION ...)`），新增 `-SkipBuild`/
+  `-NoZip`/`-Installer`/`-CheckOnly`/`-Manual` 五个参数与产物完整性校验。
+  新增 [docs/PACKAGING.md](docs/PACKAGING.md)。
+- **PITFALLS 补两节**：§12 QML 单例/样式的失效模式与调试手法；§13 堆损坏定位流程
+  （`_CrtCheckMemory` 在 Release 下是空操作、`HeapValidate`+VEH 才是有效手段）。
 
 ## [1.7.0] — 2026-09-25（R85~R88）
 
