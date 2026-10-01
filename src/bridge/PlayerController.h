@@ -1,4 +1,4 @@
-// PlayerController.h — 内核与 QML 之间的薄桥接
+﻿// PlayerController.h — 内核与 QML 之间的薄桥接
 // 只做状态转发：QML 调 open/pause/resume，内核的帧/EOF 通过信号回到 QML
 // M5：播放列表（文件夹/多选导入，EOF 自动连播下一集）
 // R2：持久化真相源在 C++——音量/倍速/最近列表/续播位置由本类持有与落盘，
@@ -24,6 +24,7 @@
 #include "core/VideoPlayer.h"
 #include "core/SrtParser.h"
 #include "core/DanmakuFilter.h"
+#include "VideoFrameSink.h"
 #include "VideoImageProvider.h"
 #include "DanmakuClient.h"
 #include "VideoRhiItem.h"
@@ -55,7 +56,10 @@ class PlayerController : public QObject {
 public:
     explicit PlayerController(QObject* parent = nullptr);
 
-    VideoImageProvider* imageProvider() { return &image_provider_; }
+    // R5：RGB 帧交接状态。provider 实例由 Qt 引擎持有（addImageProvider 视重载
+    // 而接管指针或内部复制），provider 自身无状态；帧数据统一经此 sink 传递，
+    // 生命周期与 controller 一致且早于 engine —— 见 VideoImageProvider.h 的注释
+    VideoFrameSink& videoFrameSink() { return video_sink_; }
 
     Q_INVOKABLE bool open(const QString& path);
     Q_INVOKABLE void play();
@@ -197,10 +201,16 @@ public:
     void setThemeLight(bool on) { themeLight_ = on; emit themeChanged(); saveAllState(); }
     QString accentColor() const { return accentColor_; }
     void setAccentColor(const QString& c) { accentColor_ = c; emit themeChanged(); saveAllState(); }
-    // ---- R40：语言（false=中文 true=英文；settings.json 持久化，Lang 单例 QML 侧读）----
+    // ---- R40：语言（false=中文 true=英文；settings.json 持久化）----
     Q_PROPERTY(bool langEn READ langEn WRITE setLangEn NOTIFY langChanged)
     bool langEn() const { return langEn_; }
-    void setLangEn(bool on) { langEn_ = on; emit langChanged(); saveAllState(); }
+    void setLangEn(bool on);
+    // R40：界面文案字典查表。原先是 QML 单例 Lang.tr()，但 Qt 6.8.3 + 本机构建下
+    // pragma Singleton 的 JS 函数不可用（"Property 'tr' of object Lang is not a
+    // function"），下沉到 C++ 后走 Q_INVOKABLE 通道，不受该限制。
+    // 未收录的串原样返回（渐进翻译）；英文模式下额外读 <exe目录>/lang/en.json
+    Q_INVOKABLE QString langText(const QString& zh) const;
+
     // ---- R43：全局热键（RegisterHotKey；仅"暂停/下一集"两动作）----
     // 返回空串=注册成功；否则返回失败原因（冲突/系统保留）。key 格式 "Ctrl+Alt+P" 等
     Q_INVOKABLE QString registerGlobalHotkey(const QString& action, const QString& key);
@@ -242,6 +252,20 @@ public:
     // H4：退出前显式停内核——在 engine/VideoRhiItem 析构前 join 视频线程，
     // 避免其窗口期内音频/视频线程仍回调已释放的 rhiItem_（presentYuv UAF）
     void shutdown() { player_.stop(); }
+    // teardown 标志：main 在 app.exec() 返回后、销毁 QQmlApplicationEngine 之前
+    // 置位。QML 侧的弹幕 item 在 Component.onDestruction 里回写父对象计数，
+    // 引擎销毁期间父对象可能已释放 → use-after-free（退出期堆损坏）。
+    // C++ 侧置位比 QML 的 onClosing 可靠：后者只在窗口 close 时触发，
+    // 而引擎也可能在其他退出路径被销毁
+    Q_PROPERTY(bool tearingDown READ tearingDown WRITE setTearingDown NOTIFY tearingDownChanged)
+    bool tearingDown() const { return tearing_down_; }
+    void setTearingDown(bool on)
+    {
+        if (tearing_down_ == on)
+            return;
+        tearing_down_ = on;
+        emit tearingDownChanged();
+    }
     // R2：窗口尺寸由 QML 变化时同步进来（落盘推迟到 saveAllState）
     Q_INVOKABLE void setWindowSize(int w, int h);
     // R88：窗口位置按屏记忆——savedWinPos 返回 NaN 表示不设置（QML 判 isNaN）；
@@ -542,6 +566,7 @@ signals:
     void subtitleGpuActiveChanged();
     void tracksChanged();
     void settingsChanged();
+    void tearingDownChanged(); // teardown 标志变化（QML 销毁期行为守卫）
     void danmakuLine(const QString& text, int color, int mode); // R19/R26：到期弹幕（主线程发，带模式）
     void danmakuStatus(const QString& text);
     void danmakuSettingsChanged(); // R26：弹幕体验设置变更（字号/不透明度/区域/密度/屏蔽词/避让）
@@ -584,8 +609,11 @@ private:
     struct InternalSub { double start = 0, end = 0; QString text; };
 
     core::VideoPlayer player_;
-    VideoImageProvider image_provider_;
+    // R5：RGB 帧交接状态（provider 实例本身由 Qt 引擎持有，此处只留数据状态）
+    VideoFrameSink video_sink_;
     QString error_;
+    // teardown 守卫（见 setTearingDown 注释）：false=正常运行，true=QML 树正在销毁
+    bool tearing_down_ = false;
     QStringList playlist_;
     bool smart_sort_ = false; // R55：智能排序开关（剧名-季-集自然排序）
     int shutdown_mode_ = 0;   // R59：看完关机模式 0=无 1=睡眠 2=关机（不持久化——每次会话重新决定，误触发代价高）
@@ -653,6 +681,8 @@ private:
     QString accentColor_; // 空 = 用 Theme 默认
     // R40：语言（false=中文 true=英文）
     bool langEn_ = false;
+    // R40：英文界面字典。内置表见 .cpp 的 kLangMap，外部包 lang/en.json 合并于此
+    QHash<QString, QString> langExternal_;
     // R43：全局热键（RegisterHotKey；action→"Ctrl+Alt+X"；注册表持久化到 settings.json）
     QHash<QString, QString> globalHotkeys_;
     HWND hotkeyHwnd_ = nullptr; // main() 注入；0=不可注册（如未初始化）

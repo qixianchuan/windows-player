@@ -1,4 +1,4 @@
-// DanmakuClient.h — R19：弹弹play 开放 API 对接（匹配/弹幕/字幕）
+﻿// DanmakuClient.h — R19：弹弹play 开放 API 对接（匹配/弹幕/字幕）
 // 签名：X-Signature = Base64(SHA256(AppId + Timestamp + Secret))
 // baseUrl 可配置（默认 api.dandanplay.net；本地 mock server 用于验收）
 #pragma once
@@ -6,6 +6,7 @@
 #include <QNetworkAccessManager>
 #include <QObject>
 #include <QString>
+#include <QThreadPool>
 #include <QVariantList>
 
 class DanmakuClient : public QObject {
@@ -48,12 +49,21 @@ signals:
 
 private:
     void sendRequest(const QString& method, const QString& path,
-                     const QByteArray& body);
+                     const QByteArray& body, quint64 gen);
     QString signHeaders(const QString& ts) const;
+    // 异步算文件哈希：同步读 16MB 会在 GUI 线程卡住一帧以上（大文件走网络盘
+    // 更久），表现为"打开文件后界面顿一下"。走 QThreadPool 跑，世代号保证
+    // 换片后旧结果自动作废
+    void matchAsync(const QString& videoPath, const QString& fileName,
+                    qint64 fileSize, quint64 gen);
     static QString fileHash16M(const QString& path, QString* err);
 
     QNetworkAccessManager nam_;
     QString appId_, appSecret_;
     QString baseUrl_ = QStringLiteral("https://api.dandanplay.net");
     QList<Danmaku> danmaku_;
+    // 世代号：每次 matchAndFetch 自增。在途请求的回调拿发起时的世代比对，
+    // 过期就丢弃——否则连播快进时上一集的弹幕响应会覆盖当前集的 danmaku_，
+    // 表现为"播 A 的片子显示 B 的弹幕"
+    quint64 generation_ = 0;
 };

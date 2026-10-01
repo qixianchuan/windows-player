@@ -1,4 +1,4 @@
-#include "MediaLibrary.h"
+﻿#include "MediaLibrary.h"
 
 #include <QDir>
 #include <QFileInfo>
@@ -135,8 +135,11 @@ void MediaLibrary::save()
         QFile t(tmp);
         if (!t.open(QIODevice::WriteOnly | QIODevice::Truncate))
             return;
-        t.write(QJsonDocument(root).toJson());
-        t.flush();
+        if (t.write(QJsonDocument(root).toJson()) < 0 || !t.flush()) {
+            t.close();
+            QFile::remove(tmp);
+            return; // 写失败必须放弃：下面的 remove+rename 会把原库替换成不存在的文件
+        }
     }
     QFile::remove(path); // Windows 上 rename 不覆盖已存在文件，先删目标
     QFile::rename(tmp, path);
@@ -197,7 +200,10 @@ void MediaLibrary::scan(const QString& dir)
 void MediaLibrary::removeEntry(const QString& path)
 {
     for (int i = 0; i < entries_.size(); ++i) {
-        if (entries_[i].value("path").toString() == path) {
+        // 必须用 samePath 而非 ==：条目存的是原生分隔符（"C:\a\b.mp4"），
+        // 而调用方（QML 网格/播放器）可能传 FileDialog 风格的 "C:/a/b.mp4"，
+        // Windows 上还可能大小写不同。用 == 会导致"找得到（find 归一了）却删不掉"
+        if (samePath(entries_[i].value("path").toString(), path)) {
             const QString thumb = entries_[i].value("thumb").toString();
             if (!thumb.isEmpty())
                 QFile::remove(thumb);
@@ -265,8 +271,9 @@ void MediaLibrary::onProcFinished()
             emit entriesChanged();
         }
         stage_ = Stage::Thumb;
-        const double at = find(curPath_)
-            ? find(curPath_)->value("duration").toDouble() * 0.3 : 0;
+        // 一次 find 复用：既取回条目指针算 -ss 位置，又避免重复 O(n) 线性扫描
+        auto* e = find(curPath_);
+        const double at = e ? e->value("duration").toDouble() * 0.3 : 0;
         proc_->start(ffmpeg_, { "-y", "-v", "quiet",
             "-ss", QString::number(at), "-i", curPath_,
             "-frames:v", "1", "-vf", "scale=320:-2", curThumb_ });

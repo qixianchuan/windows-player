@@ -1,4 +1,4 @@
-#include "VideoRhiItem.h"
+﻿#include "VideoRhiItem.h"
 
 #include <QFile>
 #include <cstdio>
@@ -26,6 +26,13 @@ void VideoRhiItem::presentYuv(const uint8_t* const src[3], const int stride[3],
     // GPU 路径到底有没有收到帧（有它=帧到了渲染端，问题在 QML 层或着色器）
     if (!firstFrameLogged_.exchange(true))
         fprintf(stderr, "[rhi] 首帧 YUV %dx%d -> GPU 直渲路径激活\n", w, h);
+    // 尺寸非法直接拒收：下面的 memcpy 会按 stride×行高读满整块，
+    // 负 stride 或空指针会立刻越界。正常路径由内核保证是 YUV420P 正尺寸
+    if (!src || !src[0] || !src[1] || !src[2] || w <= 0 || h <= 0
+        || stride[0] <= 0 || stride[1] <= 0 || stride[2] <= 0) {
+        fprintf(stderr, "[rhi] presentYuv 参数非法（%dx%d），丢帧\n", w, h);
+        return;
+    }
     {
         QMutexLocker lk(&mu_);
         pending_.valid = true;
@@ -162,9 +169,21 @@ void VideoRhiRenderer::rebuildPipeline(QRhiRenderTarget* rt)
     const QShader vs = loadQsb(":/shaders/app/shaders/yuv.vert.qsb");
     const QShader fs = loadQsb(":/shaders/app/shaders/yuv.frag.qsb");
     if (!vs.isValid() || !fs.isValid()) {
-        fprintf(stderr, "[rhi] shader 无效，回退 RGB 路径\n");
+        // 失败时不能就此固化：函数开头已把 texSize_ 写成新尺寸，
+        // render() 的重建条件（texSize_ != 帧尺寸）随即为假 → 永不重试 → 永久黑屏。
+        // 清回空尺寸让下一帧重进本函数，再用 pipelineRetry_ 节流避免每帧重建纹理
+        constexpr int kMaxRetries = 30; // ~0.5s@60fps，足够覆盖资源异步就绪
+        if (++pipelineRetry_ <= kMaxRetries) {
+            texSize_ = {};
+            return;
+        }
+        fprintf(stderr, "[rhi] shader 连续 %d 次不可用，放弃本片 GPU 路径（保持黑屏）\n",
+                pipelineRetry_);
+        // 放弃后仍要清空 texSize_，否则下面每帧都会进本函数做无谓的纹理重建
+        texSize_ = {};
         return;
     }
+    pipelineRetry_ = 0; // 重建成功，重置节流计数
     QRhiVertexInputLayout inputLayout;
     inputLayout.setBindings({ { 4 * sizeof(float) } });
     inputLayout.setAttributes({
@@ -230,6 +249,7 @@ void VideoRhiRenderer::initialize(QRhiCommandBuffer* cb)
         texSize_ = {};
         texSubSize_ = {};
         subLogged_ = false;
+        pipelineRetry_ = 0; // 新 RHI 下资源全部重建，重试节流归零
     }
     if (!vbuf_) {
         vbuf_ = rhi_->newBuffer(QRhiBuffer::Immutable, QRhiBuffer::VertexBuffer, sizeof(kQuad));
@@ -259,6 +279,13 @@ void VideoRhiRenderer::render(QRhiCommandBuffer* cb)
     QRhiResourceUpdateBatch* batch = rhi_->nextResourceUpdateBatch();
 
     if (texSize_ != QSize(frame_.w, frame_.h)) {
+        // pipelineRetry_ 超限 = 已确认 shader 不可用，不再重试（否则每帧重建纹理）
+        if (pipelineRetry_ > 30) {
+            cb->beginPass(renderTarget(), QColor(0.f, 0.f, 0.f, 1.f),
+                          QRhiDepthStencilClearValue(1.f, 0), batch);
+            cb->endPass();
+            return;
+        }
         rebuildPipeline(renderTarget());
         framesUploaded_ = false;
         if (!pipeline_) { // shader 缺失等致命情况：不再尝试，QML 侧由 renderMode 兜底

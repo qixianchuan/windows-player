@@ -1,4 +1,4 @@
-#include "PlayerController.h"
+﻿#include "PlayerController.h"
 #include "UpdateChecker.h" // R56：离线包 info.txt 版本号
 
 #include <core/ClipExporter.h> // R30：片段截取（src/ 根已在 include 路径）
@@ -39,11 +39,24 @@ QJsonObject readJson(const QString& name)
     return QJsonDocument::fromJson(f.readAll()).object();
 }
 
+// 原子落盘：先写 .tmp 再 rename。直接 Truncate 覆盖的话，进程在写到一半被杀
+// （崩溃/断电/任务管理器结束）会留下半截 JSON——而 settings.json 是全部设置的
+// 唯一真值源，读回时 QJsonDocument::fromJson 失败会静默返回空对象，等于用户设置全丢。
+// 口径与 writeBookmarks 保持一致（Windows 上 rename 不覆盖，必须先 remove 旧的）。
 void writeJson(const QString& name, const QJsonObject& o)
 {
-    QFile f(dataDir().filePath(name));
-    if (f.open(QIODevice::WriteOnly | QIODevice::Truncate))
-        f.write(QJsonDocument(o).toJson());
+    const QString p = dataDir().filePath(name);
+    QFile f(p + ".tmp");
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        return;
+    if (f.write(QJsonDocument(o).toJson()) < 0 || !f.flush()) {
+        f.close();
+        QFile::remove(p + ".tmp");
+        return; // 写失败就放弃：否则下面的 remove+rename 会把原文件换成不存在的
+    }
+    f.close();
+    QFile::remove(p);
+    QFile::rename(p + ".tmp", p);
 }
 
 } // namespace
@@ -55,7 +68,7 @@ PlayerController::PlayerController(QObject* parent)
         // 非 YUV420P 走 RGB 路径（QML Image），GPU item 休眠
         if (renderMode_.exchange(0) != 0)
             emit renderModeChanged();
-        image_provider_.updateFrame(rgb, w, h);
+        video_sink_.publish(rgb, w, h);
         emit frameReady();
         emit positionChanged();
         updateSubtitle(player_.position()); // R3：视频线程上换字幕行
@@ -708,8 +721,11 @@ void writeBookmarks(const QJsonObject& root)
     QFile f(p + ".tmp");
     if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate))
         return;
-    f.write(QJsonDocument(root).toJson());
-    f.flush();
+    if (f.write(QJsonDocument(root).toJson()) < 0 || !f.flush()) {
+        f.close();
+        QFile::remove(p + ".tmp");
+        return;
+    }
     f.close();
     QFile::remove(p); // Windows rename 不覆盖，先删
     QFile::rename(p + ".tmp", p);
@@ -2099,8 +2115,11 @@ static bool acquireShutdownPrivilege()
     tp.PrivilegeCount = 1;
     tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
     const BOOL ok = AdjustTokenPrivileges(tok, FALSE, &tp, sizeof(tp), nullptr, nullptr);
+    // GetLastError() 必须在 CloseHandle **之前**取：成功关闭句柄会把 last error
+    // 重置成 0，ERROR_NOT_ALL_ASSIGNED 会被吞掉，于是"权限没给上"被误判成成功
+    const DWORD err = ok ? GetLastError() : ERROR_SUCCESS;
     CloseHandle(tok);
-    return ok && GetLastError() != ERROR_NOT_ALL_ASSIGNED;
+    return ok && err != ERROR_NOT_ALL_ASSIGNED;
 }
 
 void PlayerController::fireShutdownAction()
@@ -2500,9 +2519,15 @@ void PlayerController::enforcePreviewCacheLimit()
     if (total <= kLimit)
         return;
     qint64 freed = 0;
+    // 正在抽帧的目标文件不能删：ffmpeg 正在往那个路径写，删掉会让本次预览
+    // 白抽（且下次请求因 pending 已清而重新排队，浪费一次子进程）
+    const QString inFlight = previewLastPath_;
     for (const QFileInfo& fi : files) { // Time 排序：最旧在前，逐个删
         if (total - freed <= kTarget)
             break;
+        if (!inFlight.isEmpty() &&
+            QDir::toNativeSeparators(fi.absoluteFilePath()) == QDir::toNativeSeparators(inFlight))
+            continue;
         freed += fi.size();
         QFile::remove(fi.absoluteFilePath());
     }
@@ -2521,6 +2546,11 @@ void PlayerController::pumpPreview()
                 emit previewTickChanged();
                 ++previewTick_; // 与信号同发：QML 读到的已是新值
             }
+            // 关键：从 pending 集合里摘掉本次的 key。不摘的话这个集合只增不减
+            // （浏览媒体库几小时可累积上千项），而且该 key 会被永久标记为
+            // "正在抽"——缓存被 R44 淘汰后再也请求不回来，预览永远空白
+            if (!previewCurKey_.isEmpty())
+                previewPending_.remove(previewCurKey_);
             previewCurKey_.clear();
             previewLastPath_.clear();
             pumpPreview();
@@ -2660,6 +2690,79 @@ void PlayerController::setDanmakuBlockWords(const QString& v)
     // 词表在这里解析一次：每 100ms 的弹幕推进循环不该反复解析同一份原文
     dmBlockList_ = core::DanmakuFilter::parseWords(v.toStdString());
     emit danmakuSettingsChanged();
+    saveAllState();
+}
+
+// ---- R40：界面文案字典（原 QML 单例 Lang.tr）----
+// 英文模式下的查找顺序：<exe目录>/lang/en.json（用户可自改自译）→ 内置表 → 原串。
+// 外部包在 setLangEn 时重读（语言切换是低频操作；换来"改 json 即时生效"的行为）
+namespace {
+
+// R40：内置中→英字典（原 QML 单例 Lang.qml 的 map，迁移到 C++ 侧）。
+// 之所以不在 QML：Qt 6.8.3 + 本机构建下 pragma Singleton 的 JS 函数不可用。
+// 用户扩充走 <exe目录>/lang/en.json（setLangEn 时重读，改完热切即生效）
+const QHash<QString, QString>& langMap()
+{
+    static const QHash<QString, QString> m = {
+        // 通用
+        { "确定", "OK" }, { "取消", "Cancel" }, { "关闭", "Close" }, { "清空", "Clear all" },
+        { "打开视频开始播放\n拖拽文件进窗口 / Ctrl+O 打开文件",
+          "Open a video to start\nDrag files here / Ctrl+O to open" },
+        // 控制栏
+        { "播放/暂停", "Play/Pause" }, { "上一集", "Previous" }, { "下一集", "Next" },
+        { "音轨", "Audio" }, { "字幕轨", "Subtitles" }, { "章节", "Chapters" },
+        { "全屏", "Fullscreen" }, { "设置", "Settings" },
+        // 设置页
+        { "关于", "About" }, { "播放", "Playback" }, { "画面", "Video" }, { "键位", "Hotkeys" },
+        { "字幕", "Subtitles" }, { "弹幕显示", "Danmaku" }, { "音频输出", "Audio Output" },
+        { "弹弹play（弹幕匹配）", "DanDanPlay (danmaku match)" },
+        { "亮色主题", "Light theme" }, { "强调色", "Accent" },
+        { "硬件加速解码（D3D11VA，换片后生效）",
+          "Hardware decoding (D3D11VA, applies after reopen)" },
+        { "播放列表循环", "Loop playlist" },
+        { "启动时检查更新", "Check updates at startup" },
+        { "亮度", "Brightness" }, { "对比度", "Contrast" },
+        { "饱和度", "Saturation" }, { "色温", "Temperature" },
+        { "字号", "Size" }, { "延迟", "Delay" },
+        { "恢复默认键位", "Reset hotkeys" }, { "改", "Edit" },
+        { "windows-player 1.0.0 — 自研内核(C++/FFmpeg/SDL2) + Qt QML 界面",
+          "windows-player 1.0.0 — self-built core (C++/FFmpeg/SDL2) + Qt QML UI" },
+        // 播放列表/媒体库
+        { "清空最近记录", "Clear recent" },
+        { "选择视频文件夹", "Choose a video folder" },
+        { "已截图：%1", "Screenshot saved: %1" }, { "截图失败", "Screenshot failed" },
+        { "字幕已加载", "Subtitle loaded" },
+        { "界面语言", "Language" },
+    };
+    return m;
+}
+
+} // namespace
+
+QString PlayerController::langText(const QString& zh) const
+{
+    if (!langEn_)
+        return zh;
+    const QString hit = langExternal_.value(zh);
+    if (!hit.isEmpty())
+        return hit;
+    return langMap().value(zh, zh);
+}
+
+void PlayerController::setLangEn(bool on)
+{
+    langEn_ = on;
+    // 重读外部语言包：改 json 后热切即生效，无需重启
+    langExternal_.clear();
+    if (on) {
+        QFile f(QCoreApplication::applicationDirPath() + "/lang/en.json");
+        if (f.open(QIODevice::ReadOnly)) {
+            const QJsonObject o = QJsonDocument::fromJson(f.readAll()).object();
+            for (auto it = o.begin(); it != o.end(); ++it)
+                langExternal_.insert(it.key(), it.value().toString());
+        }
+    }
+    emit langChanged();
     saveAllState();
 }
 

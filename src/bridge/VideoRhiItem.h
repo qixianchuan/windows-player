@@ -1,4 +1,4 @@
-// VideoRhiItem.h — GPU YUV 渲染（R5）+ libass 字幕叠加（R25）：QQuickRhiItem 子类
+﻿// VideoRhiItem.h — GPU YUV 渲染（R5）+ libass 字幕叠加（R25）：QQuickRhiItem 子类
 // 数据流：视频线程 presentYuv()/presentSubtitle() 深拷贝 → item 缓冲（gui 线程锁）→
 //        renderer::synchronize() 渲染线程同步点取走 → render() 上传纹理 + shader 合成
 #pragma once
@@ -74,6 +74,26 @@ private:
 // 渲染线程对象：全部 RHI 资源归属这里
 class VideoRhiRenderer : public QQuickRhiItemRenderer
 {
+public:
+    // RHI 资源必须显式释放。缺了这个析构，engine 销毁时这批 QRhiTexture/Buffer/
+    // Pipeline/SRB 全部泄漏（渲染线程创建、无人 delete）——反复开关窗口会持续
+    // 吃掉显存与堆，最终在退出期表现为 0xc0000374 堆损坏。
+    // 析构由 Qt 保证在渲染线程执行（QQuickRhiItem 的生命周期契约），
+    // 且 delete QRhiResource 时其析构会自动 destroy，无需手工 destroy()
+    ~VideoRhiRenderer() override
+    {
+        for (auto& t : tex_)
+            if (t) { t->destroy(); delete t; t = nullptr; }
+        if (texSub_) { texSub_->destroy(); delete texSub_; texSub_ = nullptr; }
+        if (pipeline_) { delete pipeline_; pipeline_ = nullptr; }
+        if (pipelineSub_) { delete pipelineSub_; pipelineSub_ = nullptr; }
+        if (srb_) { delete srb_; srb_ = nullptr; }
+        if (srbSub_) { delete srbSub_; srbSub_ = nullptr; }
+        if (sampler_) { delete sampler_; sampler_ = nullptr; }
+        if (vbuf_) { delete vbuf_; vbuf_ = nullptr; }
+        if (ubuf_) { delete ubuf_; ubuf_ = nullptr; }
+    }
+
 protected:
     void initialize(QRhiCommandBuffer* cb) override;
     void synchronize(QQuickRhiItem* item) override;
@@ -92,6 +112,10 @@ private:
     std::array<QRhiTexture*, 3> tex_ = {nullptr, nullptr, nullptr};
     QSize texSize_;
     bool framesUploaded_ = false;
+    // shader 资源缺失导致重建失败时的重试节流：每帧重试会不停 new/destroy
+    // 三张纹理（4K 下每帧几 MB 的显存抖动）。留出窗口让资源有机会就绪，
+    // 超窗仍未成功就放弃（黑屏 + 日志已说明原因，总好过每帧重建）
+    int pipelineRetry_ = 0;
     QRhiSampler* sampler_ = nullptr;
     QRhiBuffer* vbuf_ = nullptr;
     QRhiBuffer* ubuf_ = nullptr;

@@ -1,4 +1,4 @@
-#include "DanmakuClient.h"
+﻿#include "DanmakuClient.h"
 
 #include <QCryptographicHash>
 #include <QFile>
@@ -33,7 +33,7 @@ QString DanmakuClient::signHeaders(const QString& ts) const
 }
 
 void DanmakuClient::sendRequest(const QString& method, const QString& path,
-                                const QByteArray& body)
+                                const QByteArray& body, quint64 gen)
 {
     const QString ts = QString::number(QDateTime::currentSecsSinceEpoch());
     QNetworkRequest req{ QUrl(baseUrl_ + path) };
@@ -46,8 +46,15 @@ void DanmakuClient::sendRequest(const QString& method, const QString& path,
     QNetworkReply* reply = (method == "POST")
         ? nam_.post(req, body)
         : nam_.get(req, body); // GET with body：弹弹play 部分接口用 GET+body
-    connect(reply, &QNetworkReply::finished, this, [this, reply] {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, gen] {
         reply->deleteLater();
+        // 换片后旧请求的迟到响应必须丢弃：连播/快速切片的场景下，
+        // 上一集的弹幕会覆盖当前集的 danmaku_（用户看到"播 A 显示 B"）
+        if (gen != generation_) {
+            fprintf(stderr, "[danmaku] 丢弃过期响应（gen %llu，当前 %llu）\n",
+                    (unsigned long long)gen, (unsigned long long)generation_);
+            return;
+        }
         if (reply->error() != QNetworkReply::NoError) {
             fprintf(stderr, "[danmaku] 请求失败: %s\n",
                     reply->errorString().toUtf8().constData());
@@ -57,7 +64,6 @@ void DanmakuClient::sendRequest(const QString& method, const QString& path,
         const auto doc = QJsonDocument::fromJson(reply->readAll());
         const auto obj = doc.object();
         const bool ok = obj.value("success").toBool(false);
-        fprintf(stderr, "[danmaku] 响应 success=%d\n", (int)ok);
 
         // match 响应：matches[] 含 episodeId/animeTitle/episodeTitle
         if (obj.contains("matches")) {
@@ -68,7 +74,7 @@ void DanmakuClient::sendRequest(const QString& method, const QString& path,
                 emit matchResult(m.value("animeTitle").toString(),
                                  m.value("episodeTitle").toString(), true);
                 sendRequest("GET", QString("/api/v2/comment/%1?withRelated=true&chConvert=1")
-                                       .arg(epId), {});
+                                       .arg(epId), {}, gen);
                 return;
             }
             emit matchResult(QString(), QString(), false);
@@ -87,9 +93,9 @@ void DanmakuClient::sendRequest(const QString& method, const QString& path,
                 d.t = p[0].toDouble();
                 d.text = c.value("m").toString();
                 d.color = p[2].toInt();
-                // R26：p[1] 是模式（1-3 滚动 / 4 底部 / 5 顶部 / 6 逆向 / 7-8 高级）
-                if (p.size() >= 2)
-                    d.mode = p[1].toInt();
+                // R26：p[1] 是模式（1-3 滚动 / 4 底部 / 5 顶部 / 6 逆向 / 7-8 高级）。
+                // 上面已保证 p.size() >= 3，p[1] 必然存在
+                d.mode = p[1].toInt();
                 if (!d.text.isEmpty())
                     danmaku_.append(d);
             }
@@ -116,28 +122,49 @@ QString DanmakuClient::fileHash16M(const QString& path, QString* err)
     return QString::fromLatin1(h.result().toHex());
 }
 
+void DanmakuClient::matchAsync(const QString& videoPath, const QString& fileName,
+                                qint64 fileSize, quint64 gen)
+{
+    // 哈希计算放到线程池：同步读 16MB 阻塞 GUI 线程（本地 SSD ~30ms，
+    // 机械盘/网络盘可达数百 ms），表现为打开文件瞬间的界面卡顿
+    auto* task = QRunnable::create([this, videoPath, fileName, fileSize, gen] {
+        QString err;
+        const QString hash = fileHash16M(videoPath, &err);
+        if (hash.isEmpty()) {
+            fprintf(stderr, "[danmaku] %s\n", err.toUtf8().constData());
+            return;
+        }
+        // 换片后算完的哈希直接丢弃（世代号已变），不发请求
+        if (gen != generation_)
+            return;
+        const QJsonObject body{
+            { "fileName", fileName },
+            { "fileHash", hash },
+            { "fileSize", (double)fileSize },
+            { "matchMode", "hashAndFileName" },
+        };
+        fprintf(stderr, "[danmaku] match: %s hash=%s size=%lld\n",
+                fileName.toUtf8().constData(), hash.toUtf8().constData(),
+                (long long)fileSize);
+        // sendRequest 会碰 nam_（QObject，非线程安全），必须回主线程发起
+        QMetaObject::invokeMethod(this, [this, gen, body] {
+            if (gen != generation_)
+                return;
+            sendRequest("POST", "/api/v2/match",
+                        QJsonDocument(body).toJson(QJsonDocument::Compact), gen);
+        }, Qt::QueuedConnection);
+    });
+    QThreadPool::globalInstance()->start(task);
+}
+
 void DanmakuClient::matchAndFetch(const QString& videoPath)
 {
+    // 换片即作废旧链路的在途请求（世代号自增）
+    ++generation_;
     if (!configured()) {
         fprintf(stderr, "[danmaku] 未配置 AppId/Secret，跳过匹配\n");
         return;
     }
-    QString err;
-    const QString hash = fileHash16M(videoPath, &err);
-    if (hash.isEmpty()) {
-        fprintf(stderr, "[danmaku] %s\n", err.toUtf8().constData());
-        return;
-    }
     const QFileInfo fi(videoPath);
-    const QJsonObject body{
-        { "fileName", fi.fileName() },
-        { "fileHash", hash },
-        { "fileSize", (double)fi.size() },
-        { "matchMode", "hashAndFileName" },
-    };
-    fprintf(stderr, "[danmaku] match: %s hash=%s size=%lld\n",
-            fi.fileName().toUtf8().constData(), hash.toUtf8().constData(),
-            (long long)fi.size());
-    sendRequest("POST", "/api/v2/match",
-                QJsonDocument(body).toJson(QJsonDocument::Compact));
+    matchAsync(videoPath, fi.fileName(), fi.size(), generation_);
 }
