@@ -826,9 +826,35 @@ $env:SDL_AUDIODRIVER="dummy"; $env:WP_QUIT_AFTER="6"
 
 ### 9.3 GUI 冒烟在 CI 上能不能跑
 
-Windows runner 通常没有交互式桌面会话，但 Qt 的 `windows` 平台插件不依赖
-X11 —— 窗口能创建、能渲染（无 GPU 时走 WARP 软渲染）。因此 GUI 阶段在
-Windows runner 上可以正常执行。
+**实测结论：可以。** 以下是验证过程，不是推断。
+
+Qt6 Quick 的 RHI 后端按 D3D11 → D3D12 → Vulkan → OpenGL 顺序回退。
+最后那级 OpenGL 在 Qt 官方二进制包里不可用（缺 `opengl32sw.dll`，
+即 Qt 的 Mesa llvmpipe 软件实现；该文件不随官方包分发，windeployqt 也不部署）。
+
+于是这里存在一个看似真实的隐患：无 GPU 的 runner 会回退到 OpenGL 然后失败。
+用 `QT_QUICK_BACKEND=opengl` 强制走那一级实测：
+
+```
+exit=0
+[rhi] 首帧 YUV 640x360 -> GPU 直渲路径激活
+```
+
+**Qt 在 OpenGL 失败后继续回退到 D3D11 并成功** —— 那行
+`Could not create scene graph context for backend 'opengl'` 只是
+一次尝试失败的记录，不是终局。D3D11 在无 GPU 时走 WARP
+（`d3d11.dll` 由 Windows 系统提供），实测可用。
+
+DLL 依赖实测：`d3d11.dll` / `dxgi.dll` / `d3dcompiler_47.dll` /
+`opengl32.dll` 全部由 Windows 系统提供，runner 上必然存在。
+
+**另一个结论：不建议显式 `setGraphicsApi(Direct3D11)` 锁定后端。**
+它防的是 Qt 已经处理好的情况，会挡住 Qt 在更合适场景下的自主选择。
+（曾写过这个"修复"，实测发现无效后撤回。）
+
+Windows runner 通常没有交互式桌面会话，但 Qt 的 `windows` 平台插件
+不依赖 X11 —— 窗口能创建、能渲染。因此 GUI 阶段在 Windows runner
+上可以正常执行。
 
 若 runner 环境确实无法创建窗口（例如策略限制），设置：
 

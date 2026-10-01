@@ -620,6 +620,49 @@ Item {
 
 ---
 
+### 12.7 "看起来对"的假设要用实测推翻（本轮实例）
+
+验证 CI 上"无 GPU runner 能否跑 GUI 冒烟"时，遇到一个读起来非常真实的隐患：
+
+    Qt6 Quick 的 RHI 后端按 D3D11 -> D3D12 -> Vulkan -> OpenGL 顺序回退。
+    最后那级 OpenGL 在 Qt 官方二进制包里不可用 ——
+    缺 opengl32sw.dll（Qt 的 Mesa llvmpipe 软件实现），
+    该文件不随官方包分发，windeployqt 也不部署。
+
+    -> 推断：无 GPU 的 CI runner / 虚拟机 / 云桌面会回退到 OpenGL 然后失败
+    -> 写了"修复"：QQuickWindow::setGraphicsApi(QSGRendererInterface::Direct3D11)
+
+实测推翻：
+
+    $ QT_QUICK_BACKEND=opengl player-app.exe t3.mp4
+    exit=0
+    [rhi] 首帧 YUV 640x360 -> GPU 直渲路径激活
+
+Qt 在 OpenGL 失败后**继续回退到 D3D11 并成功**了。那行
+`Could not create scene graph context for backend 'opengl'`
+只是一次尝试失败的记录，不是终局。
+
+**教训**：这个假设的每一环都成立（回退链顺序对、opengl32sw.dll 确实缺、
+那行报错能稳定复现），只有"因此会失败"这一步是错的。
+这类缺陷的特点是**差最后一步的推理** —— 而那一步只能靠跑。
+
+**为什么不删掉这段记录**：如果不写"我实测过、结论相反"，
+下次有人（包括我自己）会重新推一遍、重新写一遍同样的无效修复。
+文档要能拦住"看起来该做但不用做"的事，而不只是记录做了什么。
+
+顺带确认的 DLL 事实：`d3d11.dll` / `dxgi.dll` / `d3dcompiler_47.dll` /
+`opengl32.dll` 全由 Windows 系统提供，runner 上必然存在；
+只有 `opengl32sw.dll` 是 Qt 私有且缺失 —— 而 Qt 的回退链让它无关紧要。
+
+**另一个同源教训**：环境变量（`QT_QUICK_BACKEND`）的优先级**高于**代码里的
+`setGraphicsApi()`。所以"锁定后端"这类改动即使有用，也挡不住用户环境里
+已有的变量；而排查时用环境变量去验证代码里的设置是否生效，会得到误导性结论
+（我第一次就误以为 `exit=0` 是锁定生效，其实是 Qt 换了后端）。
+
+**怎么验证代码里的设置是否生效**：不要用环境变量去试 ——
+改用日志（本项目靠 `[rhi] GPU 直渲路径激活` 这行确认确实拿到了 RHI）。
+
+
 ## 13. 堆损坏（0xC0000374）的定位流程
 
 > 2026-09-30 定位退出期堆损坏的完整过程。**先说结论：这个异常不走
