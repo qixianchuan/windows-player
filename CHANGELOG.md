@@ -5,7 +5,7 @@
 
 ## [Unreleased]
 
-第四轮全量 code review（2026-09-30）：分内核 / 桥接 / 应用三批推进，共修复 29 项，
+第四轮全量 code review（2026-09-30）：分内核 / 桥接 / 应用三批推进，共修复 30 项，
 均为修复，无新增用户功能。本轮最关键的发现是**应用在本环境启动即完全失效**，
 以及一个长期存在的退出期堆损坏。
 
@@ -26,6 +26,22 @@
   自定义底色被静默丢弃。已显式 `QQuickStyle::setStyle("Fusion")`。
 
 ### 修复
+
+- **色彩矩阵按分辨率猜，导致饱和色偏色**（静默失效，无告警）：渲染层一直用
+  `height >= 720 ? BT.709 : BT.601` 判断色彩空间，矩阵系数本身经核算完全正确
+  （与从 Kr/Kb 推导逐位吻合，中性色自检偏差 0.00），错的是**选择**。
+  会在两类真实内容上偏色：>=720p 的 BT.601 内容（老 DVD / 模拟录制 / 早期监控录屏）
+  被当成 709；<720p 的 BT.709 内容（网络小视频 / 竖屏短视频）被当成 601。
+  实测饱和色偏差最大 39/255（15%），中性色 0 —— 灰色和肤色正常，只有高饱和区域偏，
+  所以第一眼看不出来，看久了只觉得"发闷/发艳"。
+  本仓全部测试素材的 `color_space` 都是 `unknown`，本地怎么测都发现不了。
+  现改为 `VideoPlayer::open()` 读 `codecpar->color_space` / `color_range`，
+  经 `colorMatrix()` / `fullRange()` 透传到 `presentYuv()`，
+  元数据优先、未标注仍按分辨率兜底（保留旧行为不引入回归）。
+  验证：用 ffmpeg 重封装造带 bt709 元数据的样本，运行后打印
+  `[video] 色彩矩阵：BT.709（来自流元数据）`。
+
+
 
 - **快捷键录制功能整体失效**（守卫脚本首日抓到）：`Keys.onPressed` 原挂在 `ApplicationWindow` 上，而 `ApplicationWindow` 不是 `Item`，附加属性附着必然跳过（引擎报 `Could not attach Keys property ... is not an Item`）。设置里点「改」后按任何键都无反应，捕获状态卡住不退出。已移至铺满窗口的 `Item videoStage` 并加 `focus: true`。常规快捷键因 R35 已迁至 `Shortcut`（基于窗口、不需要 Item）而一直可用，恰好掩盖了这个洞。
 - **CI 门禁缺少 QML 运行时判据**：新增 `scripts/ci-check.ps1`，同时检查进程退出码与 stderr 中的 QML 错误 —— 后者才能抓住「跑起来了但功能不对」（配色静默失效、附加属性附着失败）。已实测可复现拦截：注入 `Frame.color` 后应用 `exit=-1`，守卫报出首条根因 `Cannot assign to non-existent property "color"`。

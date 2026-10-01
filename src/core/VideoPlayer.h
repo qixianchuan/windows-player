@@ -156,6 +156,12 @@ public:
     int hdrMode() const { return hdr_mode_; }
     // R54：HDR 白点（nits，0=未知）——MaxCLL 优先、mastering max_luminance 兜底，tonemap 用
     int maxLum() const { return max_lum_; }
+    // 色彩矩阵（0=流未标注，由渲染层按分辨率兜底；709 / 601）——YUV→RGB 用。
+    // 此前渲染层一律按帧高猜，>=720p 当 709。这会在两类真实内容上偏色：
+    // 高分辨率的 601 片子（老 DVD / 录屏）与低分辨率的 709 片子（网络短视频）。
+    int colorMatrix() const { return matrix_; }
+    // 色域范围（false=limited 16-235，true=full 0-255）——着色器展开用
+    bool fullRange() const { return full_range_; }
     // R58：音轨延迟（秒）——音画不同步补偿，正=音频推迟；实时生效（atomic）
     void set_audio_delay(double d) { audio_delay_.store(std::clamp(d, -5.0, 5.0)); }
     double audio_delay() const { return audio_delay_.load(); }
@@ -219,6 +225,8 @@ private:
     int sub_stream_ = -1;      // 内挂字幕流（R4，可选）
     int hdr_mode_ = 0;         // R28：0=SDR 1=PQ(HDR10) 2=HLG（open 时从 color_trc 判定）
     int max_lum_ = 0;          // R54：HDR 白点 nits（0=未知）——MaxCLL 优先，mastering 兜底
+  int matrix_ = 0;          // YUV→RGB 色彩矩阵：0=未标注（渲染层按分辨率兜底）/ 709 / 601
+  bool full_range_ = false; // true=full range(0-255)；false=limited(16-235，8bit 消费内容事实标准)
     std::atomic<double> audio_delay_{0.0}; // R58：音轨延迟（秒，>0=音频推迟=画面等它）——只影响同步比较，不改 position
     bool is_live_ = false;     // R34：直播流（无时长且输入不可 seek）
     double loop_a_ = -1.0, loop_b_ = -1.0; // R37：A-B 循环区间（秒；b<=0 未启用）

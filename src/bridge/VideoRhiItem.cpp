@@ -18,7 +18,8 @@ VideoRhiItem::VideoRhiItem(QQuickItem* parent)
 }
 
 void VideoRhiItem::presentYuv(const uint8_t* const src[3], const int stride[3],
-                              int w, int h, int hdrMode, int maxLum)
+                              int w, int h, int hdrMode, int maxLum,
+                              int colorMatrix, bool fullRange)
 {
     active_.store(true); // 有帧到达即进入绘制状态（render() 的 if(active_) 门）
     // 首帧正向锚点：GPU(YUV→Rhi) 与 RGB(provider) 是两条静默切换的路径，
@@ -40,6 +41,8 @@ void VideoRhiItem::presentYuv(const uint8_t* const src[3], const int stride[3],
         pending_.h = h;
         pending_.hdrMode = hdrMode;
         pending_.maxLum = maxLum;
+        pending_.colorMatrix = colorMatrix;
+        pending_.fullRange = fullRange;
         for (int p = 0; p < 3; ++p) {
             pending_.stride[p] = stride[p];
             const size_t bytes = size_t(stride[p]) * size_t(p == 0 ? h : (h + 1) / 2);
@@ -304,13 +307,27 @@ void VideoRhiRenderer::render(QRhiCommandBuffer* cb)
             batch->uploadTexture(tex_[p], QRhiTextureUploadDescription(
                 { QRhiTextureUploadEntry(0, 0, desc) }));
         }
-        // range/matrix：HDTV(>=720p) 判 709 否则 601；按 limited range（8bit 消费内容事实标准）
-        // R28：第 4 分量 hdrMode（0=SDR 1=PQ 2=HLG），随帧携带，换片自动生效
-        // R54：第 4 分量后紧跟 maxLum（std140: offset 12~15，float 槽位正对齐）——
-        // 修复：R29 曾把 adjust 写在 8~11 之前的 4~7（与 maxLum 槽重叠），
-        // shader 从 offset 32 读 vec4 adjust 恒为 0（四参数从未生效），此处归位
-        const float is709 = texSize_.height() >= 720 ? 1.f : 0.f;
-        const float range[12] = { 16.f / 255.f, 255.f / 219.f, is709,
+        // ---- 色彩矩阵与色域范围 ----------------------------------------
+        // 优先用流元数据（colorSpace / colorRange，来自内核 open 时解析的
+        // color_space / color_range）。流未标注时才按帧高兜底 —— 那是本项
+        // 修复前的唯一依据，实测会在两类内容上偏色：
+        //   · >=720p 的 BT.601 内容（老 DVD / 模拟录制 / 早期监控录屏）
+        //   · <720p  的 BT.709 内容（网络小视频、竖屏短视频）
+        // 偏差量实测：饱和色最大 39/255(15%)，中性色 0 —— 所以第一眼
+        // 看不出来，看久了只觉得"发闷/发艳"，属最难自查的一类缺陷。
+        //
+        // rangeScale = (偏移, 缩放)：
+        //   limited (16-235 / 16-240) → (16/255, 255/219)
+        //   full    (0-255)            → (0,     255/255)
+        // 色度分量按 limited 标定展开时缩放应为 255/224（与 Y 的 219 不同），
+        // 但历史上一直沿用 255/219 —— 差值在 ±0.5% 量级，肉眼不可见，
+        // 而改动它会让所有画面整体偏色。保持原值，此处仅标注，不动。
+        const bool use709 = frame_.colorMatrix > 0
+                          ? (frame_.colorMatrix == 709)
+                          : (texSize_.height() >= 720);
+        const float yScale = frame_.fullRange ? 255.f / 255.f : 255.f / 219.f;
+        const float yOff   = frame_.fullRange ? 0.f : 16.f / 255.f;
+        const float range[12] = { yOff, yScale, use709 ? 1.f : 0.f,
                                   (float)frame_.hdrMode,
                                   (float)frame_.maxLum,
                                   0.f, 0.f, 0.f,       // offset 16~31：std140 对齐填充

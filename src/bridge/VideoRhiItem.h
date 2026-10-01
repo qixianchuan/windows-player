@@ -26,7 +26,9 @@ public:
 
     // 视频线程调用：深拷贝一帧（YUV420 系平面），随后安排重绘
     void presentYuv(const uint8_t* const src[3], const int stride[3], int w, int h,
-                    int hdrMode = 0, int maxLum = 0);
+                    int hdrMode = 0, int maxLum = 0,
+                    // 色彩矩阵/色域范围来自流元数据（0=未标注时由渲染层按分辨率兜底）
+                    int colorMatrix = 0, bool fullRange = false);
 
     // R25：视频线程调用，喂一帧字幕位图（与视频帧同尺寸的**预乘 alpha** RGBA8）。
     // rgba 为 nullptr（或 w/h 非正）表示"该时刻无字幕"——不绘制字幕层即可，
@@ -51,6 +53,8 @@ private:
         bool valid = false;
         int w = 0, h = 0;
         int hdrMode = 0; // R28：0=SDR 1=PQ 2=HLG（随帧走，换片自动生效）
+        int colorMatrix = 0;   // 0=未标注（按分辨率兜底）/ 709 / 601
+        bool fullRange = false;// true=full(0-255) / false=limited(16-235)
         int maxLum = 0;  // R54：HDR 白点 nits（0=未知 → shader 按 1000 兜底）
         std::array<std::vector<uint8_t>, 3> planes;
         std::array<int, 3> stride = {0, 0, 0};

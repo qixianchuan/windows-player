@@ -620,6 +620,67 @@ Item {
 
 ---
 
+### 12.8 色彩矩阵靠"猜"——最安静的一类显示偏差
+
+第四轮 review 只查了"会不会崩/会不会泄漏"，没查"算得对不对"。
+补审渲染正确性时发现：`VideoRhiItem` 判断用哪套 YUV→RGB 矩阵，依据是
+
+```cpp
+const float is709 = texSize_.height() >= 720 ? 1.f : 0.f;
+```
+
+即**按分辨率猜色彩空间**。矩阵系数本身经核算完全正确（709/601 两套
+系数与从 Kr/Kb 推导的结果逐位吻合，中性色自检偏差 0.00），错的是**选择**。
+
+会在两类真实内容上偏色：
+
+| 内容 | 实际 | 被猜成 | 后果 |
+|---|---|---|---|
+| 老 DVD / 模拟录制 / 早期监控录屏（>=720p） | BT.601 | BT.709 | 整体偏亮、饱和度偏高 |
+| 网络小视频 / 竖屏短视频（<720p） | BT.709 | BT.601 | 整体偏暗、发闷 |
+
+**实测偏差**：饱和色最大 39/255（15%），中性色 0。
+灰色和肤色完全正常，只有红/绿/蓝/橙/青这类高饱和区域偏。
+
+为什么最难发现：
+
+1. **不崩溃、不报错、不打日志** —— 任何自动化检查都是绿的
+2. **第一眼看不出来** —— 中性色正确，大脑会忽略饱和色的偏差
+3. **本仓测试素材全部 `color_space=unknown`** —— 本地怎么测都发现不了，
+   只有真实用户文件（大多带元数据）才会触发
+4. 与其他"静默失效"同源：第四轮的配色失效、控件样式丢失都是这个形态
+
+修法：`VideoPlayer::open()` 读 `codecpar->color_space` / `color_range`，
+经 `colorMatrix()` / `fullRange()` 透传到 `presentYuv()`，
+渲染层**元数据优先、未标注才按分辨率兜底**（保留旧行为，不引入回归）。
+
+验证方式（这个可以复用）——用 ffmpeg 造带元数据的样本：
+
+```powershell
+# 1) 造一个普通样本（LGPL 包没有 libx264，用 mpeg4）
+ffmpeg -f lavfi -i "testsrc2=size=320x240:rate=10:duration=1" \
+       -c:v mpeg4 -q:v 2 -pix_fmt yuv420p out.mkv
+
+# 2) 重封装打上 bt709 标记（-c copy，不重编码；mkv 能保留 color metadata）
+ffmpeg -i out.mkv -c copy -color_primaries bt709 -color_trc bt709 \
+       -colorspace bt709 -color_range tv tagged.mkv
+
+# 3) 确认元数据真的进去了
+ffprobe -v error -select_streams v:0 -show_entries stream=color_space,color_range \
+        -of default=nw=1 tagged.mkv
+```
+
+第 2 步有坑：直接编码时给 mpeg4 传 `-colorspace bt709` 会被**丢弃**
+（`color_space=unknown`），必须用重封装。第 3 步不能省 ——
+不然你测了半天，其实元数据根本没写进去。
+
+修后实测：`[video] 色彩矩阵：BT.709（来自流元数据）` / `[video] 色域范围：limited`。
+
+**没有做成单元测试**：这个行为依赖 FFmpeg 解析真实流的元数据，
+构造测试流的开销大于收益。改为记录上面的验证方法 ——
+对这类"输入依赖真实文件特性"的修复，可复现的验证步骤比单测更有用。
+
+
 ### 12.7 "看起来对"的假设要用实测推翻（本轮实例）
 
 验证 CI 上"无 GPU runner 能否跑 GUI 冒烟"时，遇到一个读起来非常真实的隐患：

@@ -179,6 +179,52 @@ bool VideoPlayer::open(const std::string& path, std::string* err,
         fprintf(stderr, "[video] HDR 白点：%s nits\n",
                 max_lum_ > 0 ? std::to_string(max_lum_).c_str() : "未知（按 1000 兜底）");
 
+    // ---- 色彩矩阵（YUV→RGB 用哪个）与色域范围 ----------------------------
+    // 此前 VideoRhiItem 一律按帧高猜：>=720p 当 BT.709，否则 BT.601。
+    // 那个猜测在两类真实内容上会错：
+    //   · >=720p 的 BT.601 内容（老 DVD、模拟信号录制、早期监控录屏）
+    //   · <720p 的 BT.709 内容（网络小视频、竖屏短视频、手机拍摄后压的片子）
+    // 错的后果是**颜色偏但不崩溃**——饱和色偏差最大实测约 39/255(15%)，
+    // 中性色不受影响，所以肉眼第一眼未必察觉，看久了会觉得"发闷/发艳"。
+    // 这类缺陷没有任何告警，是最难被发现的一类。
+    //
+    // 优先读流元数据（codecpar->color_space）；未标注时退回按分辨率猜，
+    // 保持与此前一致的行为，不引入新回归。
+    matrix_ = 0; // 0=未确定
+    {
+        const int spFrame = (int)vst->codecpar->color_space;
+        const int spStream = (int)fmt_->streams[video_stream_]->codecpar->color_space;
+        const int sp = spFrame != AVCOL_SPC_UNSPECIFIED ? spFrame : spStream;
+        if (sp == AVCOL_SPC_BT709) {
+            matrix_ = 709;
+        } else if (sp == AVCOL_SPC_BT470BG || sp == AVCOL_SPC_SMPTE170M) {
+            matrix_ = 601;
+        } else if (sp == AVCOL_SPC_BT2020_NCL || sp == AVCOL_SPC_BT2020_CL) {
+            // BT.2020 是 HDR 的母版空间：hdr 路径里已由 bt2020To709() 收敛，
+            // 但 SDR 矩阵变换仍需要一组合适的基。709 是最接近的下限近似。
+            matrix_ = 709;
+            fprintf(stderr, "[video] 色彩空间 BT.2020 → 按 BT.709 矩阵渲染（HDR 路径另有色域收敛）\n");
+        } else {
+            matrix_ = 0; // 未标注：交给渲染层按分辨率兜底
+        }
+        if (matrix_ > 0)
+            fprintf(stderr, "[video] 色彩矩阵：BT.%d（来自流元数据）\n", matrix_);
+    }
+
+    // ---- 色域范围（limited/full）---------------------------------------
+    // shader 一直按 limited range 展开（16-235 / 16-240），这是 8bit 消费内容的
+    // 事实标准，绝大多数片子不标注也确实是 limited。但 full range（PC 录屏、
+    // 部分剪辑软件导出）会整体偏暗且对比不足。这里读元数据，缺失仍按 limited。
+    full_range_ = false;
+    {
+        const int rgFrame = (int)vst->codecpar->color_range;
+        const int rgStream = (int)fmt_->streams[video_stream_]->codecpar->color_range;
+        const int rg = rgFrame != AVCOL_RANGE_UNSPECIFIED ? rgFrame : rgStream;
+        full_range_ = (rg == AVCOL_RANGE_JPEG); // JPEG = full range
+        if (rg != AVCOL_RANGE_UNSPECIFIED)
+            fprintf(stderr, "[video] 色域范围：%s\n", full_range_ ? "full" : "limited");
+    }
+
     // R34：直播流判定——无时长且输入不可 seek（HLS live/直播推流）。
     // 点播网络流有 duration>0，不误伤；本地文件恒可 seek，也不误伤。
     is_live_ = fmt_->duration <= 0 &&
