@@ -1,9 +1,10 @@
-#include <QGuiApplication>
+﻿#include <QGuiApplication>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickWindow>
 #include <QtQml/QtQml>
 #include <QTimer>
+#include <QtQuickControls2/QQuickStyle> // R39：setStyle("Fusion")，见下方说明
 
 // R27：热插拔验证钩子要注入 SDL 音频设备事件，故引入 SDL 头。
 // SDL_MAIN_HANDLED 必须先定义：否则 SDL_main.h 会把本文件的 main 重命名为 SDL_main
@@ -12,6 +13,7 @@
 
 #include "bridge/MediaLibrary.h"
 #include "bridge/PlayerController.h"
+#include "bridge/Theme.h"
 #include "bridge/UpdateChecker.h"
 #include "bridge/VideoRhiItem.h"
 
@@ -68,8 +70,11 @@ LONG WINAPI wpCrashHandler(EXCEPTION_POINTERS* ep)
             if (HANDLE f = CreateFileW((const wchar_t*)dumpPath.utf16(), GENERIC_WRITE,
                                        0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
                 f != INVALID_HANDLE_VALUE) {
-                EXCEPTION_POINTERS ep2 = *ep; // 局部副本（handler 里 ep 指向的上下文仍有效，防御性拷贝）
-                MINIDUMP_EXCEPTION_INFORMATION mei = { GetCurrentThreadId(), &ep2, FALSE };
+                // ClientPointers=TRUE：告诉 MiniDumpWriteDump "异常上下文由我提供"，
+                // 传 FALSE 等于声明"没有异常上下文"——dump 里就没有 ExceptionRecord/
+                // 寄存器现场，只剩线程栈，WinDbg 打开后无法定位到崩溃指令那一帧
+                EXCEPTION_POINTERS ep2 = *ep;
+                MINIDUMP_EXCEPTION_INFORMATION mei = { GetCurrentThreadId(), &ep2, TRUE };
                 pWriteDump(GetCurrentProcess(), GetCurrentProcessId(), f,
                            static_cast<MINIDUMP_TYPE>(MiniDumpNormal | MiniDumpWithHandleData),
                            &mei, nullptr, nullptr);
@@ -176,14 +181,23 @@ public:
         auto* cd = reinterpret_cast<COPYDATASTRUCT*>(m->lParam);
         if (!cd || cd->dwData != kMagic)
             return false;
-        // 发送方写入 path.size()+1 个 wchar_t（含 null 终结符）；
-        // 若按 cbData/sizeof 整段读会把尾部 '\0' 带进 QString，导致续播键/最近列表匹配失败
+        // 载荷 = 以 '\0' 分隔的路径序列，末尾再加一个 '\0'（多选打开时不止一个文件；
+        // 早期实现只转发 argv[1]，资源管理器多选打开其余文件被静默丢弃）。
+        // 按 wchar_t 计数并去掉末尾那个空终结符
         const int nch = static_cast<int>(cd->cbData / sizeof(wchar_t));
-        const QString path = QString::fromWCharArray(
-            reinterpret_cast<const wchar_t*>(cd->lpData),
-            nch > 0 ? nch - 1 : 0);
-        fprintf(stderr, "[single] 收到转发文件: %s\n", path.toUtf8().constData());
-        controller_->open(path);
+        if (nch <= 0)
+            return false;
+        const QString blob = QString::fromWCharArray(
+            reinterpret_cast<const wchar_t*>(cd->lpData), nch);
+        QStringList paths = blob.split(QChar('\0'), Qt::SkipEmptyParts);
+        if (paths.isEmpty())
+            return false;
+        fprintf(stderr, "[single] 收到转发文件 %lld 个: %s\n",
+                (long long)paths.size(), paths.first().toUtf8().constData());
+        controller_->open(paths.first());
+        // 其余入列但不自动播放（与 WM_DROPFILES 同一口径：首个播、其余备选）
+        if (paths.size() > 1)
+            controller_->addToPlaylist(paths.mid(1));
         win_->show();
         win_->raise();
         win_->requestActivate();
@@ -577,6 +591,56 @@ public:
 
 #endif
 
+// 单实例转发用：在本进程所有顶层窗口里找 Qt 的主窗口。
+// 按类名"族"匹配（Qt6<digits>QWindowIcon / Qt<digits>QWindowIcon）而不是写死
+// 具体版本号——原实现硬编码 "Qt683QWindowIcon"，Qt 一升级类名就变，
+// 单实例转发会静默失效（双击文件开第二个实例，第一个窗口毫无反应）。
+// 顺带要求窗口可见：隐藏的 splash/工具窗口不该成为转发目标。
+// 注：EnumWindows 回调是无捕获要求的（Win32 直接调函数指针，不能有闭包状态），
+//     需要的可变状态一律经 LPARAM 透传。
+namespace {
+struct QtWindowSearchCtx { std::wstring cls; };
+
+// 类名形如 Qt683QWindowIcon：前缀 "Qt" + 若干数字 + "QWindowIcon"（结尾）
+bool looksLikeQtWindowClass(const std::wstring& cls)
+{
+    static const std::wstring kPrefix = L"Qt";
+    static const std::wstring kSuffix = L"QWindowIcon";
+    if (cls.size() <= kPrefix.size() + kSuffix.size())
+        return false;
+    if (cls.compare(0, kPrefix.size(), kPrefix) != 0)
+        return false;
+    if (cls.compare(cls.size() - kSuffix.size(), kSuffix.size(), kSuffix) != 0)
+        return false;
+    for (size_t i = kPrefix.size(); i < cls.size() - kSuffix.size(); ++i)
+        if (cls[i] < L'0' || cls[i] > L'9')
+            return false;
+    return true;
+}
+
+BOOL CALLBACK enumQtWindow(HWND w, LPARAM lp)
+{
+    auto* c = reinterpret_cast<QtWindowSearchCtx*>(lp);
+    if (!c->cls.empty() || !IsWindowVisible(w))
+        return TRUE; // 已找到 / 不可见，都继续枚举
+    wchar_t buf[256]{};
+    if (!GetClassNameW(w, buf, static_cast<int>(std::size(buf))))
+        return TRUE;
+    const std::wstring cls(buf);
+    if (looksLikeQtWindowClass(cls))
+        c->cls = cls;
+    return TRUE;
+}
+} // namespace
+
+static HWND FindWindowByQtClassFamily()
+{
+    QtWindowSearchCtx ctx;
+    if (!EnumWindows(&enumQtWindow, reinterpret_cast<LPARAM>(&ctx)) || ctx.cls.empty())
+        return nullptr;
+    return FindWindowW(ctx.cls.c_str(), nullptr);
+}
+
 int main(int argc, char* argv[])
 {
     // GUI 子系统下 stderr 重定向到文件是全缓冲，崩溃时尾部日志会丢失；
@@ -597,6 +661,12 @@ int main(int argc, char* argv[])
     QGuiApplication app(argc, argv);
     bootMark("qt-app"); // QGuiApplication：平台插件/DPI/字体初始化
     app.setOrganizationName("windows-player");
+    // 显式选 Fusion 风格：默认（Windows 11 上是 native 风格）不支持 background
+    // 定制，QML 里的 Frame/Slider 自定义底色被静默丢弃（"The current style does
+    // not support customization of this control"），控制栏与进度条外观全部走
+    // 主题默认值。QQuickStyle 属 QuickControls2 模块，这里用其静态方法的 C++
+    // 入口（Qt6: QQuickStyle::setStyle，在链接的 Qt6::QuickControls2 里）
+    QQuickStyle::setStyle(QStringLiteral("Fusion"));
 
 #ifdef Q_OS_WIN
     SetUnhandledExceptionFilter(wpCrashHandler); // R22 soak:崩溃栈自举
@@ -613,14 +683,26 @@ int main(int argc, char* argv[])
     const bool already_running = instance_mutex && GetLastError() == ERROR_ALREADY_EXISTS;
     if (already_running) {
         if (argc > 1) {
-            HWND hwnd = FindWindowW(L"Qt683QWindowIcon", nullptr);
+            // 首实例窗口定位：不能硬编码具体类名（"Qt683QWindowIcon" 里的 683
+            // 是 Qt 小版本，Qt 一升级类名就变，转发会静默失效）。按类名**族**匹配
+            // （各版本统一形如 Qt6<digits>QWindowIcon），对 Qt 升级免疫
+            HWND hwnd = FindWindowByQtClassFamily();
             if (hwnd) {
-                const std::wstring path = QString::fromLocal8Bit(argv[1]).toStdWString();
-                COPYDATASTRUCT cd{};
-                cd.dwData = FileForwardFilter::kMagic;
-                cd.cbData = static_cast<DWORD>((path.size() + 1) * sizeof(wchar_t));
-                cd.lpData = reinterpret_cast<PVOID>(const_cast<wchar_t*>(path.c_str()));
-                SendMessageW(hwnd, WM_COPYDATA, 0, reinterpret_cast<LPARAM>(&cd));
+                // 载荷：所有文件参数以 '\0' 分隔 + 末尾一个 '\0'。
+                // 原实现只转发 argv[1]——资源管理器多选打开（拖多个文件到 exe 图标）
+                // 时其余文件被静默丢弃，用户以为"程序只认一个文件"
+                std::wstring blob;
+                for (int i = 1; i < argc; ++i) {
+                    blob += QString::fromLocal8Bit(argv[i]).toStdWString();
+                    blob.push_back(L'\0');
+                }
+                if (!blob.empty()) {
+                    COPYDATASTRUCT cd{};
+                    cd.dwData = FileForwardFilter::kMagic;
+                    cd.cbData = static_cast<DWORD>(blob.size() * sizeof(wchar_t));
+                    cd.lpData = const_cast<wchar_t*>(blob.c_str());
+                    SendMessageW(hwnd, WM_COPYDATA, 0, reinterpret_cast<LPARAM>(&cd));
+                }
             } else {
                 fprintf(stderr, "[single] 首实例窗口未找到，放弃转发\n");
             }
@@ -636,22 +718,47 @@ int main(int argc, char* argv[])
     bootMark("controller"); // controller 构造：设置读回/设备枚举/媒体库句柄
     MediaLibrary library; // R15：媒体库
     UpdateChecker updater; // R24：更新检查（生命周期与 app 一致，QML 读开关/收提示）
+    // R39：主题对象（C++ context property）。原为 QML 单例 Theme.qml，但 Qt 6.8.3
+    // + 本机构建下 pragma Singleton 的属性读取返回 undefined——整屏 70+ 处
+    // "Unable to assign [undefined] to QColor"，配色静默全失效。改走 QObject 属性
+    Theme theme;
+    theme.setLight(controller.themeLight());
+    if (!controller.accentColor().isEmpty())
+        theme.setAccent(controller.accentColor());
+    // controller 侧的主题变更（设置页切换）实时同步到 Theme
+    QObject::connect(&controller, &PlayerController::themeChanged, &theme, [&controller, &theme] {
+        theme.setLight(controller.themeLight());
+        theme.setAccent(controller.accentColor());
+    });
 
-    QQmlApplicationEngine engine;
-    engine.addImageProvider(QLatin1String("videoframes"), controller.imageProvider());
-    engine.rootContext()->setContextProperty(QLatin1String("controller"), &controller);
-    engine.rootContext()->setContextProperty(QLatin1String("library"), &library);
-    engine.rootContext()->setContextProperty(QLatin1String("updater"), &updater);
-    // 命令行传视频路径则启动即播放（M1 无人值守验证用；界面仍可 FileDialog 打开）
-    engine.rootContext()->setContextProperty(
-        QLatin1String("startupFile"),
-        argc > 1 ? QString::fromLocal8Bit(argv[1]) : QString());
-    engine.loadFromModule("player", "Main");
+    QQmlApplicationEngine* engine = new QQmlApplicationEngine();
+    // 指针重载：QQmlEngine::addImageProvider(id, QQmlImageProviderBase*) 接管所有权
+    // （引擎析构时 delete 它）。VideoImageProvider 无状态、只持有指向
+    // controller.videoFrameSink() 的非拥有指针，因此"谁释放它"都安全
+    // —— 详见 VideoImageProvider.h 关于历史堆损坏的注释
+    engine->addImageProvider(QLatin1String("videoframes"),
+                             new VideoImageProvider(&controller.videoFrameSink()));
+    engine->rootContext()->setContextProperty(QLatin1String("controller"), &controller);
+    engine->rootContext()->setContextProperty(QLatin1String("Theme"), &theme);
+    engine->rootContext()->setContextProperty(QLatin1String("library"), &library);
+    engine->rootContext()->setContextProperty(QLatin1String("updater"), &updater);
+    // 命令行传视频路径则启动即播放（M1 无人值守验证用；界面仍可 FileDialog 打开）。
+    // 多选打开（资源管理器拖多个文件到 exe）时给的是列表，QML 侧取首个播放、
+    // 其余入列——与单实例转发的处理口径一致
+    {
+        QStringList startupFiles;
+        for (int i = 1; i < argc; ++i)
+            startupFiles << QString::fromLocal8Bit(argv[i]);
+        engine->rootContext()->setContextProperty(
+            QLatin1String("startupFile"),
+            startupFiles.isEmpty() ? QString() : startupFiles.first());
+        engine->rootContext()->setContextProperty(
+            QLatin1String("startupFiles"), startupFiles);
+    }
+    engine->loadFromModule("player", "Main");
     bootMark("qml-loaded"); // QML 编译缓存加载 + 全部 Component 实例化（通常是最大头）
-    if (engine.rootObjects().isEmpty())
-        return -1;
-    bootMark("window-ready"); // rootObjects 非空 = 主窗口可显示（含首帧合成前的最后一步）
-    // H4：app.exec() 返回前（engine/VideoRhiItem 仍存活时）先停内核、join 视频线程，
+    if (engine->rootObjects().isEmpty())
+        return -1;    // H4：app.exec() 返回前（engine/VideoRhiItem 仍存活时）先停内核、join 视频线程，
     // 杜绝局部变量逆序析构（engine 先亡、controller 后亡）窗口内视频线程回调已释放的 rhiItem_
     QObject::connect(&app, &QGuiApplication::aboutToQuit, &controller,
                      [&controller] { controller.shutdown(); });
@@ -681,56 +788,57 @@ int main(int argc, char* argv[])
 
 #ifdef Q_OS_WIN
     // R21-1：首实例安装 WM_COPYDATA 接收器（互斥量句柄故意不关，守住进程生命周期）
-    auto* main_win = qobject_cast<QQuickWindow*>(engine.rootObjects().first());
+    auto* main_win = qobject_cast<QQuickWindow*>(engine->rootObjects().first());
+    // ThumbBar / JumpList 用栈对象而非 static：**static 局部变量活到 main 返回**，
+    // 比栈上的 QGuiApplication app 更晚析构。ThumbBar 析构要调 COM
+    // （SetProgressState）、JumpList 的 ComPtr 也要 Release——那时 Qt 已析构、
+    // COM 状态不确定，表现为退出时 0xc0000374 堆损坏。栈对象按逆序析构，
+    // 它们在 app 之后声明 → 先于 app 销毁，COM 环境仍然有效
+    ThumbBar thumb_bar(&controller, main_win);
+    JumpList jump_list;
     if (main_win) {
         // R83：启用任务栏图标拖拽——shell 投递 WM_DROPFILES，经上方 FileForwardFilter
         // 走与第二实例转发同一套 open/入列/前置逻辑（QML DropArea 只覆盖窗口内拖入）
         DragAcceptFiles((HWND)main_win->winId(), TRUE);
-        static FileForwardFilter* forward_filter = nullptr;
-        forward_filter = new FileForwardFilter(&controller, main_win);
-        app.installNativeEventFilter(forward_filter);
+        // 过滤器不持有所有权语义需求，用 new 挂 app（进程级事件过滤器本就该活到 app 结束）
+        app.installNativeEventFilter(new FileForwardFilter(&controller, main_win));
 
         // R43：全局热键——注入主窗口 HWND（RegisterHotKey 目标），
         // WM_HOTKEY 经此过滤器分发回 controller（最小化时也生效）
         controller.setHotkeyWindow((HWND)main_win->winId());
-        static GlobalHotkeyFilter* hk_filter = nullptr;
-        hk_filter = new GlobalHotkeyFilter(&controller);
-        app.installNativeEventFilter(hk_filter);
+        app.installNativeEventFilter(new GlobalHotkeyFilter(&controller));
 
         // R21-2：任务栏缩略图按钮（上一集/播放暂停/下一集），随播放状态换图标
-        static ThumbBar* thumb_bar = nullptr;
-        thumb_bar = new ThumbBar(&controller, main_win);
-        app.installNativeEventFilter(thumb_bar);
-        if (thumb_bar->init((HWND)main_win->winId())) {
-            // thumb_bar 是 static 局部变量：不能被 lambda 捕获，直接引用即可
-            QObject::connect(&controller, &PlayerController::stateChanged, main_win, [&controller] {
-                thumb_bar->updatePlayIcon(controller.isPlaying(), controller.isPaused());
+        app.installNativeEventFilter(&thumb_bar);
+        if (thumb_bar.init((HWND)main_win->winId())) {
+            QObject::connect(&controller, &PlayerController::stateChanged, main_win,
+                             [&controller, &thumb_bar] {
+                thumb_bar.updatePlayIcon(controller.isPlaying(), controller.isPaused());
                 // R77：状态变化同步刷任务栏进度态（播放/暂停/停止）
-                thumb_bar->updateProgress(controller.isPlaying(), controller.isPaused(),
-                                          controller.position(), controller.duration());
+                thumb_bar.updateProgress(controller.isPlaying(), controller.isPaused(),
+                                         controller.position(), controller.duration());
             });
             // R77：进度跟随 positionChanged（50ms 高频——updateProgress 内部按 1s 节流）
-            QObject::connect(&controller, &PlayerController::positionChanged, main_win, [&controller] {
-                thumb_bar->updateProgress(controller.isPlaying(), controller.isPaused(),
-                                          controller.position(), controller.duration());
+            QObject::connect(&controller, &PlayerController::positionChanged, main_win,
+                             [&controller, &thumb_bar] {
+                thumb_bar.updateProgress(controller.isPlaying(), controller.isPaused(),
+                                         controller.position(), controller.duration());
             });
         }
 
         // R21-3：最近播放变化时重建跳列表（含启动时已有历史的一次初始重建）；
         // recentChanged = open() 成功的信号，取最新一条喂系统自动 Recent
         //（AppendCategory 被拒时的兜底，只要求进程 AppID）
-        static JumpList jump_list;
-        auto rebuild_jumplist = [&controller] { jump_list.rebuild(controller.recent()); };
-        rebuild_jumplist();
+        jump_list.rebuild(controller.recent());
         // 启动时命令行/QML Component.onCompleted 的 open() 早于下面的 connect，
         // 首条 Recent 在这里补喂（recent 里可能有已删除文件，喂到第一条存在的为止）
         for (const QString& p : controller.recent())
             if (JumpList::addRecentAuto(p)) break;
         // recentChanged 信号无参数：零参 lambda。
-        // [修复] 只捕获 &controller 与 static 的 jump_list——
-        // 不能按引用捕获栈上的 rebuild_jumplist：本块退出后它已销毁，
-        // 之后 EOF→换片→recentChanged 再触发就是悬空引用 → 段错误
-        QObject::connect(&controller, &PlayerController::recentChanged, main_win, [&controller] {
+        // 只捕获栈上仍存活的 &controller / &jump_list（两者都活到 main 返回，
+        // 比 main_win 更久——main_win 由 engine 持有，engine 析构更早）
+        QObject::connect(&controller, &PlayerController::recentChanged, main_win,
+                         [&controller, &jump_list] {
             const QStringList rec = controller.recent();
             if (!rec.isEmpty())
                 JumpList::addRecentAuto(rec.first());
@@ -741,7 +849,7 @@ int main(int argc, char* argv[])
 
     // M3 同步诊断：每 5s 打印视频 pts / 音频时钟 / 偏差（stderr）
     QTimer sync_timer;
-    QObject::connect(&sync_timer, &QTimer::timeout, [&controller] {
+    QObject::connect(&sync_timer, &QTimer::timeout, &controller, [&controller] {
         if (controller.isPlaying())
             fprintf(stderr, "[sync] video=%.3fs audio=%.3fs drift=%.3fs underruns=%llu dropped=%llu\n",
                     controller.position(), controller.audioClock(),
@@ -809,8 +917,8 @@ int main(int argc, char* argv[])
         const QStringList sp = shotStr.split(',');
         const int after = sp.value(0).toInt();
         const QString path = sp.value(1, "wp_shot.png");
-        if (after > 0 && !engine.rootObjects().isEmpty()) {
-            auto* win = qobject_cast<QQuickWindow*>(engine.rootObjects().first());
+        if (after > 0 && !engine->rootObjects().isEmpty()) {
+            auto* win = qobject_cast<QQuickWindow*>(engine->rootObjects().first());
             QTimer::singleShot(after * 1000, win, [win, path] {
                 const QImage img = win->grabWindow();
                 const bool ok = img.save(path);
@@ -830,11 +938,11 @@ int main(int argc, char* argv[])
 
     // WP_SEEK_STRESS=<次数>：每 200ms 随机 seek 一次（R8 稳定性压力测试）
     const QString stressStr = qEnvironmentVariable("WP_SEEK_STRESS");
-    if (!stressStr.isEmpty() && !engine.rootObjects().isEmpty()) {
+    if (!stressStr.isEmpty() && !engine->rootObjects().isEmpty()) {
         bool okS = false;
         const int stressN = stressStr.toInt(&okS);
         if (okS && stressN > 0) {
-            auto* win = qobject_cast<QQuickWindow*>(engine.rootObjects().first());
+            auto* win = qobject_cast<QQuickWindow*>(engine->rootObjects().first());
             auto* timer = new QTimer(win);
             auto* done = new int(0); // 引用语义计数（值捕获会让每次回调各拿一份拷贝）
             QObject::connect(timer, &QTimer::timeout, win, [&controller, timer, stressN, done]() {
@@ -862,7 +970,7 @@ int main(int argc, char* argv[])
     // 以及 underruns 增量。设备名写"默认"表示切回系统默认。
     // 例：WP_AUDIO_SWITCH="4:耳机 (2- Realtek(R) Audio)"
     const QString audioSwitch = qEnvironmentVariable("WP_AUDIO_SWITCH");
-    if (!audioSwitch.isEmpty() && !engine.rootObjects().isEmpty()) {
+    if (!audioSwitch.isEmpty() && !engine->rootObjects().isEmpty()) {
         const int colon = audioSwitch.indexOf(':');
         bool okD = false;
         const int delaySec = colon > 0 ? audioSwitch.left(colon).toInt(&okD) : -1;
@@ -891,8 +999,8 @@ int main(int argc, char* argv[])
     }
 
     // R27：WP_SETTINGS=1：启动后自动打开设置对话框（配合 WP_SHOT 截图核对设置页布局）
-    if (qEnvironmentVariable("WP_SETTINGS") == "1" && !engine.rootObjects().isEmpty()) {
-        if (auto* win = qobject_cast<QQuickWindow*>(engine.rootObjects().first())) {
+    if (qEnvironmentVariable("WP_SETTINGS") == "1" && !engine->rootObjects().isEmpty()) {
+        if (auto* win = qobject_cast<QQuickWindow*>(engine->rootObjects().first())) {
             // openSettings() 定义在 QML 根对象（ApplicationWindow）上，而它本身就是这个窗口
             QTimer::singleShot(900, win, [win]() {
                 QMetaObject::invokeMethod(win, "openSettings");
@@ -904,7 +1012,7 @@ int main(int argc, char* argv[])
     // 用来验证热插拔处理**不会误切**——真实的设备还在列表里，判定逻辑应当按兵不动。
     // （真拔设备需要物理条件，本机无法自动复现，故用注入事件压"假阳性"这一侧）
     const QString fakeRemove = qEnvironmentVariable("WP_AUDIO_FAKE_REMOVE");
-    if (!fakeRemove.isEmpty() && !engine.rootObjects().isEmpty()) {
+    if (!fakeRemove.isEmpty() && !engine->rootObjects().isEmpty()) {
         bool okF = false;
         const int fakeSec = fakeRemove.toInt(&okF);
         if (okF && fakeSec >= 0) {
@@ -930,7 +1038,7 @@ int main(int argc, char* argv[])
     // 用于对比循环前后进程私有字节/句柄数是否增长（FFmpeg/SDL 资源泄漏探测）。
     // 与 WP_QUIT_AFTER 联用：循环结束后优雅退出，外部脚本收首尾采样。
     const QString ocStr = qEnvironmentVariable("WP_OPENCLOSE");
-    if (!ocStr.isEmpty() && !engine.rootObjects().isEmpty()) {
+    if (!ocStr.isEmpty() && !engine->rootObjects().isEmpty()) {
         bool okO = false;
         const int ocN = ocStr.toInt(&okO);
         if (okO && ocN > 0 && !playlistStr.isEmpty()) {
@@ -963,11 +1071,11 @@ int main(int argc, char* argv[])
     // WP_QUIT_AFTER=<秒>：N 秒后走窗口 close 流程优雅退出（持久化/soak 验证用，
     // 必须经 close() 触发 QML onClosing——直接 quit() 会绕过保存逻辑）
     const QString quitStr = qEnvironmentVariable("WP_QUIT_AFTER");
-    if (!quitStr.isEmpty() && !engine.rootObjects().isEmpty()) {
+    if (!quitStr.isEmpty() && !engine->rootObjects().isEmpty()) {
         bool okQ = false;
         const int qsec = quitStr.toInt(&okQ);
         if (okQ && qsec > 0) {
-            auto* win = qobject_cast<QQuickWindow*>(engine.rootObjects().first());
+            auto* win = qobject_cast<QQuickWindow*>(engine->rootObjects().first());
             QTimer::singleShot(qsec * 1000, win, [win] { win->close(); });
         }
     }
@@ -977,5 +1085,17 @@ int main(int argc, char* argv[])
     // closing 信号在 ApplicationWindow handler 上不可靠（实测未回调）
     const int ret = app.exec();
     controller.saveAllState();
+    // teardown 守卫：QML 树销毁期间，动态创建的弹幕 item 也会依次触发
+    // Component.onDestruction 并回写父对象的 activeCount 计数。父对象此时可能
+    // 已释放，无条件回写即 use-after-free。必须在销毁 engine **之前**置位
+    // （比 QML 的 onClosing 可靠：后者只在窗口 close 路径触发）
+    controller.setTearingDown(true);
+    // 先停内核（join 音频/视频线程），再销毁 QML 树：
+    //   1) 内核线程的帧回调会摸到 rhiItem_ / video_sink_，必须在这些对象死之前停
+    //   2) 场景图/渲染线程的收尾依赖 QGuiApplication 的平台集成仍有效，
+    //      所以引擎要在 main 返回（app 析构）之前显式销毁，不能靠逆序析构
+    controller.shutdown();
+    delete engine;
+    engine = nullptr;
     return ret;
 }

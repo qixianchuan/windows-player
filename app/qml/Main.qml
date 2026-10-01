@@ -1,19 +1,21 @@
-import QtQuick
+﻿import QtQuick
 import QtQuick.Controls
 import QtQuick.Dialogs
 import QtQuick.Layouts
-import player // R39：Theme 单例
+// 不再 import player 取 Theme/Lang 单例：Qt 6.8.3 + 本机构建下 pragma Singleton
+// 的属性读取返回 undefined、JS 函数不可用（整屏 70+ 处配色绑定失效）。
+// Theme 已下沉为 C++ context property（src/bridge/Theme.h，main.cpp 注入），
+// 直接以标识符 Theme 访问，用法与原单例一致
 
 ApplicationWindow {
     id: root
-    // R39/R40：Theme/Lang 单例 ← controller 持久化状态（syncTheme 在 root 的 Component.onCompleted 里调用——
-    // QML 不允许重复定义 onCompleted，见 PITFALLS §10.4）
+    // R39：主题 ← controller 持久化状态（syncTheme 在 root 的 Component.onCompleted
+    // 里调用——QML 不允许重复定义 onCompleted，见 PITFALLS §10.4）。
+    // Theme 是 C++ context property（src/bridge/Theme.h），QML 单例在本环境不可用
     function syncTheme() {
         Theme.light = controller.themeLight
         if (controller.accentColor !== "")
             Theme.accent = controller.accentColor
-        Lang.en = controller.langEn // R40：语言热切
-        Lang.loadExternal(controller.appDir()) // R61：外部语言包（每次热切重读，改 json 即时生效）
     }
     Connections {
         target: controller
@@ -41,6 +43,20 @@ ApplicationWindow {
     property int pipSavedY: 0
     property int pipSavedW: 960
     property int pipSavedH: 600
+    // 引擎 teardown 守卫：QML 树销毁期间，动态创建的弹幕 item 也会依次触发
+    // Component.onDestruction。它们的 JS 闭包仍持有 danmakuLayer 的引用，而该对象
+    // 可能已被销毁——此时 `danmakuLayer.activeCount -= 1` 会写到已释放的 QML 对象
+    // 内存上，表现为退出期堆损坏。标志由 C++ 侧在销毁 engine **之前**置位
+    // （比 onClosing 可靠：引擎也可能在非窗口关闭路径被销毁）
+    readonly property bool tearingDown: controller.tearingDown
+
+    // 恢复窗口位置（R88）。原先只调用 root.setPosition 而该函数从未定义，
+    // 运行时抛 "Property 'setPosition' ... is not a function"，并中断
+    // Component.onCompleted 后续语句（含命令行启动文件的自动 open）
+    function setPosition(px, py) {
+        x = px
+        y = py
+    }
 
     // ---- R50：画面手势（缩放/平移/旋转）——状态存 root，transform 挂两路渲染项 ----
     property real videoZoom: 1.0   // 1~5
@@ -269,7 +285,9 @@ ApplicationWindow {
             width: parent.width - 60
             color: Theme.text; font.pixelSize: 11
             elide: Text.ElideMiddle
-            text: controller.currentFileName
+            // 用 currentTitle 而非 currentFileName——后者不是 controller 的属性，
+            // 绑定到 undefined 会让标题栏空白并报 "Unable to assign [undefined] to QString"
+            text: controller.currentTitle
         }
         Button {
             anchors.right: parent.right; anchors.rightMargin: 4
@@ -302,10 +320,9 @@ ApplicationWindow {
         anchors.fill: parent
 
         // R5：GPU YUV 渲染路径（YUV420P 内容走这里，跳过 CPU swscale）
-        VideoRhiItem {
-            id: rhiVideo
-            anchors.centerIn: parent
-            visible: controller.renderMode === 1 && frameHeight > 0
+    VideoRhiItem {
+        id: rhiVideo
+        visible: controller.renderMode === 1 && frameHeight > 0
             // R72：显示比例几何——0=适应源 / 1=16:9 / 2=4:3（drawAspect 取对应比例）；
             // 3=拉伸填满。几何层实现，R50 手势在 transform 层（几何之后应用），两层互不冲突
             readonly property real srcAspect: frameWidth > 0 && frameHeight > 0 ? frameWidth / frameHeight : 0
@@ -422,7 +439,12 @@ ApplicationWindow {
                     onTriggered: perfText.text = controller.perfText() }
         }
         // R48：视频信息面板（F4）——静态流信息，打开时取一次即可（播放中不变）
-        Frame {
+        // 用 Rectangle 而非 Frame：Frame（Fusion 风格的 Pane）既没有 color 也没有
+        // radius 属性，写上去会让整个 QML 模块加载失败
+        //（"Cannot assign to non-existent property"，表现为启动即退、rootObjects 为空）。
+        // 本面板只是个半透明圆角底衬，Rectangle 才是对的容器（悬浮控制栏 L756 用
+        // Frame 是因为它需要 Pane 的 background/padding 结构，那里写法正确）
+        Rectangle {
             id: infoOverlay
             anchors.top: parent.top
             anchors.right: parent.right // F3 性能面板在左上，信息面板放右上互不遮挡
@@ -472,12 +494,30 @@ ApplicationWindow {
                 if (n === 0) return
                 const gap = 2
                 const bw = (width - gap * (n - 1)) / n
+                // Canvas 2D 的 addColorStop 只接受 CSS 颜色字符串（"#rrggbb" /
+                // "rgba(...)"）。QML 的 color 值与 Qt.lighter() 的返回值在这里
+                // 都不被接受（报 "parameter color is not a valid color string"），
+                // 所以自行按分量解析十六进制并做提亮，纯字符串拼接输出
+                function toCss(c) {
+                    const h = parseInt(("" + c).replace("#", ""), 16)
+                    const r = Math.min(255, (h >> 16) & 255)
+                    const g = Math.min(255, (h >> 8) & 255)
+                    const bl = Math.min(255, h & 255)
+                    return "#" + ((1 << 24) + (r << 16) + (g << 8) + bl).toString(16).slice(1)
+                }
+                const c0 = toCss(Theme.accent)
+                const lighter = toCss(Theme.accent)
+                const hl = parseInt(lighter.slice(1), 16)
+                const c1 = "#" + ((1 << 24)
+                    + (Math.min(255, ((hl >> 16) & 255) * 1.6 | 0) << 16)
+                    + (Math.min(255, ((hl >> 8) & 255) * 1.6 | 0) << 8)
+                    + (Math.min(255, (hl & 255) * 1.6 | 0))).toString(16).slice(1)
                 for (let i = 0; i < n; ++i) {
                     const v = Math.max(0.04, b[i]) // 基线：全静音时留一点可见底线
                     const h = v * (height - 2)
                     const grad = ctx.createLinearGradient(0, height, 0, height - h)
-                    grad.addColorStop(0, Theme.accent)
-                    grad.addColorStop(1, Qt.lighter(Theme.accent, 1.6))
+                    grad.addColorStop(0, c0)
+                    grad.addColorStop(1, c1)
                     ctx.fillStyle = grad
                     ctx.fillRect(i * (bw + gap), height - h, bw, h)
                 }
@@ -618,7 +658,8 @@ ApplicationWindow {
                         duration: animMs
                     }
                     Timer { interval: animMs + 200; running: true; onTriggered: destroy() }
-                    Component.onDestruction: danmakuLayer.activeCount -= 1
+                    // 销毁期守卫：tearingDown 时直接返回，不触碰可能已被释放的父对象
+                    Component.onDestruction: if (!root.tearingDown) danmakuLayer.activeCount -= 1
                 }
             }
 
@@ -640,7 +681,7 @@ ApplicationWindow {
                     font.bold: true
                     opacity: controller.danmakuOpacity
                     Timer { interval: 4000; running: true; onTriggered: destroy() }
-                    Component.onDestruction: danmakuLayer.activeCount -= 1
+                    Component.onDestruction: if (!root.tearingDown) danmakuLayer.activeCount -= 1
                 }
             }
 
@@ -1526,10 +1567,11 @@ ApplicationWindow {
                 checked: controller.themeLight
                 onToggled: controller.setThemeLight(checked)
             }
-            // R40：界面语言（热切；Lang 字典未收录的串保持中文）
+            // R40：界面语言（热切）。字典表下沉到 controller.langText()——QML 单例
+            // 的 JS 函数在本环境不可用（"not a function"），内联在 C++ 更可靠
             RowLayout {
                 width: parent.width
-                Label { text: Lang.tr("界面语言"); Layout.preferredWidth: 60 }
+                Label { text: controller.langText("界面语言"); Layout.preferredWidth: 60 }
                 ComboBox {
                     Layout.preferredWidth: 140
                     textRole: "name"
