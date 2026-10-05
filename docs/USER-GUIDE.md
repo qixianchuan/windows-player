@@ -1,4 +1,4 @@
-﻿# 用户手册（windows-player 1.7.1）
+﻿# 用户手册（windows-player 1.7.2）
 
 > 这份文档讲"怎么用"。想改代码、排查崩溃、跑验证请看
 > [DEBUGGING.md](DEBUGGING.md)（调试与验证手册）、[PITFALLS.md](PITFALLS.md)（踩坑集）、
@@ -254,11 +254,11 @@ build\Release\player-app.exe "D:\video\某片.mkv"
 | 症状 | 先看这里 |
 |---|---|
 | 双击 exe 报"找不到 Qt platform plugin" | 用 `dist\...-portable\` 里的包；或 exe 旁缺 `platforms\qwindows.dll`（重跑 `scripts\package.ps1`） |
-| 有画面没声音 | 音频设备被独占/切走了；日志 `[audio] 设备已打开` 是否出现、`[audio] audio_loop 退出循环` 是否提前退出 |
+| 有画面没声音 | 音频设备被独占/切走了；日志 `[audio] 设备已打开` 是否出现、`[audio] audio_loop 退出循环` 是否提前退出。系统完全没有音频输出设备（远程桌面禁音频等）时 1.7.2 起会无声播放视频而非打不开文件 |
 | 字幕不显示 | 内挂字幕该流可能是图形字幕（PGS/DVB）不支持；外挂只认 `.srt`，且需 `字幕✓` 为开 |
 | 弹幕没出来 | 凭证是否填了；`[danmaku] match:` / `响应 success=1` 日志；网络是否能到 `api.dandanplay.net` |
 | 硬解没生效 | 设置页开关是否开（**换片后生效**）；日志 `[hw]` 行告诉你原因 |
-| 播到一半卡住/黑屏 | `[sync]` 行的 `drift` 是否跑飞、`underruns` 是否持续增长 → 转 [DEBUGGING.md](DEBUGGING.md) 的"症状 → 排查路径" |
+| 播到一半卡住/黑屏 | `[sync]` 行的 `drift` 是否跑飞、`underruns` 是否持续增长 → 转 [DEBUGGING.md](DEBUGGING.md) 的"症状 → 排查路径"。1.7.2 修复了切倍速/大幅 seek 后画面长时间冻结（时钟一致性）与损坏文件导致整条管线假死两类根因 |
 | 启动就静音 | 音量是记忆的，上一次若存成 0 就会静音（`↑` 或设置里调回来），也可删 `settings.json` 里的 `"volume"` |
 
 ## 8. 相关文档
@@ -317,6 +317,9 @@ build\Release\player-app.exe "D:\video\某片.mkv"
 设置里的「改」按钮此前**完全无法使用** —— 点下去提示"请按下新按键"，
 但按任何键都没反应。原因是按键捕获的监听器挂在了一个不是 `Item` 的对象上，
 附加属性无法附着且**不报错**。现已修复，可正常录制自定义快捷键。
+
+1.7.2 又修了一层：此前**组合键（Ctrl/Alt/Shift + 主键）依然绑不上**——修饰键
+的按下事件会先到并把录制状态清掉。现在按组合键录制正常，按 Esc 取消。
 
 > 如果你在旧版本里试过改键并"卡在请按下新按键"，那不是你的操作问题。
 

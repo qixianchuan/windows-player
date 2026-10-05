@@ -742,6 +742,9 @@ int main(int argc, char* argv[])
     engine->rootContext()->setContextProperty(QLatin1String("Theme"), &theme);
     engine->rootContext()->setContextProperty(QLatin1String("library"), &library);
     engine->rootContext()->setContextProperty(QLatin1String("updater"), &updater);
+    // H5r5：关于页版本从构建宏取（单一真值源 project()），此前硬编码已落后两个版本
+    engine->rootContext()->setContextProperty(
+        QLatin1String("appVersion"), QStringLiteral(APP_VERSION));
     // 命令行传视频路径则启动即播放（M1 无人值守验证用；界面仍可 FileDialog 打开）。
     // 多选打开（资源管理器拖多个文件到 exe）时给的是列表，QML 侧取首个播放、
     // 其余入列——与单实例转发的处理口径一致

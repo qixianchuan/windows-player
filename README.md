@@ -2,12 +2,12 @@
 
 Windows 本地视频播放器，**C++20 + Qt(QML) + FFmpeg 自研内核**，学习优先项目——解码、音视频同步、渲染、多线程全部自己写，Qt 只做界面层。
 
-**当前版本 1.7.1**（2026-10-01）—— **修复版，建议从 1.7.0 直接升级**。
-1.7.1 修掉了 1.7.0 自身的 4 个 P0 级故障，其中 3 个会让应用**启动即退**
-（QML 模块加载失败），也就是说 1.7.0 在多数环境下很可能根本起不来。
-本版同时修复退出期堆损坏、色彩矩阵按分辨率猜导致的偏色、字幕解析的
-4 类静默失效，以及性能面板在播放结束后显示假音画偏差的问题。
-功能清单见 [CHANGELOG](CHANGELOG.md)，迭代历史见 [docs/PLAN.md](docs/PLAN.md)
+**当前版本 1.7.2**（2026-10-05）—— **第五轮 review 修复版，建议从 1.7.x 直接升级**。
+1.7.1 修掉了 1.7.0 自身的 4 个 P0 级启动故障；1.7.2 专攻**失败路径与音频时钟
+一致性**：倍速切换/大幅 seek 后的画面冻结、损坏文件导致的管线假死、无音频
+设备时视频也打不开、换片后旧弹幕重放、改键绑不上组合键、媒体库抽屉吞按键等
+12 项 P1。功能清单见 [CHANGELOG](CHANGELOG.md)，本轮清单见
+[docs/REVIEW-R5.md](docs/REVIEW-R5.md)，迭代历史见 [docs/PLAN.md](docs/PLAN.md)
 
 ## 文档导航
 
@@ -38,9 +38,9 @@ Windows 本地视频播放器，**C++20 + Qt(QML) + FFmpeg 自研内核**，学�
 
 ```powershell
 # 直接用打包好的版本（推荐，自带 Qt/FFmpeg/SDL2 运行时）
-dist\windows-player-1.7.1-portable\player-app.exe "D:\video\某片.mkv"
+dist\windows-player-1.7.2-portable\player-app.exe "D:\video\某片.mkv"
 # 或装安装包（含"打开方式"关联）
-dist\windows-player-1.7.1-setup.exe
+dist\windows-player-1.7.2-setup.exe
 
 # 从源码跑（构建时已自动部署 Qt 运行时，直接双击 exe 即可）
 cmake -S . -B build -G "Visual Studio 17 2022" -A x64
@@ -98,6 +98,7 @@ powershell -ExecutionPolicy Bypass -File scripts\ci-check.ps1
 | R79~R84 | 跳过片头片尾（黑帧预扫）/ 列表搜索过滤 / HDR 亮度曝光化 / 旋转按片记忆 / 任务栏图标拖拽 / 1.6 发布 | ✅ |
 | R85~R89 | 字幕样式预设 / 章节导航 / F1 快捷键提示卡 / 窗口按屏记忆 / 1.7 发布 | ✅ |
 | 第四轮 review | 全量 code review 28 项修复（含 4 个启动即退的 P0）· 退出期堆损坏根因 · 构建后自动部署 Qt 运行时 · 打包脚本重写 · `ci-check.ps1` 门禁 | ✅ |
+| 第五轮 review | 失败路径与音频时钟一致性专项：12 项 P1（切速/seek 冻结、管线假死、无声降级、弹幕重放、改键组合键、抽屉吞键等）· [清单](docs/REVIEW-R5.md) | ✅ |
 
 ## 技术栈
 

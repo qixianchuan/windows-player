@@ -1072,3 +1072,61 @@ LONG WINAPI vehHandler(EXCEPTION_POINTERS* ep) {
 | R27 | 音频输出 | **soxr 在同率链路静默失效**（探针实测 5 档）/ 设备切换死锁与静音窗口 294→44ms / 重采样内部延迟与 EOF 冲刷 / Q_PROPERTY 缺通知 / QML 宽度排查方法论（见上方 §8） |
 | 三轮评审 | 加固 | 遗留中危（do_seek 失败态/EOF 区分/帧尺寸重建）+ R70~R89 增量（ClipExporter time_base/switchDevice 竞争/黑帧时序/ffprobe 路径/HICON 时序/QML percent 解码与方法调用），详见 §11 |
 | 第四轮 | 全量 code review（内核/桥接/应用） | **应用在本环境启动即不可用**（`Frame.color` 使 QML 模块加载失败 + `setPosition` 未定义 + 单例属性 undefined 致 70+ 处配色失效 + native 样式不支持 background 定制）+ 退出期堆损坏 0xc0000374（带锁的类被 `addImageProvider` 值复制）+ 分辨率切换 `sws_` 崩溃 + 1x 下均衡器静默失效 + 内核越界用 `QString` + 配置非原子写 + `previewPending_` 泄漏 + RHI 资源泄漏， + `Keys` 挂非 Item 致录制失效（守卫首日抓到）， **29 项**（§11 + §12 + §13） |
+
+## 14. 第五轮 review：失败路径与时钟一致性（2026-10-05）
+
+前四轮的系统性盲区是**红灯路径**——`FailedToStart`/匹配失败/seek 失败这类
+"绿灯时全对、红灯时失联"的分支，自动化验证（env 钩子 + 单测 + CI）天然测不到。
+本轮 13 个 P1 里有 9 个属于这一类。
+
+### 14.1 音频时钟的三个消费者必须有一致性协议（本轮最大发现）
+
+音频主时钟 `clock() = last_end_pts_ - used/bps × speed` 有三个消费者：
+**生产者**（write 写基准）、**解释者**（speed 换算）、**等待者**（video 同步）。
+三者无协议时各自制造一类冻结：
+
+1. **seek 清缓冲挡不住背压旧写**：write 线程常年卡在环形缓冲满上（这是设计——
+   节拍器），手里捏着旧 pts 的帧。do_seek 的 clear 唤醒它 → 旧帧写入刚清空的
+   缓冲并覆写 last_end_pts_ → 时钟基准被拉回旧位置 → 前跳后视频 diff≈+90s 冻结。
+   修：定位成功后**二次 clear**（H5 内核 5）。
+2. **切速重解释存量**：缓冲约 5.5 设备秒，全部按旧速产出；只改 speed_ 会让
+   clock() 用新速解释存量 → 时钟瞬跳 ±5s。修：**setSpeed 持锁重锚定**
+   last_end_pts_ 保持播放头连续（H5 内核 4）。
+3. **等待端一次睡满**：上述任何时钟跳变都会让 video_loop 的 sleep_for(diff)
+   一次睡满几秒~几十秒，不可中断。修：**分片等待**，每 ≤20ms 重读时钟
+   （H5 内核 1）。ffplay 同款。
+
+> 教训：时钟类 bug 排查时把三个消费者画在一张图上核对协议，比逐个看函数有效。
+
+### 14.2 解码错误不能杀线程（ffplay 的隐含契约）
+
+`avcodec_receive_frame` 返回 `AVERROR_INVALIDDATA` 等是**预期内事件**（损坏流）。
+用 `goto done` 退出 video_loop 的连锁：demux 继续推 → 队列满 → push 永久阻塞
+→ 音频断粮 → 时钟冻结 → EOF 永不触发、seek 也救不回（队列再满再堵）。
+**一次瞬时错误 = 整个播放器假死**。修：错误计数 + continue 丢帧续播。
+
+### 14.3 QProcess::FailedToStart 不发 finished
+
+只连 `finished` 的子进程状态机在"可执行文件不存在"时**永久卡死**：
+`scanning_` 常真、`pending_` 不排空、缓存占位永空。必须补接 `errorOccurred`。
+全项目有 6 处子进程使用点，本轮修了 MediaLibrary 并把其余标进挂账。
+
+### 14.4 修饰键 KeyPress 先于主键到达
+
+组合键录制时，第一个 Ctrl/Alt/Shift 的 KeyPress 就到（主键还没按）。
+"收到修饰键就清捕获态"的组合 = 任何组合键都录不上，且单测直调
+`hotkeyKeyEvent(P, ctrl=true)` 测不出来（缺了真实事件序列的前置事件）。
+
+### 14.5 隐式 undefined 不抛错（libraryDir 悬空 4 个月）
+
+QML 里引用未声明的 `libraryDir` 求值为 `undefined`——不报错、不警告，
+所有比较静默为 false/true：空库引导永不显示、开抽屉误扫进程 CWD。
+qmllint 的 undefined 检查在此处也放行（它在表达式上下文里是合法的）。
+**新依赖状态先声明后使用**；review 时对 QML 标识符做一次 grep 溯源。
+
+### 14.6 Inno 的相对路径按脚本所在目录解析
+
+把预处理后的 .iss 写到 %TEMP% 再编译，`DistDir "..\dist"` 就指向
+`%TEMP%\..\dist`——必然失败。且此前 ISCC 失败只打红字不改退出码，
+"缺安装包"在 CI 里是绿的。**临时配置文件里的路径一律写绝对路径；
+外部工具失败必须反映到退出码。
