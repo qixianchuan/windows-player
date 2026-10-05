@@ -266,8 +266,14 @@ bool VideoPlayer::open(const std::string& path, std::string* err,
                 // 顺序是关键：若按"用户请求率"建 swr 而驱动实际跑另一个率，
                 // 重采样就会悄悄由 SDL 内部完成，用户配的 soxr/precision 等于白配
                 const int want_rate = resolveOutRate(audio_rate_, audio_cfg_.out_rate);
-                if (!audio_.open(want_rate, audio_channels_, err, audio_cfg_.device))
-                    return fail("音频设备打开失败: " + (err ? *err : ""));
+                if (!audio_.open(want_rate, audio_channels_, err, audio_cfg_.device)) {
+                    // 无输出端点（远程桌面禁音频/音频服务停止）→ 降级无声播放，
+                    // 不让整个文件打不开（与下方 build_swr 失败同款范式）
+                    fprintf(stderr, "[audio] 设备打开失败，无声播放: %s\n",
+                            err ? err->c_str() : "?");
+                    avcodec_free_context(&acodec_);
+                    audio_stream_ = -1;
+                }
                 const int dev_rate = audio_.deviceRate() > 0 ? audio_.deviceRate() : want_rate;
                 std::string swr_err;
                 if (!build_swr(dev_rate, &swr_err)) {
@@ -400,6 +406,7 @@ void VideoPlayer::stop()
 // ---- 读包线程：按 stream_index 分发到两个有界队列（队列满自然背压）----
 void VideoPlayer::demux_loop()
 {
+    int pkt_n = 0, pkt_v = 0, pkt_a = 0, pkt_s = 0, pkt_o = 0;
     AVPacket* pkt = av_packet_alloc();
     int read_retry = 0; // 非 EOF 错误的连续重试计数（成功读包即清零）
     while (running_) {
@@ -424,18 +431,16 @@ void VideoPlayer::demux_loop()
             break;
         }
         read_retry = 0;
-        { // R4 诊断：包分布统计（每 1000 包一行）。用循环内局部而非 static——
-          // 函数级 static 会跨 open() 累加，换片后日志里的分布全是上一部的尾巴
-            int n_v = 0, n_a = 0, n_s = 0, n_o = 0, n = 0;
-            ++n;
-            if (pkt->stream_index == video_stream_) ++n_v;
-            else if (pkt->stream_index == audio_stream_) ++n_a;
-            else if (pkt->stream_index == sub_stream_) ++n_s;
-            else ++n_o;
-            if (n % 1000 == 0)
-                fprintf(stderr, "[demux] %d pkts: v=%d a=%d sub=%d other=%d\n",
-                        n, n_v, n_a, n_s, n_o);
-        }
+        // R4 诊断：包分布统计（每 1000 包一行）。计数器在 demux_loop 开头声明
+        // （旧版声明在块内，n 恒为 1，日志一次都不会打印）
+        ++pkt_n;
+        if (pkt->stream_index == video_stream_) ++pkt_v;
+        else if (pkt->stream_index == audio_stream_) ++pkt_a;
+        else if (pkt->stream_index == sub_stream_) ++pkt_s;
+        else ++pkt_o;
+        if (pkt_n % 1000 == 0)
+            fprintf(stderr, "[demux] %d pkts: v=%d a=%d sub=%d other=%d\n",
+                    pkt_n, pkt_v, pkt_a, pkt_s, pkt_o);
         if (pkt->stream_index == video_stream_) {
             vq_.push(pkt);
             pkt = av_packet_alloc(); // 队列接管了所有权，换新包继续读
@@ -689,8 +694,12 @@ void VideoPlayer::video_loop()
             int ret = avcodec_receive_frame(vcodec_, vframe_);
             if (ret == AVERROR(EAGAIN) || ret == AVERROR_EOF)
                 break;
-            if (ret < 0)
-                goto done;
+            if (ret < 0) {
+                // 瞬时解码错误（损坏流常见）：丢帧续播而非杀线程——
+                // 旧实现 goto done 后 demux 会永久阻塞在满队列上，整条管线假死
+                video_dropped_.fetch_add(1);
+                continue;
+            }
 
             // 帧尺寸与建好的一致才是安全前提；变化时先重建缓冲/缩放链（防下方 sws 越界写）
             if (vframe_->width > 0 && vframe_->height > 0 &&
@@ -717,9 +726,21 @@ void VideoPlayer::video_loop()
                         video_dropped_.fetch_add(1); // 落后太多：直接跳过不上屏
                         continue;
                     }
-                    if (diff > 0)
-                        std::this_thread::sleep_for(
-                            std::chrono::duration<double>(diff));
+                    if (diff > 0) {
+                        // 分片等待：每片 ≤20ms 并重读时钟——seek/切速造成的秒级
+                        // diff 不再一次睡满（旧实现是它们冻结画面的公共放大器）
+                        double remain = diff;
+                        while (remain > 0 && running_ && !paused_.load()) {
+                            const double slice = remain > 0.020 ? 0.020 : remain;
+                            std::this_thread::sleep_for(
+                                std::chrono::duration<double>(slice));
+                            const double ac2 = audio_.clock();
+                            if (ac2 > 0)
+                                remain = pts - ac2; // 时钟被 seek/切速改写时立即收敛
+                            else
+                                remain -= slice;
+                        }
+                    }
                 } else {
                     // 音频时钟暂不可用（启动瞬间）：退化为按帧率定时
                     std::this_thread::sleep_for(std::chrono::duration<double>(frame_dur));
@@ -1124,6 +1145,10 @@ void VideoPlayer::do_seek(double sec)
         aflush_req_.store(true);
     if (subcodec_)
         avcodec_flush_buffers(subcodec_);
+    // H5r5：二次 clear——首次 clear 会唤醒背压中的旧音频写，它把时钟基准
+    // 覆写回旧 pts（前跳后画面冻结的根因之一）；再清一次吸收该污染窗口，
+    // 残余由 video_loop 的分片等待（20ms 重读时钟）兜底
+    audio_.clear(sec);
     position_sec_.store(sec);
     audio_.setPaused(paused_.load());
     fprintf(stderr, "[seek] -> %.1fs 完成\n", sec);

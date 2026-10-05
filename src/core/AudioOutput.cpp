@@ -346,6 +346,21 @@ double AudioOutput::clock() const
     return last_end_pts_ - (double)used_ / (double)bps_ * (double)speed_.load();
 }
 
+void AudioOutput::setSpeed(float s)
+{
+    if (s <= 0.f) s = 1.f;
+    std::lock_guard<std::mutex> lk(mu_);
+    // 保持播放头不变地换算缓冲末尾基准（见头文件注释）
+    if (open_flag_ && bps_ > 0 && used_ > 0) {
+        const double now = last_end_pts_
+            - (double)used_ / (double)bps_ * (double)speed_.load();
+        speed_.store(s);
+        last_end_pts_ = now + (double)used_ / (double)bps_ * (double)s;
+    } else {
+        speed_.store(s); // 空缓冲：无存量可重解释，直接生效
+    }
+}
+
 void AudioOutput::clear(double pts_at)
 {
     std::lock_guard<std::mutex> lk(mu_);

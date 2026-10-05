@@ -228,8 +228,13 @@ ApplicationWindow {
         controller.attachRhiItem(rhiVideo) // R5：GPU 渲染 item 交给 controller 喂帧
         // 命令行传入视频路径时启动即播放（无人值守验证用；
         // 续播/最近列表由 C++ open 内部处理）
-        if (startupFile && startupFile !== "")
+        if (startupFile && startupFile !== "") {
             controller.open(startupFile)
+            // H5r5：资源管理器多选打开时 main.cpp 已把全部路径放入 startupFiles，
+            // 此前只读了首个——其余静默丢弃（与单实例转发口径不一致）
+            if (startupFiles && startupFiles.length > 1)
+                controller.addToPlaylist(startupFiles.slice(1))
+        }
     }
 
     // 窗口标题：文件名 + 播放位置（titleTick 每秒驱动一次重求值，
@@ -970,8 +975,8 @@ ApplicationWindow {
                         text: qsTr("媒体库")
                         onClicked: {
                             libraryDrawer.open()
-                            if (libraryDir !== "")
-                                library.scan(libraryDir)
+                            if (library.lastDir !== "")
+                                library.scan(library.lastDir)
                         }
                     }
                     Button {
@@ -1167,6 +1172,7 @@ ApplicationWindow {
     // R85/R74：预设命名框与连拍参数框内同样有文本输入，一并入门控
     readonly property bool keysBlocked: urlDialog.opened || settingsDialog.opened
                                         || presetNameDialog.opened || burstDialog.opened
+                                        || playlistDrawer.opened // H5r5:抽屉内的过滤/字幕搜索框同样会被裸键吞输入
     // R87：action→中文名映射表提升到 root——改键面板（设置页）与快捷键提示卡（F1）共用，
     // 免得两处各抄一份以后改不同步
     property var hkActions: [
@@ -2350,7 +2356,7 @@ Shortcut { sequence: root.hk.seekBack5 !== undefined ? root.hk.seekBack5 : "Left
         edge: Qt.LeftEdge
         width: 460
         height: root.height
-        onOpened: if (libraryDir !== "") library.scan(libraryDir)
+        onOpened: if (library.lastDir !== "") library.scan(library.lastDir)
 
         Rectangle {
             anchors.fill: parent
@@ -2383,7 +2389,7 @@ Shortcut { sequence: root.hk.seekBack5 !== undefined ? root.hk.seekBack5 : "Left
                 }
 
                 Label {
-                    visible: library.entries.length === 0 && libraryDir === ""
+                    visible: library.entries.length === 0 && library.lastDir === ""
                     text: qsTr("选择一个视频目录建立媒体库
 缩略图与时长会自动生成")
                     color: "#666"
@@ -2471,8 +2477,9 @@ Shortcut { sequence: root.hk.seekBack5 !== undefined ? root.hk.seekBack5 : "Left
         id: libraryFolderDialog
         title: qsTr("选择媒体库目录")
         onAccepted: {
-            libraryDir = selectedFolder.toString().replace(/^file:\/\//, "")
-            library.scan(libraryDir)
+            library.scan(selectedFolder.toString().startsWith("file:///")
+                         ? decodeURIComponent(selectedFolder.toString().substring(8))
+                         : selectedFolder.toString())
         }
     }
 

@@ -359,6 +359,10 @@ bool PlayerController::open(const QString& path)
     }
     player_.start();
     currentPath_ = path;
+    // 不变量：current_ 永远指向正在播的条目。单开列表外文件时置 -1，
+    // 否则该片 EOF 会拿陈旧 current_ 去连播旧列表的"下一集"（H5 批次2 发现）
+    if (!playlist_.contains(path))
+        current_ = -1;
     cancelShutdownCountdown(); // R59：用户开了新片 = 反悔了，撤掉倒数
     chapter_marks_.clear(); // R75：章节标记是会话级，换片即清空（头文件注释的承诺）
     pushRecent(path);
@@ -451,6 +455,7 @@ void PlayerController::seek(double sec)
         const double dur = player_.duration();
         std::string err;
         if (player_.open(currentPath_.toStdString(), &err, audioPref_, subPref_)) {
+            clearInternalSubs(); // 与 reopenAt 对齐：否则旧块重复入库+GPU 路径字幕画两遍
             player_.start();
             player_.seek(std::clamp(sec, 0.0, dur > 0 ? dur - 0.1 : sec));
             emit tracksChanged();
@@ -2596,11 +2601,12 @@ bool PlayerController::hotkeyKeyEvent(int key, bool ctrl, bool shift, bool alt)
 {
     if (captureAction_.isEmpty())
         return false;
-    const QString act = captureAction_;
-    captureAction_.clear();
-    // 修饰键本身不作为主键
+    // 修饰键本身不作为主键——且不能清捕获态：组合键的修饰键 KeyPress
+    // 先于主键到达，先清会让任何 Ctrl/Alt/Shift 组合都绑不上（H5 批次2 发现）
     if (key == Qt::Key_Control || key == Qt::Key_Shift || key == Qt::Key_Alt)
         return false;
+    const QString act = captureAction_;
+    captureAction_.clear();
     QString seq;
     if (ctrl) seq += "Ctrl+";
     if (alt) seq += "Alt+";

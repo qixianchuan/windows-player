@@ -66,7 +66,11 @@ public:
 
     // 变速因子（atempo 路径）：环形缓冲里的字节按设备采样率计，
     // 但对应的内容秒 = 设备秒 × speed，时钟换算必须乘上
-    void setSpeed(float s) { speed_.store(s > 0.f ? s : 1.f); }
+    // H5r5：切速重锚定——存量字节是旧速产出的，若只改 speed_，
+    // clock() 会用新速解释全部存量 → 时钟瞬跳 ±(缓冲量×Δspeed)≈±5s
+    //（1x→2x 冻结数秒 / 2x→1x 爆丢帧）。改为改写 last_end_pts_ 保持
+    // "当前播放头"连续：new_end = now_content + used/bps × s_new
+    void setSpeed(float s);
     float speed() const { return speed_.load(); } // R46：loudnorm 开关重建滤镜图时读当前速度
 
     uint64_t bytes_written() const { return bytes_written_.load(); }

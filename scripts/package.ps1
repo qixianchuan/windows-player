@@ -543,12 +543,15 @@ if ($Installer) {
         $issTmp = Join-Path $env:TEMP "windows-player-installer-$appVersion.iss"
         (Get-Content $iss -Raw -Encoding UTF8) `
             -replace '(?m)^#define AppVersion\s+"[^"]*"', "#define AppVersion `"$appVersion`"" `
-            -replace '(?m)^#define DistDir\s+"[^"]*"',   "#define DistDir `"..\dist\windows-player-$appVersion-portable`"" `
+            -replace '(?m)^#define DistDir\s+"[^"]*"',   "#define DistDir `"$root\dist\windows-player-$appVersion-portable`"" `
             | Set-Content -Path $issTmp -Encoding UTF8
+        # H5r5:临时 .iss 在 %TEMP%，Inno 的相对路径按脚本所在目录解析——
+        # DistDir 必须写绝对路径，否则 ISCC 必然找不到源目录
         Write-Host "  编译安装包（$iscc）..."
         & $iscc $issTmp | Where-Object { $_ -match "error|Successful" } | ForEach-Object { Write-Host "    $_" }
         if ($LASTEXITCODE -ne 0) {
             Write-Host "  [X] 安装包编译失败（exit $LASTEXITCODE）" -ForegroundColor Red
+            throw "installer compile failed (exit $LASTEXITCODE)" # 与 cmake 失败同口径：必须反映到退出码
         }
         Remove-Item $issTmp -EA SilentlyContinue
     }

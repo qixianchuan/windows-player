@@ -159,8 +159,12 @@ void DanmakuClient::matchAsync(const QString& videoPath, const QString& fileName
 
 void DanmakuClient::matchAndFetch(const QString& videoPath)
 {
-    // 换片即作废旧链路的在途请求（世代号自增）
+    // 换片即作废旧链路的在途请求（世代号自增）；同时清空旧片弹幕——
+    // 否则新片匹配失败（无网络/匹配不到）时，时间轴推进器会把旧片弹幕
+    // 从 t=0 整轴重放到新片上（H5 批次2 发现）
     ++generation_;
+    danmaku_.clear();
+    emit danmakuReady(0);
     if (!configured()) {
         fprintf(stderr, "[danmaku] 未配置 AppId/Secret，跳过匹配\n");
         return;
