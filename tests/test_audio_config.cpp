@@ -73,6 +73,42 @@ int main()
     CHECK(findDeviceIndex(devs, "") == -1, "空串返回 -1（默认语义由上层处理）");
     CHECK(findDeviceIndex({}, "耳机") == -1, "空列表不崩");
 
+    printf("== 设备规格校验（R90 从 AudioOutput 抽出）==\n");
+    {
+        // 声道一致、采样率一致：直接通过，bps = rate*ch*2
+        const DeviceSpecCheck a = checkDeviceSpec(2, 44100, 2);
+        CHECK(a.ok, "2ch 请求 / 2ch 驱动：通过");
+        CHECK(a.rate == 44100 && a.channels == 2, "以驱动规格为准");
+        CHECK(a.bps == 44100 * 2 * 2, "bps = 44100*2ch*2 = 176400");
+        CHECK(a.err.empty(), "通过时无错误信息");
+    }
+    {
+        // 声道不一致：必须拒。缓冲里的字节按声道数解释，错一位是数据错位而非音质问题
+        const DeviceSpecCheck b = checkDeviceSpec(2, 44100, 6);
+        CHECK(!b.ok, "请求 2ch / 驱动给 6ch：拒绝");
+        CHECK(!b.err.empty(), "拒绝时带原因");
+        CHECK(b.bps == 0, "拒绝时不算 bps（不带半成品字段出去）");
+        CHECK(b.err.find("声道数不匹配") != std::string::npos, "错误信息说明是声道不匹配");
+    }
+    {
+        // 采样率不一致是允许的：以驱动为准，调用方据此建重采样
+        const DeviceSpecCheck c = checkDeviceSpec(2, 48000, 2);
+        CHECK(c.ok, "采样率与请求不同也允许");
+        CHECK(c.rate == 48000, "以驱动采样率为准");
+        CHECK(c.bps == 48000 * 2 * 2, "bps 按驱动率算");
+    }
+    {
+        // 非正规格：bps 会是 0/负，后续 clock()/write() 全线算错
+        CHECK(!checkDeviceSpec(2, 0, 2).ok, "驱动给 0Hz：拒绝");
+        CHECK(!checkDeviceSpec(2, 44100, 0).ok, "驱动给 0ch：拒绝");
+        CHECK(!checkDeviceSpec(2, -1, 2).ok, "驱动给负采样率：拒绝");
+    }
+    {
+        // 单声道与 5.1 都要能算对 bps（时钟与缓冲语义都建立在它上面）
+        CHECK(checkDeviceSpec(1, 22050, 1).bps == 22050 * 2, "单声道 bps = rate*2");
+        CHECK(checkDeviceSpec(6, 48000, 6).bps == 48000 * 6 * 2, "5.1 bps = rate*12");
+    }
+
     printf("\n%s（%d 条失败）\n", fails == 0 ? "全部通过" : "存在失败", fails);
     return fails == 0 ? 0 : 1;
 }

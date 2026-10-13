@@ -69,6 +69,48 @@ int main()
     out.write(blk.data(), (int)blk.size(), -1.0);
     check("2x continuation: accumulated in content seconds", out.clock(), 10.0);
 
+    // ---- R90: a failed switch must not mutate observable state (REVIEW-R5 P2-2) ----
+    // 原实现先提交 device_name_ 再校验规格，一旦校验失败就留下"名字指向新设备、
+    // 句柄仍指向旧设备"的矛盾状态：currentAudioDevice() 说谎、重试同一设备会被
+    // "同名即已在该设备"判成成功（静默空操作）、热插拔判定按错名字查列表。
+    // 这里用"不存在的设备名"覆盖可复现的失败路径（SDL 按名字查列表，查不到即失败）
+    std::printf("== failed switch must not mutate observable state ==\n");
+    {
+        core::AudioOutput out2;
+        std::string e2;
+        if (!out2.open(44100, 2, &e2)) {
+            std::printf("  [SKIP] 无法打开音频设备: %s\n", e2.c_str());
+        } else {
+            const std::string name_before = out2.deviceName();
+            const int rate_before = out2.deviceRate();
+            const int ch_before = out2.deviceChannels();
+            std::string sw_err;
+            const bool r1 = out2.switchDevice("no-such-audio-device-r90", &sw_err);
+            check("switch to unknown device reports failure", r1 ? 1.0 : 0.0, 0.0);
+            check("device name unchanged after failure",
+                  out2.deviceName() == name_before ? 1.0 : 0.0, 1.0);
+            check("device rate unchanged after failure",
+                  out2.deviceRate() == rate_before ? 1.0 : 0.0, 1.0);
+            check("device channels unchanged after failure",
+                  out2.deviceChannels() == ch_before ? 1.0 : 0.0, 1.0);
+            // 关键：重试必须真的再失败一次，而不是被"同名即已在该设备"骗成成功
+            std::string sw_err2;
+            const bool r2 = out2.switchDevice("no-such-audio-device-r90", &sw_err2);
+            check("retry of the same failed device also fails", r2 ? 1.0 : 0.0, 0.0);
+
+            // 旧设备从未被碰过：失败后仍可正常写入（播放不中断）
+            out2.clear(0.0);
+            out2.setPaused(false);
+            const uint64_t w0 = out2.bytes_written();
+            std::vector<uint8_t> small(4096, 0);
+            out2.write(small.data(), (int)small.size(), 0.0);
+            check("device still usable after failed switch",
+                  out2.bytes_written() > w0 ? 1.0 : 0.0, 1.0);
+            out2.setPaused(true);
+            out2.close();
+        }
+    }
+
     out.close();
     if (g_fail)
         std::printf("\nFAILED %d/%d\n", g_fail, g_checks);

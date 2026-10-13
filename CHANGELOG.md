@@ -3,6 +3,32 @@
 本文件记录 windows-player 的版本演进。格式参考 Keep a Changelog；
 版本号遵循语义化版本（MAJOR.MINOR.PATCH）。
 
+## [Unreleased]
+
+### 修复
+
+- **音频设备切换失败会污染设备名（静默空操作的根因）**。`AudioOutput` 原先在规格校验
+  **之前**就写 `device_name_`：一旦校验失败（驱动给的声道数与请求不一致），就留下
+  "名字指向新设备、句柄仍指向旧设备"的矛盾状态。三重后果：设置页显示一个并不在用的设备；
+  **重试同一个设备会被"同名即已在该设备"判成成功而不做任何事（用户永远切不过去）**；
+  热插拔判定按错误的名字查列表 → 可能误报"设备已被移除"并擅自切回默认。
+  修法：拆成"只打开+校验、不碰成员"（`openDeviceRaw`）与"校验通过后与缓冲处理同一临界区
+  提交"（`commitDeviceLocked`）两步；规格校验抽成纯函数 `checkDeviceSpec()`
+  （`core/AudioConfig.h`）便于单测。同时修掉 `bps_/dev_/device_rate_` 无锁写、
+  而 `clock()/write()` 都持锁读的数据竞争。来源：REVIEW-R5 挂账 P2-2。
+
+### 内部
+
+- 新增 `wp-audio-tests` 16 条设备规格校验断言、`wp-core-tests` 6 条"失败的切换不得改变
+  可观察状态"断言（全仓 151 → **173** 条，0 失败）；**5/5 变异验证变红**。
+- 实测澄清挂账 P2-1（`clock()` 未扣设备在途延迟）：**SDL 2.30.10 的
+  `SDL_GetQueuedAudioSize` 在 WASAPI 与 dummy 两个后端都恒返回 0**，所以"减掉 SDL 在途量"
+  是空操作；在途量在设备渲染缓冲里、量级由设备周期决定（2048 样本 @44.1kHz = 46.4ms），
+  精确校准需环录。该项保持挂账，但已从估计升级为有实测边界的待校准项
+  （详见 [PITFALLS](docs/PITFALLS.md) §15.3）。
+- 新增 [PITFALLS](docs/PITFALLS.md) §15：`xxxLocked` 后缀的持锁约定与
+  `0xC0000409` 静默 fail-fast 的诊断路径。
+
 ## [1.7.2] — 2026-10-05
 
 > **第五轮全量 code review 的修复版。** 前四轮聚焦"绿灯路径"，本轮专攻

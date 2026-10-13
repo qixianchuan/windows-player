@@ -11,6 +11,8 @@
 #include <string>
 #include <vector>
 
+#include "AudioConfig.h" // R27/R90：DeviceSpecCheck / AudioConfig
+
 namespace core {
 
 class AudioOutput {
@@ -115,7 +117,23 @@ private:
     // fallback_to_default：设备名打不开时是否退回系统默认。
     //   open() 传 true —— 配置的设备被拔掉不该让"打开文件"整个失败；
     //   switchDevice() 传 false —— 用户主动选的设备打不开必须报错，静默换设备更糟
-    bool openDeviceLocked(const std::string& device, bool fallback_to_default, std::string* err);
+    //
+    // R90 起拆成两步：openDeviceRaw 只负责"打开 + 校验"，**不提交任何成员**；
+    // 成员由 commitDevice 在同一临界区里连同缓冲状态一起提交。
+    // 原实现先在校验前写 device_name_、并无锁写 bps_/dev_/device_rate_，两个后果：
+    //   1) 校验失败时 device_name_ 已指向一个我们并不在用的设备 →
+    //      currentAudioDevice() 说谎、重试同一设备会被"同名即已在该设备"提前返回 true、
+    //      热插拔判定也会按错误的名字去查列表（挂账 REVIEW-R5 P2-2）
+    //   2) bps_ 等无锁写、而 clock()/write() 都持锁读 → 数据竞争
+    struct OpenedDevice {
+        uint32_t id = 0;
+        bool is_default = false; // 请求的设备不可用、已回退系统默认
+        DeviceSpecCheck spec;
+        bool ok() const { return id != 0 && spec.ok; }
+    };
+    OpenedDevice openDeviceRaw(const std::string& device, bool fallback_to_default);
+    // 持锁提交（调用方须已持 mu_，或确保同一临界区内没有别的持锁者）
+    void commitDeviceLocked(const OpenedDevice& d, const std::string& name);
     void closeDeviceLocked();
     static bool ensureSubsystems(std::string* err);
     static double nowMs();

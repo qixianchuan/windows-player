@@ -62,4 +62,21 @@ struct AudioConfig {
     double precision = kDefaultPrecision; // soxr 专用
 };
 
+// SDL 驱动返回的设备规格校验结果（R90 从 AudioOutput::openDeviceLocked 抽出）。
+// 抽成纯函数是为了可单测 + 变异验证：声道数不匹配这条分支在本机 WASAPI 上
+// 实测不可达（SDL flags=0 时驱动按请求规格上报，5.1 源实测拿到 6ch），
+// 但"校验通过才提交成员"这个不变量必须靠测试守住，不能只靠注释。
+struct DeviceSpecCheck {
+    bool ok = false;
+    int rate = 0;      // 驱动实际采样率（允许与请求不同，调用方据此建重采样）
+    int channels = 0;  // 驱动实际声道数（必须与请求一致）
+    int bps = 0;       // 每秒字节数 = rate * channels * 2（S16 交错）
+    std::string err;   // ok=false 时的原因
+};
+
+// wantChannels：调用方请求的声道数（来自音源）；haveRate/haveChannels：驱动给的。
+// 声道不一致一律判失败：缓冲里的字节是按声道数解释的，错一位就是数据错位
+// （不是音质问题）。采样率不一致是允许的——以 have 为准，由调用方建重采样。
+DeviceSpecCheck checkDeviceSpec(int wantChannels, int haveRate, int haveChannels);
+
 } // namespace core

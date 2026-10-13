@@ -66,9 +66,13 @@ std::vector<std::string> AudioOutput::listDevices()
     return out;
 }
 
-bool AudioOutput::openDeviceLocked(const std::string& device, bool fallback_to_default,
-                                   std::string* err)
+// 打开设备并校验规格。**不提交任何成员**（device_name_/dev_/device_rate_/bps_ 一概不碰）：
+// 失败路径必须保持调用前的状态，否则一次失败的切换就会让 currentAudioDevice()
+// 报一个我们并不在用的设备（R90 修，详见头文件注释与 REVIEW-R5 P2-2）
+AudioOutput::OpenedDevice AudioOutput::openDeviceRaw(const std::string& device,
+                                                     bool fallback_to_default)
 {
+    OpenedDevice r;
     SDL_AudioSpec want{};
     want.freq = want_rate_;
     want.format = AUDIO_S16SYS;
@@ -83,50 +87,51 @@ bool AudioOutput::openDeviceLocked(const std::string& device, bool fallback_to_d
     if (id == 0 && name) {
         const std::string first = SDL_GetError();
         if (!fallback_to_default) {
-            if (err)
-                *err = std::string("设备 \"") + name + "\" 打开失败: " + first;
-            return false;
+            r.spec.err = std::string("设备 \"") + name + "\" 打开失败: " + first;
+            return r;
         }
         // 配置里的设备已不在（拔掉/改名）：退回系统默认，否则"打开文件"会整体失败
         fprintf(stderr, "[audio] 设备 \"%s\" 不可用（%s），回退系统默认\n", name, first.c_str());
         id = SDL_OpenAudioDevice(nullptr, 0, &want, &have, 0);
         if (id == 0) {
-            if (err) *err = std::string("回退默认设备仍失败: ") + SDL_GetError();
-            return false;
+            r.spec.err = std::string("回退默认设备仍失败: ") + SDL_GetError();
+            return r;
         }
-        device_name_.clear();
+        r.is_default = true; // 设备名留空 = 系统默认
     } else if (id == 0) {
-        if (err) *err = std::string("SDL_OpenAudioDevice: ") + SDL_GetError();
-        return false;
-    } else {
-        device_name_ = device;
+        r.spec.err = std::string("SDL_OpenAudioDevice: ") + SDL_GetError();
+        return r;
     }
 
-    // 声道数必须精确匹配：swr 的 out_chlayout 与后续按字节计的时钟都按源声道数算，
-    // 驱动换了声道数就意味着数据被解释错（不是音质问题，是错位）
-    if (have.channels != want.channels) {
-        SDL_CloseAudioDevice(id);
-        if (err) {
-            char buf[160];
-            snprintf(buf, sizeof(buf), "设备声道数不匹配（请求 %d，驱动给 %d）", want.channels,
-                     have.channels);
-            *err = buf;
-        }
-        return false;
+    // 规格校验（纯函数，可单测）。声道不一致一律失败：缓冲里的字节按声道数解释，
+    // 错一位就是数据错位而非音质问题。采样率允许驱动改——以 have 为准对外报告，
+    // 调用方据此建重采样，这样重采样始终由我们自己做、用户配的 soxr 才真正参与
+    r.spec = core::checkDeviceSpec(want.channels, have.freq, have.channels);
+    if (!r.spec.ok) {
+        SDL_CloseAudioDevice(id); // 校验不过：连设备一起关掉，不留半开状态
+        return r;
     }
-    // 采样率允许驱动改（常见：请求 44.1k、设备原生 48k）。
-    // 关键是我们以 have.freq 为准对外报告 deviceRate()，调用方据此建 swr——
-    // 这样重采样始终由我们自己做，用户配的 soxr/precision 才真正参与
     if (have.freq != want.freq) {
         fprintf(stderr, "[audio] 设备采样率请求 %dHz，驱动给 %dHz（按后者建重采样）\n",
                 want.freq, have.freq);
     }
 
-    dev_ = id;
-    device_rate_ = have.freq;
-    device_channels_ = have.channels;
-    bps_ = have.freq * have.channels * 2; // S16 交错
-    return true;
+    r.id = id;
+    return r;
+}
+
+// 提交设备成员。**调用方必须已持有 mu_**（函数名里的 Locked 就是这个意思）——
+// 与调用方的缓冲处理放在同一临界区：否则"新 bps_ 已生效而旧缓冲还没清"会有一个
+// clock() 按新 bps_ 解释旧字节的窗口。
+// 注意：绝不要在这里再取一次 mu_（std::mutex 非递归，二次加锁是 UB，
+// MSVC 会以 0xC0000409 fail-fast 直接终止进程，且没有任何输出可查）
+void AudioOutput::commitDeviceLocked(const OpenedDevice& d, const std::string& name)
+{
+    dev_ = d.id;
+    device_name_ = d.is_default ? std::string() : name;
+    device_rate_ = d.spec.rate;
+    device_channels_ = d.spec.channels;
+    bps_ = d.spec.bps;
 }
 
 void AudioOutput::closeDeviceLocked()
@@ -134,6 +139,9 @@ void AudioOutput::closeDeviceLocked()
     if (dev_) {
         SDL_PauseAudioDevice(dev_, 1);
         SDL_CloseAudioDevice(dev_);
+        // dev_ 的写也统一持锁：clock()/write() 都在 mu_ 下读它派生的 bps_，
+        // 无锁写属于数据竞争（R90 修，REVIEW-R5 P2-2 后半）
+        std::lock_guard<std::mutex> lk(mu_);
         dev_ = 0;
     }
 }
@@ -148,21 +156,27 @@ bool AudioOutput::open(int freq, int channels, std::string* err, const std::stri
     want_channels_ = channels > 0 ? channels : 2;
     paused_ = false;
     switching_.store(false); // 复位上一轮 close/switch 留下的标记
-    // 打开失败/回退默认时 device_name_ 由 openDeviceLocked 写好，先清空避免串味
-    device_name_.clear();
-    if (!openDeviceLocked(device, /*fallback_to_default=*/true, err))
-        return false;
 
-    buf_.assign(kBufSize, 0);
-    read_pos_ = write_pos_ = used_ = 0;
-    last_end_pts_ = 0.0;
-    pts_valid_ = false;
+    // 打开 + 校验：这一步不碰任何成员，失败则状态保持"未打开"（R90）
+    const OpenedDevice d = openDeviceRaw(device, /*fallback_to_default=*/true);
+    if (!d.ok()) {
+        if (err) *err = d.spec.err;
+        return false;
+    }
+
     // 新设备默认 1x：倍速归零由 VideoPlayer::open 末尾按 pending_speed_ 重新施加，
     // 否则上一部片子的倍速会残留到下一次 clock() 换算里
     speed_.store(1.0f);
     abort_ = false; // 复位上一轮停机遗留的中断标记，否则新文件 write() 立即返回→无声
+    // 提交、缓冲复位、open_flag_ 置位在同一临界区：外部看到的状态要么是旧的、
+    // 要么是全新的，没有中间态。此刻新设备仍处于暂停态，回调还不会进来读这些字段
     {
         std::lock_guard<std::mutex> lk(mu_);
+        commitDeviceLocked(d, device);
+        buf_.assign(kBufSize, 0);
+        read_pos_ = write_pos_ = used_ = 0;
+        last_end_pts_ = 0.0;
+        pts_valid_ = false;
         open_flag_ = true;
     }
     SDL_PauseAudioDevice(dev_, 0); // 立即开始拉数据
@@ -187,7 +201,7 @@ bool AudioOutput::switchDevice(const std::string& device, std::string* err)
     const int prev_channels = device_channels_;
     const bool was_paused = paused_;
     const double buffered_before = buffered(); // "不断播"的判据：切换后这个秒数不应归零
-    const uint32_t old_dev = dev_;             // 旧设备句柄先另存（openDeviceLocked 会覆写成员）
+    const uint32_t old_dev = dev_; // 旧设备句柄先另存（下面 commitDeviceLocked 会覆写 dev_）
 
     const double t0 = nowMs();
     // 顺序刻意是"先开新、成功后再关旧"：
@@ -195,15 +209,17 @@ bool AudioOutput::switchDevice(const std::string& device, std::string* err)
     //   改成先开新，旧设备一直输出到关闭那一刻，静音窗口只剩"关旧 + 启动新"的几十毫秒。
     // 安全性：SDL_OpenAudioDevice 成功后新设备处于暂停态（要 PauseAudioDevice(id,0) 才开始拉数据），
     //   所以开新设备期间不会有第二个回调来抢环形缓冲里的数据
-    std::string e;
-    // 先立 switching_ 再开新设备：openDeviceLocked 无锁写 dev_/device_rate_/bps_，
-    // 旧设备回调此刻仍在持 mu_ 读这些字段——不静音回调就是数据竞争（且回调会撞进正在关闭的旧设备）
+    // 先立 switching_ 再开新设备：旧设备回调此刻可能正持 mu_ 读缓冲/时钟，
+    // 置位后它直接静音返回，既避免撞进正在关闭的旧设备，也让我们下面持锁改状态时
+    // 不会与它争同一把锁
     switching_.store(true, std::memory_order_release);
-    if (!openDeviceLocked(device, /*fallback_to_default=*/false, &e)) {
+    const OpenedDevice d = openDeviceRaw(device, /*fallback_to_default=*/false);
+    if (!d.ok()) {
         switching_.store(false, std::memory_order_release); // 失败恢复旧设备回调
-        // 新设备打不开，旧设备根本没被碰过 → 播放零中断，无需"退回原设备"那套重开
-        fprintf(stderr, "[audio] 切换设备失败（%s），原设备继续使用\n", e.c_str());
-        if (err) *err = e;
+        // 新设备打不开，旧设备根本没被碰过（openDeviceRaw 不提交任何成员）
+        // → 播放零中断，也无需"退回原设备"那套重开
+        fprintf(stderr, "[audio] 切换设备失败（%s），原设备继续使用\n", d.spec.err.c_str());
+        if (err) *err = d.spec.err;
         return false;
     }
     const double t_open = nowMs();
@@ -219,7 +235,10 @@ bool AudioOutput::switchDevice(const std::string& device, std::string* err)
     const double t_close = nowMs();
 
     {
+        // 提交新设备成员与"格式变了就清缓冲"必须在同一临界区：
+        // 分开写会有一个 clock() 按新 bps_ 解释旧缓冲字节的窗口（R90 修）
         std::lock_guard<std::mutex> lk(mu_);
+        commitDeviceLocked(d, device);
         const bool same_format = (device_rate_ == prev_rate && device_channels_ == prev_channels);
         if (!same_format) {
             // bps_ 变了：缓冲里存的字节是按旧设备率计的样本，按新率解释时长会整体漂移，

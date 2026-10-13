@@ -39,8 +39,27 @@
 - 压力回归：stress 100 次提交 → 98 次真实 seek，零断言零崩溃；demux 统计日志复活
 
 ## 未修挂账（P2，按价值排序）
-1. **AudioOutput::clock 未扣 SDL 设备在途延迟**（~40-50ms 恒定超前，恰在 BT.1359 阈值边缘；需实测校准）
-2. switchDevice 失败路径污染 device_name_ / bps_ 写不持锁（瞬态）
+
+> **R90（2026-10-14）清偿进度：第 2 项已修，第 1 项已实测校准到边界后仍挂账。**
+
+1. **[已实测校准，仍挂账] `AudioOutput::clock` 未扣设备在途延迟**（~40-50ms 恒定超前，
+   恰在 BT.1359 阈值边缘）。
+   R90 实测结论（探针按 1s 采样，非推断）：**SDL 2.30.10 的 `SDL_GetQueuedAudioSize(dev)`
+   在 WASAPI 与 dummy 两个后端都恒返回 0** → "把 SDL 在途量减掉"是个**空操作**。
+   在途量实际在 WASAPI 设备渲染缓冲里，量级由设备周期决定
+   （`kSdlLatencySamples = 2048` 样本，44100Hz 下 = **46.4ms**，与估计吻合）。
+   精确校准需**环录**（放脉冲 + 录系统输出比对时戳），本机无法自动完成；
+   且用户可感知的偏差是 `L（音频在途）− V（视频呈现管线延迟）`，V 同样测不到。
+   详见 [PITFALLS](PITFALLS.md) §15.3。
+2. **[R90 已修] `switchDevice` 失败路径污染 `device_name_` / `bps_` 等无锁写**。
+   原实现先写 `device_name_` 再做规格校验，失败后留下"名字指向新设备、句柄指向旧设备"
+   的矛盾状态（UI 说谎 / 重试同一设备被"同名即已在该设备"判成成功=静默空操作 /
+   热插拔按错名字查列表）。且 `bps_/dev_/device_rate_` 由主线程无锁写、而
+   `clock()/write()` 都持锁读。
+   修法：拆成 `openDeviceRaw`（只打开+校验，不碰成员）与 `commitDeviceLocked`
+   （校验通过后与缓冲处理同一临界区提交）；规格校验抽成纯函数 `checkDeviceSpec()`。
+   覆盖：`wp-audio-tests` 16 条（校验逻辑）+ `wp-core-tests` 6 条（失败不改变状态
+   的不变量，走"不存在的设备名"这条可复现失败路径）；**5/5 变异变红**。
 3. loop_a_/loop_b_ 裸 double（应 atomic<double>，对齐 audio_delay_）
 4. EOF 回调排队 onEof 与"EOF 后 seek 重开"竞态（代次防护）
 5. DanmakuClient 哈希任务捕获 this 的退出期 UAF（shutdown waitForDone）

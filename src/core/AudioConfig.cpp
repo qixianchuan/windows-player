@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio> // snprintf：DeviceSpecCheck 的错误信息
 
 namespace core {
 
@@ -64,6 +65,28 @@ int findDeviceIndex(const std::vector<std::string>& devices, const std::string& 
         if (devices[i] == want)
             return (int)i;
     return -1;
+}
+
+DeviceSpecCheck checkDeviceSpec(int wantChannels, int haveRate, int haveChannels)
+{
+    DeviceSpecCheck r;
+    // 非正规格直接拒：bps 会是 0 或负数，后续 clock()/write() 全线算错
+    if (haveRate <= 0 || haveChannels <= 0) {
+        r.err = "设备规格无效（采样率/声道数非正）";
+        return r;
+    }
+    if (haveChannels != wantChannels) {
+        char buf[128];
+        snprintf(buf, sizeof(buf), "设备声道数不匹配（请求 %d，驱动给 %d）", wantChannels,
+                 haveChannels);
+        r.err = buf;
+        return r;
+    }
+    r.ok = true;
+    r.rate = haveRate;
+    r.channels = haveChannels;
+    r.bps = haveRate * haveChannels * 2; // S16 交错
+    return r;
 }
 
 } // namespace core
