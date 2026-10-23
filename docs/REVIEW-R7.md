@@ -65,7 +65,7 @@
   触发不了"设备率变化"分支。需要两台默认率不同的设备（如内置 44.1k + HDMI 48k）。
   代码路径已就位，逻辑为"比较前后 `deviceRate()` + 异步重建"。
 
-## 挂账（23 条，按价值排序）
+## 挂账（批次 1 后 23 条；批次 2 已清 8 条，下表为剩余 15 条 + 1 条部分修复）
 
 ### 内核（9 条）
 
@@ -73,7 +73,6 @@
 |---|---|---|
 | P2 | 视频解码器从不 drain（`send_packet(nullptr)`）→ 每个文件结尾丢 `thread_count` 帧（25fps 下 0.3~0.6s） | 需把上屏逻辑抽成 `presentFrame()`，改动面大，单独立批 |
 | P2 | 全链路未归一化 `AVFormatContext.start_time` → `.ts` 等 start_time>0 的片源进度/时长/字幕/拖动整体偏移 | 改坐标原点，需 `.ts` 样本逐项回归 |
-| P2 | `switchDevice` 报的"静音窗口"从 `t_open` 起算，漏掉开新设备整段（`switching_` 置位后旧设备已在出声静音） | R27 的验收指标失真，需与 #3 一并复测 |
 | P3 | seek 无法打断阻塞中的 `av_read_frame`（`io_interrupt` 只看 `io_abort_`）→ 网络卡顿时拖动最长 15s 无响应 | 须同时区分"拖动导致的 AVERROR_EXIT"与真断流 |
 | P2 | `loop_a_/loop_b_` 裸 double 跨线程读写 | R5 挂账，TSan 级 |
 | P2 | `AudioOutput::clock` 未扣设备在途延迟（~46ms 恒定超前） | R5 挂账，需环录校准 |
@@ -86,11 +85,7 @@
 | 级别 | 问题 |
 |---|---|
 | P2 | `feedInternalSubToAss` 用 `subs_.empty()` 当"无外挂"判据，外挂 `.ass` 挡不住内挂流 → 内外字幕叠画；`assFedInternal_` 又让换轨时 `clear()` 清掉外挂 track |
-| P2 | `open()` 只清章节标记，`loopA_/loopB_/clipStart_/clipEnd_` 跨片残留 → 换片后 Ctrl+L 变"清除"、Ctrl+E 导出错误片段 |
-| P2 | 双语字幕的间距/次行颜色既不在启动时灌进 libass，播放中改了也不生效（`setBilingual` 对已装载 track 无效） |
-| P2 | `importSettings` 只发 `settingsChanged` → 主题/语言/弹幕/字幕样式全部不刷新，却提示"已导入并应用" |
-| P2 | 弹幕索引到末尾后回退 seek 永不重扫（`dmIdx_ < size` 挡住回退）→ 回拖后整片无弹幕 |
-| P2 | 全局热键"先注销后注册"，注册失败不回滚 → 旧热键静默失效而 UI 仍显示旧键 |
+| P2 | 双语字幕：启动灌入已修（`setBilingual`），**播放中改了仍需重载字幕才生效**（`setBilingual` 对已装载 track 无效） |
 | P2 | 暂停时拖画面调节滑杆不生效（`ubuf_` 更新被 `framesUploaded_` 门控） | 需 GPU 实测 |
 | P2 | 解码线程 emit 的 `frameSizeChanged/renderModeChanged/subtitleGpuActiveChanged` 直接驱动 QML 改 `QQuickItem` 几何 | 需 GPU + 长跑 |
 | P2 | `DanmakuClient` 哈希任务捕获 `this` 的退出期 UAF；`MediaLibrary::load` 对损坏 JSON 静默空库 | R5 挂账 |
@@ -99,10 +94,8 @@
 
 | 级别 | 问题 |
 |---|---|
-| P2 | 播放列表"时长·分辨率"列绑定不读 `playlistModelVersion`，探测完成不刷新（契约留了、QML 没接） |
-| P2 | 三处把 `Q_INVOKABLE` 当模型/绑定源（`chaptersList()` / `statsTop(10)` / `eqBand(index)`）→ 章节菜单空、统计不刷新、EQ 滑杆不动 |
+| P2 | `chaptersList()` / `statsTop(10)` / `eqBand(index)` 当模型/绑定源 → 章节菜单空、统计不刷新、EQ 滑杆不动（热键标签已在批次 2 用 `hotkeyVersion` 修好，这三处仍挂） |
 | P2 | 设置页键位标签直调 `Q_INVOKABLE` 且注册路径不发信号 → 改键后标签不刷新 |
-| P2 | 悬停缩略图被 `controller.playlist.length > 0` 挡住 → 单开一个文件永不显示缩略图 |
 | P3 | 收藏星标点击不变化（`isFavorite()` 进绑定 + `toggleFavorite` 只在全收藏时发信号）；`package.ps1 -Version` 分支不可达；`package_checks.tests.ps1` 把被测逻辑抄进测试且无 CI 入口 |
 
 ## 未采信（避免误报）
