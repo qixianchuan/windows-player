@@ -173,7 +173,7 @@ if ("test" -in $stages) {
     Push-Location $root
     try {
         $tests = @("wp-core-tests","wp-srt-tests","wp-audio-tests",
-                   "wp-packet-tests","wp-ass-tests","wp-danmaku-tests")
+                   "wp-packet-tests","wp-ass-tests","wp-danmaku-tests","wp-tempo-tests")
         $log = "$env:TEMP\wp-ci-testbuild.log"
         $prev = $ErrorActionPreference; $ErrorActionPreference = "Continue"
         try {

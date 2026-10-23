@@ -175,6 +175,7 @@ public:
     Q_INVOKABLE QString setHotkey(const QString& action, const QString& sequence);
     Q_INVOKABLE void resetHotkeys();
     Q_INVOKABLE void captureHotkey(const QString& action); // 下一次按键捕获给 action（QML 侧 KeyEvent 转发）
+    Q_INVOKABLE void cancelHotkeyCapture(); // R6：关窗未完成改键时清捕获态（QML settingsDialog onClosed 调）
     Q_INVOKABLE QString hotkeyDefault(const QString& action) const;
     // R35：QML Keys.onPressed 转发；返回 true=捕获态已消费。完成后发 hotkeyCaptured
     Q_INVOKABLE bool hotkeyKeyEvent(int key, bool ctrl, bool shift, bool alt);

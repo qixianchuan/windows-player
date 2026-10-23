@@ -336,8 +336,13 @@ bool VideoPlayer::open(const std::string& path, std::string* err,
             sub_stream_ >= 0 ? (int)fmt_->streams[sub_stream_]->discard : -1);
     if (sub_stream_ >= 0)
         fmt_->streams[sub_stream_]->discard = AVDISCARD_DEFAULT; // 确保 demuxer 输出该流
-    // open 前请求的倍速（如 WP_SPEED 启动钩子）现在才能真正应用
-    if (pending_speed_ != 1.0f && audio_stream_ >= 0)
+    // open 前请求的倍速（如 WP_SPEED 启动钩子）现在才能真正应用。
+    // R6：loudnorm / 均衡器是持久化成员、跨片不重置——若在 1x 开新片，旧判据
+    // (pending_speed_ != 1.0f) 不成立就跳过建图，本片的 loudnorm/EQ 会静默失效
+    //（前一片的 ln_req_/eq_req_ 一次性标志已被音频线程消费）。故只要任一音频滤镜开着
+    // 就建图（apply_tempo 对 1x+滤镜 会建 atempo=1.0 占位图，见 R46）
+    if (audio_stream_ >= 0 &&
+        (pending_speed_ != 1.0f || loudnorm_.load() || eqPreset_.load() != 0))
         apply_tempo(pending_speed_);
     return true;
 }
@@ -804,6 +809,22 @@ void VideoPlayer::video_loop()
                 }
             } else if (yuv_cb_ && vframe_->format == hw_pix_fmt_ && hw_pix_fmt_ != AV_PIX_FMT_NONE) {
                 // R7：D3D11VA 帧 → 下载 NV12 → sws 解交错 YUV420P → 同一 GPU 渲染路径
+                // R6：hw_sw_frame_ 是下载目标——av_hwframe_transfer_data 契约要求 dst 已按
+                // NV12/帧尺寸分配且尺寸与 src 相等（见 hwcontext.h），open() 只 alloc 了结构体，
+                // 这里惰性补 format/width/height/buffer；流内分辨率变化时重建（与 hw_yuv_frame_ 同口径）
+                if (!hw_sw_frame_ || hw_sw_frame_->width != vframe_->width ||
+                    hw_sw_frame_->height != vframe_->height) {
+                    if (hw_sw_frame_) av_frame_unref(hw_sw_frame_);
+                    if (!hw_sw_frame_) { hw_sw_frame_ = av_frame_alloc(); if (!hw_sw_frame_) continue; }
+                    hw_sw_frame_->format = AV_PIX_FMT_NV12;
+                    hw_sw_frame_->width = vframe_->width;
+                    hw_sw_frame_->height = vframe_->height;
+                    if (av_frame_get_buffer(hw_sw_frame_, 1) < 0) {
+                        av_frame_free(&hw_sw_frame_);
+                        fprintf(stderr, "[hw] 下载帧缓冲分配失败，丢一帧\n");
+                        continue;
+                    }
+                }
                 if (av_hwframe_transfer_data(hw_sw_frame_, vframe_, 0) < 0) {
                     fprintf(stderr, "[hw] 帧下载失败，丢一帧\n");
                     continue;

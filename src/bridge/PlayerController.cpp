@@ -1983,7 +1983,10 @@ void PlayerController::updateSubtitle(double pos)
     {
         std::lock_guard<std::mutex> lk(subMu_);
         if (!subEnabled_) {
-            if (subtitleText_.isEmpty()) return;
+            // R6：关闭字幕时不能因 subtitleText_ 已空就 return——那会跳过下方 updateAssSubtitle
+            // 的 suppress()，GPU(libass) 层的上一帧字幕无人擦除，会一直冻在画面上（直到换片）。
+            // 仅当文本层与 GPU 层都无事可做时才走快速 return
+            if (subtitleText_.isEmpty() && !subtitleGpuActive_.load()) return;
         } else {
             // 外挂 srt 优先；内挂字幕流兜底
             const int idx = core::SrtParser::findAt(subs_, pos + subDelay_);
@@ -2463,8 +2466,10 @@ void PlayerController::onGlobalHotkey(int id)
     // 全局热键动作只在播放中有效；窗口不可见时也要响应（全局的意义所在）
     if (id == 0)
         togglePause();
-    else if (id == 1 && !playlist_.isEmpty())
+    else if (id == 1 && !playlist_.isEmpty() && current_ >= 0)
         playAt((current_ + 1) % playlist_.size());
+    // R6：current_==-1（单开列表外文件）时不推进——旧式 (-1+1)%n==0 会静默跳到列表第 0 项、
+    // 丢弃当前单开的文件；只在确实在列表内（current_>=0）才"下一集"
 }
 
 // ---- R36：进度条悬停缩略图预览 ----
@@ -2593,6 +2598,14 @@ void PlayerController::pumpPreview()
 void PlayerController::captureHotkey(const QString& action)
 {
     captureAction_ = action; // 置捕获态；QML 的 onKeyPressed 转发给 hotkeyCaptured
+}
+
+// R6：设置页点"改"后直接关窗（未按键）会把捕获态留在 captureAction_。此时对话框已关、
+// keysBlocked 为假，下一次视频键（如空格）会被当成"给该 action 改键"静默生效。
+// QML 在对话框 onClosed 调它清掉，让未完成的改键作废
+void PlayerController::cancelHotkeyCapture()
+{
+    captureAction_.clear();
 }
 
 // R35：QML 键事件 → 序列字符串（与 QKeySequence::toString 口径一致的最小实现）

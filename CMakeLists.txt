@@ -279,6 +279,22 @@ target_include_directories(wp-packet-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/
 target_compile_options(wp-packet-tests PRIVATE /utf-8)
 target_link_libraries(wp-packet-tests PRIVATE ffmpeg::ffmpeg)
 
+# ---------- wp-tempo-tests：AudioTempo 公开 API 输入域单测（R6）——仅 FFmpeg 头/库 ----------
+# 被测的是 init() 对 tempo<=0 的防御（tempo=0 会让 tempo_chain 的 while(s<0.5) 死循环）。
+# 该断言在 init 入口、任何 FFmpeg 运行时调用之前返回，故测试不依赖声卡/滤镜图。
+# 运行时需 FFmpeg DLL 在 PATH（import 库链接期需要），与 wp-packet-tests 同口径
+add_executable(wp-tempo-tests EXCLUDE_FROM_ALL
+    tests/test_audio_tempo.cpp
+    src/core/AudioTempo.cpp
+    src/core/AudioConfig.cpp # init() 内部调 clampPrecision/needsResample
+)
+target_include_directories(wp-tempo-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_options(wp-tempo-tests PRIVATE /utf-8)
+# FFmpeg 头在 MSVC C++ 下需要显式开 C 常量宏（与 player-app:146 同口径）；
+# wp-packet-tests 未触发是因为其头链未包含做此断言的 common.h 路径
+target_compile_definitions(wp-tempo-tests PRIVATE __STDC_CONSTANT_MACROS __STDC_LIMIT_MACROS)
+target_link_libraries(wp-tempo-tests PRIVATE ffmpeg::ffmpeg)
+
 # ---------- wp-srt-tests：SRT 解析单测（R3）——零依赖，无需 SDL2/FFmpeg/Qt ----------
 add_executable(wp-srt-tests EXCLUDE_FROM_ALL
     tests/test_srt.cpp

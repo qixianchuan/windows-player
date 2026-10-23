@@ -1206,3 +1206,37 @@ WASAPI 在内部自己做转换）。因此覆盖拆成两层：
 
 结论：该项**保持挂账**，但从"估计值"升级为"有实测边界的待校准项"。上面的数字与
 探针方法记在此处，避免后人重复走一遍"以为减掉 SDL 队列就行"的路。
+
+## 16. 第六轮 review：资源生命周期与"跨片/跨会话"残留（2026-10-16）
+
+完整清单见 [REVIEW-R6](REVIEW-R6.md)。本轮 8 项里三条最容易再踩、且都是"自动化测不到"的，
+单列在此：
+
+### 16.1 硬解下载目标必须自己 `av_frame_get_buffer`（#1，P1）
+
+`VideoPlayer` 的 D3D11VA 路径：`av_hwframe_transfer_data(hw_sw_frame_, vframe_, 0)` 把 GPU 帧
+下载到 `hw_sw_frame_`。**契约要求 dst 已按 `NV12 / 帧尺寸` 分配**（`hwcontext.h:394`："display
+dimensions … have to be equal for both frames"；`frame_copy_video` 对 `dst->width < src->width`
+直接回 `EINVAL`）。旧代码只在 `open()` 里 `hw_sw_frame_ = av_frame_alloc()`（结构体，无缓冲、
+宽高为 0），从没 `av_frame_get_buffer` → 传输每帧失败 → 硬解帧全丢 → **硬解画面黑**。
+
+为什么漏了五轮：**无 GPU 的开发 / CI / soak 环境根本进不到这条分支**（`get_format` 协商不出
+D3D11VA 格式就回退软解）。这类"只有真硬件才触达"的路径，自动化永远覆盖不到，必须显式标注
+"需 GPU 实测"，而不是默认已验证。修法与同函数里 `hw_yuv_frame_` 的惰性分配同口径：
+传输前按 `NV12 / vframe_ 尺寸` 建好，分辨率变化时重建。
+
+### 16.2 一次性标志 + 持久化成员跨片残留（#2，P1）
+
+`ln_req_` / `eq_req_` 是**一次性**重建标志（音频线程 `exchange(false)` 消费），
+`loudnorm_` / `eqPreset_` 是**持久化**成员（跨 `close()` 不重置、随 settings 落盘）。
+旧 `open()` 只在 `pending_speed_ != 1.0f` 时 `apply_tempo` 建图——于是"前一片开过 loudnorm、
+以 1x 开新片"时：`pending_speed_==1.0`、`ln_req_` 已被前片消费 → 不建图 → **本片的
+loudnorm/EQ 静默失效**。凡"靠一次性标志驱动、但状态源是持久化成员"的逻辑，都该在
+`open()` 里按**持久化状态**重新驱动，不依赖被消费过的标志。
+
+### 16.3 新建 `.ps1` 必须 UTF-8 with BOM（本轮亲踩，§3 的又一面）
+
+无 BOM 的 `.ps1` 被 PowerShell 5.1 按本地码页(936) 解析：中文 / `→` 的字节会吃掉行尾换行或
+引号，报"字符串缺少终止符"。本轮新建 `scripts/tests/package_checks.tests.ps1` 就中招，补 BOM
+即解。仓里 `package.ps1` / `ci-check.ps1` 都带 BOM（`ef bb bf`），新脚本必须同口径。与 C++ 的
+`/utf-8` 是同一个坑的两副面孔（§3）。

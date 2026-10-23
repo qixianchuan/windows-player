@@ -17,6 +17,26 @@
   （`core/AudioConfig.h`）便于单测。同时修掉 `bps_/dev_/device_rate_` 无锁写、
   而 `clock()/write()` 都持锁读的数据竞争。来源：REVIEW-R5 挂账 P2-2。
 
+- **D3D11VA 硬解下载目标从未分配缓冲 → 硬解画面黑（P1）**。`hw_sw_frame_` 只
+  `av_frame_alloc` 了结构体、从未 `av_frame_get_buffer`，违反 `av_hwframe_transfer_data`
+  "dst 须已按格式分配且尺寸与 src 相等"的契约 → 硬解帧每帧下载失败被丢 → 硬解路径黑屏。
+  前五轮因无 GPU 结构性覆盖不到。现惰性按 `NV12 / 帧尺寸` 分配（分辨率变化时重建）。
+  来源：REVIEW-R6 #1（**需 GPU 机器端到端确认**，CI/dummy 覆盖不到）。
+- **loudnorm / 均衡器在 1x 开新片时静默失效（P1）**。两者是持久化成员、跨片不重置，但
+  `open()` 旧判据只在倍速≠1x 时建滤镜图，且前片的一次性重建标志已被消费 → 新片音频
+  处理静默丢失。现 `open()` 按持久化状态重新驱动建图。来源：REVIEW-R6 #2。
+- **关闭字幕后 GPU(libass) 层字幕冻在画面（P1）**。关闭字幕的早 return 跳过了 libass
+  层的 `suppress()` 擦除，上一帧字幕一直留在 GPU 层直到换片。来源：REVIEW-R6 #4。
+- **打包门禁：健康包被误判"FFmpeg DLL 缺失"而 exit 2（P1）**。`package.ps1` 完整性检查的
+  内层 `Where-Object` 把 `$_` 重绑成 FileInfo，命名匹配永远比不中 → 每个前缀都报缺失。
+  来源：REVIEW-R6 #7。
+- **安装包静默落到错误目录（P1）**。`installer.iss` 的 `OutputDir=..\dist` 相对路径 + 临时
+  `.iss` 在 `%TEMP%` → Inno 按脚本目录解析，setup.exe 落到 `%TEMP%` 旁，而脚本绿退不报
+  （R5 修了 `DistDir` 漏了 `OutputDir`）。来源：REVIEW-R6 #8。
+- `AudioTempo::init` 对 `tempo<=0` 死循环（P2）；全局热键 "next" 在单开列表外文件时跳到
+  列表第 0 项（P2）；设置页"改键"后直接关窗把下一次视频键误当成改键（P2）。
+  来源：REVIEW-R6 #3/#5/#6。
+
 ### 内部
 
 - 新增 `wp-audio-tests` 16 条设备规格校验断言、`wp-core-tests` 6 条"失败的切换不得改变

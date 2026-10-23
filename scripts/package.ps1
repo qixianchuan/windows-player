@@ -544,6 +544,7 @@ if ($Installer) {
         (Get-Content $iss -Raw -Encoding UTF8) `
             -replace '(?m)^#define AppVersion\s+"[^"]*"', "#define AppVersion `"$appVersion`"" `
             -replace '(?m)^#define DistDir\s+"[^"]*"',   "#define DistDir `"$root\dist\windows-player-$appVersion-portable`"" `
+            -replace '(?m)^OutputDir=.*',                 "OutputDir=`"$root\dist`"" `
             | Set-Content -Path $issTmp -Encoding UTF8
         # H5r5:临时 .iss 在 %TEMP%，Inno 的相对路径按脚本所在目录解析——
         # DistDir 必须写绝对路径，否则 ISCC 必然找不到源目录
@@ -577,7 +578,9 @@ foreach ($f in $checks.Keys) {
 # 是重采样与色彩转换，两个都缺了会表现为"能起窗但放不出画面/声音"
 $ffNeed = @("avformat","avcodec","avutil","swscale","swresample")
 $av = Get-ChildItem $out -Filter "*.dll" -EA SilentlyContinue
-$avMissing = $ffNeed | Where-Object { -not ($av | Where-Object { $_.Name -like "$_*" }) }
+# R6：内层 $av | Where-Object 会把 $_ 重绑到 FileInfo，使 "$_*" 变成"该 DLL 自己的全路径+"
+# 永远比不中 → 每个前缀都被判缺失 → 健康包也 exit 2。先在外层把前缀取到 $p 再用
+$avMissing = $ffNeed | Where-Object { $p = $_; -not ($av | Where-Object { $_.Name -like "$p*" }) }
 if ($avMissing.Count -eq 0) {
     Write-Host "  [OK] FFmpeg 运行时 (avformat/avcodec/avutil/swscale/swresample 等 $($av.Count) 个 DLL)"
 } else {

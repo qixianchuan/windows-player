@@ -1498,6 +1498,9 @@ Shortcut { sequence: root.hk.seekBack5 !== undefined ? root.hk.seekBack5 : "Left
         id: settingsDialog
         title: qsTr("设置")
         standardButtons: Dialog.Close
+        // R6：点"改"进入捕获态后若直接关窗（未按键），清掉捕获态——否则 keysBlocked
+        // 已随关窗变假，下一次视频键会被误当成改键静默生效
+        onClosed: controller.cancelHotkeyCapture()
         anchors.centerIn: parent
         width: 420
         padding: 16
