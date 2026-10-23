@@ -1331,3 +1331,36 @@ powershell -Command "& .\scripts\ci-check.ps1 -Only check,build,test,smoke; exit
   不写死绝对路径；
 - 目标清单要与构建系统**同源**（本轮 `wp-tempo-tests` 就同时漏在 `package.ps1` 与
   `run_tests.sh` 两处）。
+
+### 17.7 指标失真：计时的起点与"真正开始静音"的时刻不一致
+
+R27 上报的"静音窗口"从"新设备开好"（`t_open`）起算，但 `switching_` 在**开新设备之前**
+就置位了 —— 旧设备从那一刻起回调直接静音返回。于是 73~286ms 的开新设备时间被排除在
+统计外，指标永远看起来 ≤200ms 达标，而用户真实听到的静音可能长得多。
+
+修法是让两者对齐：把 `switching_` 推迟到"停旧设备"前一刻，计时同刻开始（旧设备在开新
+设备期间继续出声，静音窗口只剩"停旧 + 启动新"）。
+
+**验证这个改动是否真的成立**，不要只看日志里的新数字：缓冲未播秒数的减少量应与"开新设备
+耗时"吻合 —— 实测 277ms ↔ −0.28s、53ms ↔ −0.05s。改造前 `switching_` 一置位就不再消费
+缓冲，秒数不会减少，这个对照正好把"旧设备是否在出声"变成可测量的事实。
+
+口径：凡是给用户/验收看的耗时指标，先确认**计时起点 = 用户开始感知的那一瞬**；
+两者错位时，指标越"好看"越危险。
+
+### 17.8 `Q_INVOKABLE` 当绑定源：绑定只在创建时求值一次
+
+QML 里 `text: controller.globalHotkey(x)`、`text: controller.mediaInfoCached(p)` 这类写法看着
+像绑定，实际是**一次性调用**：`Q_INVOKABLE` 没有 NOTIFY，绑定表达式也没有其它可通知依赖，
+delegate 建好后再也不会重算。于是"改键后标签还是旧值""探测完成后时长列仍为空"。
+
+本轮在 C++ 侧早就有 `playlistModelVersion` 这类"代数"属性（`mediaInfoReady` 时 +1），
+但 QML 零引用 —— 契约留了、这一端没接。修法统一为：
+
+```qml
+text: { const _v = controller.???Version; return controller.someInvokable(...) }
+```
+
+口径：**凡是放进绑定表达式的 `Q_INVOKABLE`，都要问"它变了谁来通知"**。
+没有可通知来源时，加一个整型代数属性（递增 + NOTIFY），让绑定读一次即可。
+本轮按此新增 `hotkeyVersion`，并复用既有的 `playlistModelVersion`。

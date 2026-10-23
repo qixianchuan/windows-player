@@ -209,13 +209,14 @@ bool AudioOutput::switchDevice(const std::string& device, std::string* err)
     //   改成先开新，旧设备一直输出到关闭那一刻，静音窗口只剩"关旧 + 启动新"的几十毫秒。
     // 安全性：SDL_OpenAudioDevice 成功后新设备处于暂停态（要 PauseAudioDevice(id,0) 才开始拉数据），
     //   所以开新设备期间不会有第二个回调来抢环形缓冲里的数据
-    // 先立 switching_ 再开新设备：旧设备回调此刻可能正持 mu_ 读缓冲/时钟，
-    // 置位后它直接静音返回，既避免撞进正在关闭的旧设备，也让我们下面持锁改状态时
-    // 不会与它争同一把锁
-    switching_.store(true, std::memory_order_release);
+    // R7：开新设备期间**不**置 switching_ —— 旧设备继续正常出声，这才是"不断播"。
+    // 原实现一进函数就置位，旧设备立刻静音返回（不输出也不消费），但静音计时却从
+    // "新设备开好"才开始算 → 上报的静音窗口系统性少算整段开新设备时间（73~286ms），
+    // 让 200ms 验收口径永远看起来达标。
+    // 安全性：openDeviceRaw 不提交任何成员（bps_/dev_ 都不动），回调此时读到的仍是旧设备
+    // 状态；主线程这期间也不持 mu_，不存在与回调互等。
     const OpenedDevice d = openDeviceRaw(device, /*fallback_to_default=*/false);
     if (!d.ok()) {
-        switching_.store(false, std::memory_order_release); // 失败恢复旧设备回调
         // 新设备打不开，旧设备根本没被碰过（openDeviceRaw 不提交任何成员）
         // → 播放零中断，也无需"退回原设备"那套重开
         fprintf(stderr, "[audio] 切换设备失败（%s），原设备继续使用\n", d.spec.err.c_str());
@@ -223,11 +224,12 @@ bool AudioOutput::switchDevice(const std::string& device, std::string* err)
         return false;
     }
     const double t_open = nowMs();
-    // 关键指标是"静音窗口"，不是总耗时：开新设备期间旧设备仍在正常出声，
-    // 只有"停旧 → 启动新"这一段是真的没声音。总耗时里的大头（新设备端点唤醒，
-    // 实测 73~286ms 因设备而异）并不影响听感
+    // 真静音 = 从"旧设备被暂停"到"新设备开始拉数据"。开新设备那段旧设备仍在出声，不计入
     double silence_start = t_open;
     if (old_dev) {
+        // 只在要停旧设备的这一刻起让回调静音：SDL_CloseAudioDevice 会等音频线程退出，
+        // 而回调要拿 mu_；先置位即让回调直接静音返回，避免关闭流程与它互等
+        switching_.store(true, std::memory_order_release);
         silence_start = nowMs();
         SDL_PauseAudioDevice(old_dev, 1);
         SDL_CloseAudioDevice(old_dev);

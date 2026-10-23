@@ -26,13 +26,16 @@ FAILED=0
 BUILDFAIL=0
 
 echo "== 构建 =="
+BUILD_LOG="${TMPDIR:-/tmp}/wp-run-tests-build.log"
 for t in $TARGETS; do
-    if cmake --build build --config Release --target "$t" >/dev/null 2>&1; then
+    if cmake --build build --config Release --target "$t" >"$BUILD_LOG" 2>&1; then
         echo "  [OK]   $t"
         BUILT=$((BUILT+1))
     else
-        # 构建失败必须计入退出码：它是"测试代码写坏了"，不是"环境缺依赖"
+        # 构建失败必须计入退出码：它是"测试代码写坏了"，不是"环境缺依赖"。
+        # 同时把日志尾巴打出来——只看一行 [BUILD-FAIL] 无法排查（曾因文件锁偶发失败）
         echo "  [BUILD-FAIL] $t"
+        tail -12 "$BUILD_LOG" | sed 's/^/         /'
         BUILDFAIL=$((BUILDFAIL+1))
     fi
 done

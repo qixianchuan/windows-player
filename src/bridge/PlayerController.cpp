@@ -129,11 +129,11 @@ PlayerController::PlayerController(QObject* parent)
             return;
         const auto& list = danmaku_.danmaku();
         const double pos = player_.position();
-        if (dmIdx_ < list.size() && list[dmIdx_].t > pos) {
-            // seek 回退：重扫
-            while (dmIdx_ > 0 && list[dmIdx_ - 1].t > pos)
-                --dmIdx_;
-        }
+        // R7：回退重扫不能受 dmIdx_ < size 限制——播到超过最后一条后 dmIdx_ 已等于 size，
+        // 之后往回拖就永远进不了这个分支，整片再无弹幕（而状态栏仍显示"已加载 N 条"）。
+        // 条件本身也不需要"下一条还没到"这层优化：while 的判据已足够
+        while (dmIdx_ > 0 && list[dmIdx_ - 1].t > pos)
+            --dmIdx_;
         while (dmIdx_ < list.size() && list[dmIdx_].t <= pos) {
             const auto& d = list[dmIdx_];
             // 模式分类放在 C++ 侧（QML 不重复实现这套约定）。高级/代码弹幕（7/8）
@@ -205,6 +205,9 @@ PlayerController::PlayerController(QObject* parent)
     if (assRen_->ready()) {
         assRen_->setFonts("C:\\Windows\\Fonts", std::string(), std::string());
         assRen_->setScale(subScale_);
+        // R7：双语字幕的间距/次行颜色也是 loadState 读回来的持久化项，这里必须灌进渲染器——
+        // 否则重启后"存了双语间距 20px"对 libass 完全不生效（assHeader 不生成 Sub2 样式）
+        assRen_->setBilingual(subBilingualGap_, subSecondColorAss());
         // 偏移不在这里设：它的量纲要按视频显示区高度换算，而此时 attachRhiItem 还没发生
         // （统一由 updateAssSubtitle 下发，见那里的注释）
         fprintf(stderr, "[ass] libass %d 就绪，特效字幕走 GPU 叠加层\n", ass_library_version());
@@ -366,6 +369,19 @@ bool PlayerController::open(const QString& path)
     current_ = playlist_.indexOf(path);
     cancelShutdownCountdown(); // R59：用户开了新片 = 反悔了，撤掉倒数
     chapter_marks_.clear(); // R75：章节标记是会话级，换片即清空（头文件注释的承诺）
+    // R7：A-B 循环与片段起止点也是"按片状态"。内核 close() 会重置自己那份
+    //（VideoPlayer::close 里 loop_a_/loop_b_ = -1），桥接侧不重置就与内核分叉：
+    // 换片后 Ctrl+L 第一次按走的是"清除"分支（loopB_ 还是旧片的值），
+    // Ctrl+E 会拿旧片的时间戳去截新片 —— 导出成功、内容是错的
+    if (loopA_ >= 0 || loopB_ >= 0) {
+        loopA_ = loopB_ = -1.0;
+        player_.setLoopAB(-1.0, -1.0);
+        emit loopChanged();
+    }
+    if (clipStart_ >= 0 || clipEnd_ >= 0) {
+        clipStart_ = clipEnd_ = -1.0;
+        emit clipChanged();
+    }
     pushRecent(path);
     // R49：打开即计一次播放（心跳只累积时长，次数在此记录）
     {
@@ -1685,6 +1701,22 @@ QString PlayerController::importSettings(const QString& path)
     writeJson("settings.json", o);
     loadState(); // 热应用：成员赋值 + 音频配置同步/设备刷新都在里面
     emit settingsChanged(); // QML 绑定重读
+    // R7：loadState 直接写成员、绕过所有 setter 的副作用，只发 settingsChanged 会让
+    // 主题 / 语言 / 弹幕 / 音频 / 字幕样式"存了但不生效"，而提示却写"已导入并应用"。
+    // 这里按 loadState 会改动的维度逐一补发（顺序无关，都是让 QML 重读 + 下游重下发）
+    emit themeChanged();
+    emit langChanged();
+    emit danmakuSettingsChanged();
+    emit audioSettingsChanged();
+    emit subtitleChanged();
+#ifdef HAVE_LIBASS
+    if (assRen_) {
+        std::lock_guard<std::mutex> lk(assMu_);
+        // 字幕字号与双语样式同样是 loadState 直接赋值的，必须显式灌回渲染器
+        assRen_->setScale(subScale_);
+        assRen_->setBilingual(subBilingualGap_, subSecondColorAss());
+    }
+#endif
     return QStringLiteral("已导入并应用：%1").arg(path);
 }
 
@@ -2387,6 +2419,7 @@ QString PlayerController::setHotkey(const QString& action, const QString& sequen
         hotkeys_.insert(action, sequence);
     saveAllState(); // 键位表随 settings.json 落盘
     emit settingsChanged(); // QML 重新绑定 Shortcut 序列
+    bumpHotkeyVersion();    // R7：设置页的键位标签是 Q_INVOKABLE 绑定，靠版本号重算
     return QString();
 }
 
@@ -2395,6 +2428,15 @@ void PlayerController::resetHotkeys()
     hotkeys_.clear();
     saveAllState();
     emit settingsChanged();
+    bumpHotkeyVersion(); // R7
+}
+
+// R7：键位/全局热键变更代数递增。QML 里 `hotkeySequence()` / `globalHotkey()` 都是
+// Q_INVOKABLE 无 NOTIFY，绑定在 delegate 建好后不会重算 → 改键/注册后标签停在旧值
+void PlayerController::bumpHotkeyVersion()
+{
+    ++hotkeyVersion_;
+    emit hotkeyChanged();
 }
 
 // ---- R43：全局热键（RegisterHotKey）----
@@ -2439,21 +2481,30 @@ QString PlayerController::registerGlobalHotkey(const QString& action, const QStr
 #ifdef _WIN32
     if (!hotkeyHwnd_)
         return QStringLiteral("窗口未就绪");
-    // 先注销旧注册（同 action 重设）
     const int id = action == "pause" ? 0 : 1;
-    UnregisterHotKey(hotkeyHwnd_, id);
     if (key.isEmpty()) {
+        UnregisterHotKey(hotkeyHwnd_, id);
         globalHotkeys_.remove(action);
         saveAllState();
+        bumpHotkeyVersion();
         return QString(); // 清空 = 注销，成功
     }
     UINT mods = 0, vk = 0;
     if (!parseHotkey(key, mods, vk))
         return QStringLiteral("无法识别的按键：%1").arg(key);
-    if (!RegisterHotKey(hotkeyHwnd_, id, mods, vk))
-        return QStringLiteral("注册失败（可能已被其他程序占用）");
+    // R7：同一 id 重复注册会失败，所以必须先注销旧的；但**注册失败时要把旧键恢复回去**。
+    // 原实现先注销、失败直接 return —— 旧热键静默失效，而设置页仍显示旧键（用户无从察觉）
+    const QString oldKey = globalHotkeys_.value(action);
+    UnregisterHotKey(hotkeyHwnd_, id);
+    if (!RegisterHotKey(hotkeyHwnd_, id, mods, vk)) {
+        UINT om = 0, ov = 0;
+        if (!oldKey.isEmpty() && parseHotkey(oldKey, om, ov))
+            RegisterHotKey(hotkeyHwnd_, id, om, ov); // 回滚：保证旧键仍然可用
+        return QStringLiteral("注册失败（可能已被其他程序占用）；已保留原快捷键");
+    }
     globalHotkeys_.insert(action, key);
     saveAllState();
+    bumpHotkeyVersion();
     return QString();
 #else
     return QStringLiteral("仅支持 Windows");
@@ -2617,6 +2668,7 @@ void PlayerController::captureHotkey(const QString& action)
 void PlayerController::cancelHotkeyCapture()
 {
     captureAction_.clear();
+    bumpHotkeyVersion(); // R7：QML 侧"捕获中"提示据此复位
 }
 
 // R35：QML 键事件 → 序列字符串（与 QKeySequence::toString 口径一致的最小实现）

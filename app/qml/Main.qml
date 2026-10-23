@@ -859,7 +859,9 @@ ApplicationWindow {
                     onHoverFracChanged: {
                         // currentFilePath 是 Q_INVOKABLE 方法不是属性：漏括号拿到的是函数对象，
                         // 守卫永真且传参变空串，预览静默失效
-                        if (hoverFrac >= 0 && controller.playlist.length > 0 && controller.currentFilePath() !== "")
+                        // R7：原条件多一个 playlist.length > 0 —— 双击/拖入/Ctrl+O 单开文件时
+                        // playlist 为空，缩略图永远不出现（requestPreview 只需要路径与时间）
+                        if (hoverFrac >= 0 && controller.currentFilePath() !== "")
                             previewImage.source = controller.requestPreview(controller.currentFilePath(), hoverFrac * controller.duration) || ""
                     }
                     HoverHandler {
@@ -2045,7 +2047,13 @@ Shortcut { sequence: root.hk.seekBack5 !== undefined ? root.hk.seekBack5 : "Left
                         Label { text: modelData[1]; color: Theme.text; Layout.preferredWidth: 110 }
                         Label {
                             color: Theme.accent
-                            text: controller.globalHotkey(modelData[0]) === "" ? qsTr("未注册") : controller.globalHotkey(modelData[0])
+                            // R7：globalHotkey() 是 Q_INVOKABLE 无 NOTIFY，绑定建好后不会重算
+                            // → 注册/改键后标签停在旧值。读一次版本号把绑定接到 hotkeyChanged
+                            text: {
+                                const _v = controller.hotkeyVersion
+                                const s = controller.globalHotkey(modelData[0])
+                                return s === "" ? qsTr("未注册") : s
+                            }
                         }
                         Row {
                             spacing: 4
@@ -2652,7 +2660,12 @@ Shortcut { sequence: root.hk.seekBack5 !== undefined ? root.hk.seekBack5 : "Left
                             color: Theme.textDim
                             font.pixelSize: 10
                             visible: text !== ""
-                            text: controller.mediaInfoCached(model.p)
+                            // R7：mediaInfoCached 是 Q_INVOKABLE 无 NOTIFY，必须读一次探测代数
+                            //（C++ 侧早就在 mediaInfoReady 里 +1，QML 这端一直没接）
+                            text: {
+                                const _v = controller.playlistModelVersion
+                                return controller.mediaInfoCached(model.p)
+                            }
                         }
                         // R32：收藏星标（收藏条目置顶分组）
                         Button {

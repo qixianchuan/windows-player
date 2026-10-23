@@ -174,6 +174,12 @@ public:
     // 返回空串表示改键成功；否则返回冲突的 action 名（冲突检测）
     Q_INVOKABLE QString setHotkey(const QString& action, const QString& sequence);
     Q_INVOKABLE void resetHotkeys();
+    // R7：键位 / 全局热键的变更代数。QML 侧 `hotkeySequence(x)` / `globalHotkey(x)` 都是
+    // Q_INVOKABLE 且没有 NOTIFY，绑定在 delegate 建好后不会重算 → 改键/注册后标签仍是旧值。
+    // 让绑定读一次这个版本号即可接上通知
+    Q_PROPERTY(int hotkeyVersion READ hotkeyVersion NOTIFY hotkeyChanged)
+    int hotkeyVersion() const { return hotkeyVersion_; }
+    void bumpHotkeyVersion(); // 递增并发 hotkeyChanged
     Q_INVOKABLE void captureHotkey(const QString& action); // 下一次按键捕获给 action（QML 侧 KeyEvent 转发）
     Q_INVOKABLE void cancelHotkeyCapture(); // R6：关窗未完成改键时清捕获态（QML settingsDialog onClosed 调）
     Q_INVOKABLE QString hotkeyDefault(const QString& action) const;
@@ -573,6 +579,7 @@ signals:
     void danmakuSettingsChanged(); // R26：弹幕体验设置变更（字号/不透明度/区域/密度/屏蔽词/避让）
     void audioDevicesChanged();    // R27：输出设备列表变化（插拔/刷新）
     void audioSettingsChanged();   // R27：音频输出设置或设备状态变更
+    void hotkeyChanged();          // R7：键位/全局热键变更（QML 靠 hotkeyVersion 刷新标签）
     void renderModeChanged();
 
 private slots:
@@ -686,6 +693,7 @@ private:
     QHash<QString, QString> langExternal_;
     // R43：全局热键（RegisterHotKey；action→"Ctrl+Alt+X"；注册表持久化到 settings.json）
     QHash<QString, QString> globalHotkeys_;
+    int hotkeyVersion_ = 0; // R7：键位/全局热键变更代数（见 hotkeyVersion 属性）
     HWND hotkeyHwnd_ = nullptr; // main() 注入；0=不可注册（如未初始化）
     // R36：预览抽帧（ffmpeg 子进程串行；最后请求优先，悬停快速划过不排队旧请求）
     QProcess* previewProc_ = nullptr;
