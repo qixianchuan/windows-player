@@ -185,6 +185,16 @@ private:
     void do_seek(double sec); // 在 demux 线程内执行 seek（FormatContext 只允许该线程碰）
     void decodeSubtitle(AVPacket* pkt); // R4：demux 线程内解码内挂字幕（decode_subtitle2）
     bool apply_tempo(float speed); // 建/销毁 atempo 滤镜链（持 speed_mu_）；1x 时销毁回 swr 直通
+    // R7：apply_tempo 的"不取锁"版本（调用方已持 speed_mu_，用于设备率变更后的重建）
+    bool apply_tempo_locked(float speed);
+    // R7：设备实际输出率变化后，按新率重建 swr 与 atempo 图（在 audio_loop 内调用）
+    void rebuild_audio_for_rate(int rate);
+    // R7：EOF 通知的唯一出口（eof_fired_ 防重）。有音轨时须先等环形缓冲播空再调，
+    // 无音轨时没有 audio_loop 可依赖，由 video_loop 直接调（否则连播/循环/关机全失效）
+    void notifyEofOnce(const char* why);
+    // R7：A-B 循环回跳门卫。原先只在 handle_audio_frame 里判断，
+    // 而无音轨文件根本不走那条路径 → A-B 循环静默失效
+    void maybeLoopBack();
     // R12：冲刷 atempo 内部缓冲到 AudioOutput（EOF/切速前调用，需持 speed_mu_；
     // push(nullptr) 后滤镜图进入 EOF 态不可复用，调用方随后必须 destroy）
     void drain_tempo_locked();
@@ -205,12 +215,15 @@ private:
     AVCodecContext* acodec_ = nullptr;
     AVCodecContext* subcodec_ = nullptr; // 字幕解码器（R4，demux 线程独占）
 
-    // R7 硬解（D3D11VA）：解码在 GPU，帧下载回 NV12 → sws 解交错为 YUV420P
+    // R7 硬解（D3D11VA）：解码在 GPU，帧下载回系统内存（NV12/P010…）→ sws 归一化为 YUV420P
     AVBufferRef* hw_device_ctx_ = nullptr;
     AVPixelFormat hw_pix_fmt_ = AV_PIX_FMT_NONE;
     bool hw_decode_ = true; // R18：默认自动尝试硬解
-    AVFrame* hw_sw_frame_ = nullptr;   // 下载目标（NV12 系统内存）
-    SwsContext* hw_sws_ = nullptr;     // NV12 → YUV420P（UV 解交错，开销很小）
+    AVFrame* hw_sw_frame_ = nullptr;   // 下载目标（格式取 hw_frames_ctx->sw_format）
+    // R7：下载目标/解交错链的源格式。不能写死 NV12——D3D11VA 的 sw_format 随位深变化
+    //（8bit=NV12、10bit=P010），写死会让 10bit 硬解每帧传输失败（黑屏）或按错误尺寸写
+    AVPixelFormat hw_sw_fmt_ = AV_PIX_FMT_NONE;
+    SwsContext* hw_sws_ = nullptr;     // sw_format → YUV420P（UV 解交错 + 降位深，开销很小）
     SwsContext* yuv_sws_ = nullptr;    // 高位深/422/444 源 → YUV420P 归一化（R28，10bit 等）
     AVFrame* yuv_norm_frame_ = nullptr; // 归一化输出（复用给 YUV 回调）
     AVFrame* hw_yuv_frame_ = nullptr;  // 解交错输出（复用给 YUV 回调）
@@ -218,8 +231,11 @@ private:
     // H3：AVIO 中断回调——stop() 置 io_abort_ 后打断阻塞中的 av_read_frame/open（网络断流不冻结 GUI）
     static int io_interrupt(void* opaque);
     SwsContext* sws_ = nullptr;
-    SwrContext* swr_ = nullptr; // 仅 1x 直通的格式转换（fltp→S16）
+    SwrContext* swr_ = nullptr; // 1x 直通的格式转换 + 重采样（目标率 = 设备实际率）
     AudioTempo tempo_;          // M4：atempo 变速不变调（speed≠1 时启用）
+    // R7：设备率变更请求（0 = 无）。由 switch_audio_device 在 GUI 线程投递、
+    // audio_loop 循环头消费——重建 swr 需持 speed_mu_，在 GUI 线程抢锁会与 write 背压死锁
+    std::atomic<int> swr_rate_req_{0};
     int video_stream_ = -1;
     int audio_stream_ = -1;
     int sub_stream_ = -1;      // 内挂字幕流（R4，可选）

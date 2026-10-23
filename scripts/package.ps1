@@ -124,7 +124,7 @@ cmake --build build --config Release
     Write-Host "# [3/6] 单元测试（EXCLUDE_FROM_ALL，必须显式指定 target）" -ForegroundColor Yellow
     Write-Host @"
 cmake --build build --config Release --target `
-    wp-core-tests wp-srt-tests wp-audio-tests wp-packet-tests wp-ass-tests wp-danmaku-tests
+    wp-core-tests wp-srt-tests wp-audio-tests wp-packet-tests wp-ass-tests wp-danmaku-tests wp-tempo-tests
 `$env:SDL_AUDIODRIVER="dummy"      # 虚拟音频设备，无声卡/CI 也能跑
 build\Release\wp-core-tests.exe
 build\Release\wp-srt-tests.exe
@@ -132,6 +132,7 @@ build\Release\wp-audio-tests.exe
 build\Release\wp-packet-tests.exe
 build\Release\wp-ass-tests.exe
 build\Release\wp-danmaku-tests.exe
+build\Release\wp-tempo-tests.exe
 "@
 
     Write-Host ""
@@ -415,7 +416,7 @@ try {
     $tExit = Invoke-CMake -LogPath $tlog -CmakeArgs @(
         "--build","build","--config","Release","--target",
         "wp-core-tests","wp-srt-tests","wp-audio-tests",
-        "wp-packet-tests","wp-ass-tests","wp-danmaku-tests")
+        "wp-packet-tests","wp-ass-tests","wp-danmaku-tests","wp-tempo-tests")
     if ($tExit -ne 0) {
         Show-LogLines -LogPath $tlog -Pattern "error" -Color Red
         throw "测试目标构建失败"
@@ -425,7 +426,7 @@ try {
     $prevDriver = $env:SDL_AUDIODRIVER
     $env:SDL_AUDIODRIVER = "dummy"
     $tests = @("wp-core-tests","wp-srt-tests","wp-audio-tests",
-               "wp-packet-tests","wp-ass-tests","wp-danmaku-tests")
+               "wp-packet-tests","wp-ass-tests","wp-danmaku-tests","wp-tempo-tests")
     $failed = @()
     try {
         foreach ($t in $tests) {
@@ -447,7 +448,7 @@ try {
         throw "单元测试未通过: $($failed -join ', ')。" +
               "单独运行定位: build\Release\<套件名>.exe"
     }
-    Write-Host "    6 个测试套件全部通过" -ForegroundColor Green
+    Write-Host "    $($tests.Count) 个测试套件全部通过" -ForegroundColor Green
 } finally { Pop-Location }
 
 # ---------------------------------------------------------------- 3) 校验 + 组装

@@ -252,6 +252,10 @@ bool VideoPlayer::open(const std::string& path, std::string* err,
 
     // ---- 音频流（可选：没有也能无声播）；audioPref 指定流号用于换轨 ----
     audio_stream_ = av_find_best_stream(fmt_, AVMEDIA_TYPE_AUDIO, audioPref, -1, nullptr, 0);
+    // R7：失败时 av_find_best_stream 返回的是 AVERROR（如 -1381258232），不是 -1。
+    // 全仓判据都用 >= 0 所以不影响分支，但 audioStream() 会把这个错误码暴露给 UI
+    if (audio_stream_ < 0)
+        audio_stream_ = -1;
     if (audio_stream_ >= 0) {
         const AVStream* ast = fmt_->streams[audio_stream_];
         const AVCodec* acodec = avcodec_find_decoder(ast->codecpar->codec_id);
@@ -318,12 +322,19 @@ bool VideoPlayer::open(const std::string& path, std::string* err,
 
     // ---- 内挂字幕流（可选，R4）：demux 线程直接解码，不占 packet 队列 ----
     sub_stream_ = av_find_best_stream(fmt_, AVMEDIA_TYPE_SUBTITLE, subPref, -1, nullptr, 0);
+    // R7：同 audio_stream_——失败返回 AVERROR，而 QML 用 `currentSubtitleTrack === -1`
+    // 判断"关闭"项是否勾选，错误码会让该判断永远为假
+    if (sub_stream_ < 0)
+        sub_stream_ = -1;
     if (sub_stream_ >= 0) {
         const AVStream* sst = fmt_->streams[sub_stream_];
         const AVCodec* scodec = avcodec_find_decoder(sst->codecpar->codec_id);
         if (scodec) {
             subcodec_ = avcodec_alloc_context3(scodec);
-            if (!subcodec_ || avcodec_open2(subcodec_, scodec, nullptr) < 0) {
+            // R7：必须把 codecpar 搬进解码器上下文（与视频 107 行、音频 261 行同口径）。
+            // 漏了这一步，dvdsub 的调色板（extradata）等参数全丢 → 字幕颜色错/解码器 init 失败
+            if (!subcodec_ || avcodec_parameters_to_context(subcodec_, sst->codecpar) < 0
+                || avcodec_open2(subcodec_, scodec, nullptr) < 0) {
                 avcodec_free_context(&subcodec_);
                 sub_stream_ = -1;
             }
@@ -478,6 +489,11 @@ void VideoPlayer::audio_loop()
         }
         if (!running_) break;
 
+        // R7：设备率变更（热切换换了台默认采样率不同的设备）→ 按新率重建 swr/滤镜图。
+        // 与倍速请求同样在循环头消费：重建要持 speed_mu_，此处必然不在 write() 背压里
+        if (const int newRate = swr_rate_req_.exchange(0); newRate > 0)
+            rebuild_audio_for_rate(newRate);
+
         // H2：在循环头（此处必然不在 write() 内，拿 speed_mu_ 安全）消费异步倍速请求
         if (const float s = speed_req_.exchange(0.f); s > 0.f)
             apply_tempo(s);
@@ -527,14 +543,26 @@ void VideoPlayer::audio_loop()
         }
     }
     // EOF 且有音频轨：等环形缓冲播空后通知（EOF 连播，M5）。
-    // eof_fired_ 防重；stop()（用户主动换片/关闭）不算 EOF，不触发
-    if (running_ && eof && audio_stream_ >= 0 && !eof_fired_.exchange(true)) {
+    // eof_fired_ 防重（与无音轨路径共用同一个出口）；stop()（用户主动换片/关闭）不算 EOF
+    if (running_ && eof && audio_stream_ >= 0 && !eof_fired_.load()) {
         fprintf(stderr, "[audio] EOF 等缓冲播空，buffered=%.2fs\n", audio_.buffered());
         while (running_ && audio_.buffered() > 0)
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
-        if (running_ && eof_cb_)
-            eof_cb_();
+        notifyEofOnce("audio");
     }
+}
+
+// R7：EOF 通知的唯一出口。抽出来的原因：原实现只在 audio_loop 尾部发通知，
+// 而无音轨文件（以及"音频设备打不开 → 降级无声"）时 audio_loop **根本不会启动**
+// → 自动连播 / 列表循环 / 看完关机全部静默失效（实测 v_only.avi 播到结尾无任何 EOF 日志）。
+// "等缓冲播空"的语义留在 audio_loop 里，本函数只负责防重与派发
+void VideoPlayer::notifyEofOnce(const char* why)
+{
+    if (!running_ || eof_fired_.exchange(true))
+        return;
+    fprintf(stderr, "[eof] EOF 触发（%s）\n", why);
+    if (eof_cb_)
+        eof_cb_();
 }
 
 void VideoPlayer::handle_audio_frame(AVFrame* aframe)
@@ -592,9 +620,15 @@ void VideoPlayer::handle_audio_frame(AVFrame* aframe)
     audio_.write(conv_buf_, got * audio_channels_ * 2, pts);
     position_sec_.store(audio_.clock() > 0 ? audio_.clock() : position_sec_.load());
     // R37：A-B 循环门卫——音频时钟越过 B 回跳 A（音频即主时钟，回跳后全管线跟随）
+    maybeLoopBack();
+}
+
+// R7：A-B 回跳门卫。原实现内联在 handle_audio_frame 里，而无音轨文件根本不走那条路径
+//（video_loop 按帧时长自行定速）→ A-B 循环在无音轨素材上完全失效，UI 却照常显示"循环中"
+void VideoPlayer::maybeLoopBack()
+{
     if (loop_b_ > loop_a_ && loop_a_ >= 0 && running_) {
-        const double c = position_sec_.load();
-        if (c >= loop_b_)
+        if (position_sec_.load() >= loop_b_)
             seek(loop_a_); // 复用内核 seek（清队列+刷解码器），PTS 落回区间内
     }
 }
@@ -645,8 +679,14 @@ void VideoPlayer::rebuild_video_buffers()
     fprintf(stderr, "[video] 帧尺寸变化 → %dx%d，重建缓冲/缩放链\n", width_, height_);
     if (rgb_buf_) { av_free(rgb_buf_); rgb_buf_ = nullptr; }
     rgb_buf_ = (uint8_t*)av_malloc((size_t)width_ * (size_t)height_ * 3u);
-    if (!rgb_buf_)
+    if (!rgb_buf_) {
         fprintf(stderr, "[video] %dx%d RGB 缓冲分配失败，本次重建放弃\n", width_, height_);
+        // R7：必须让 rgb_frame_ 的 data 失效。原实现只跳过"重新绑定"，rgb_frame_->data
+        // 仍指向刚 free 的旧缓冲 → 下方若重建了 sws_，下一帧 sws_scale 会把新尺寸画面
+        // 写进已释放内存（堆破坏 0xC0000374），frame_cb_ 还会收到 nullptr
+        if (rgb_frame_)
+            av_frame_unref(rgb_frame_);
+    }
     if (rgb_frame_ && rgb_buf_) {
         av_frame_unref(rgb_frame_);
         av_image_fill_arrays(rgb_frame_->data, rgb_frame_->linesize, rgb_buf_,
@@ -654,8 +694,9 @@ void VideoPlayer::rebuild_video_buffers()
     }
     // sws_ 必须与新尺寸一起重建：RGB 回退路径（下方 sws_scale(sws_,…)）在尺寸变化后
     // 仍会走，若只释放不重建就是空指针解引用。源格式沿用 open() 的口径（vcodec_->pix_fmt）
+    // R7：rgb_buf_ 分配失败时不建链——否则 RGB 分支会拿空 rgb_frame_->data 去写
     if (sws_) { sws_freeContext(sws_); sws_ = nullptr; }
-    if (vcodec_)
+    if (vcodec_ && rgb_buf_)
         sws_ = sws_getContext(width_, height_, vcodec_->pix_fmt,
                               width_, height_, AV_PIX_FMT_RGB24,
                               SWS_BILINEAR, nullptr, nullptr, nullptr);
@@ -688,7 +729,13 @@ void VideoPlayer::video_loop()
             avcodec_flush_buffers(vcodec_); // R11：本线程内 flush（契约串行）
 
         AVPacket* pkt = vq_.pop();
-        if (!pkt) break; // EOF
+        if (!pkt) {
+            // R7：无音频轨时 EOF 通知没有别的出口（audio_loop 不会启动）——
+            // 有音轨时必须由 audio_loop 在缓冲播空后通知，这里不能抢先
+            if (audio_stream_ < 0)
+                notifyEofOnce("video-only");
+            break; // EOF
+        }
         if (avcodec_send_packet(vcodec_, pkt) < 0) {
             av_packet_free(&pkt);
             continue;
@@ -719,6 +766,10 @@ void VideoPlayer::video_loop()
                 ? position_sec_.load()
                 : av_q2d(st->time_base) * vframe_->pts;
             position_sec_.store(pts);
+            // R7：无音轨时没有音频时钟推进点，A-B 回跳必须在这里判（有音轨时由
+            // handle_audio_frame 统一判，避免两处重复触发 seek）
+            if (audio_stream_ < 0)
+                maybeLoopBack();
 
             // 音频主时钟同步：视频帧 pts 对齐 audio clock（单步时直接上屏不等时钟）。
             // R58：audio_delay 只作用于这一处比较——画面相对音频平移（正=画面提前等音频），
@@ -808,25 +859,42 @@ void VideoPlayer::video_loop()
                         frame_cb_(rgb_buf_, width_, height_, pts);
                 }
             } else if (yuv_cb_ && vframe_->format == hw_pix_fmt_ && hw_pix_fmt_ != AV_PIX_FMT_NONE) {
-                // R7：D3D11VA 帧 → 下载 NV12 → sws 解交错 YUV420P → 同一 GPU 渲染路径
+                // R7：D3D11VA 帧 → 下载到系统内存 → sws 归一化 YUV420P → 同一 GPU 渲染路径
                 // R6：hw_sw_frame_ 是下载目标——av_hwframe_transfer_data 契约要求 dst 已按
-                // NV12/帧尺寸分配且尺寸与 src 相等（见 hwcontext.h），open() 只 alloc 了结构体，
-                // 这里惰性补 format/width/height/buffer；流内分辨率变化时重建（与 hw_yuv_frame_ 同口径）
+                // 格式/尺寸分配且与 src 相等（见 hwcontext.h），open() 只 alloc 了结构体
+                // R7：格式**不能写死 NV12**。D3D11VA 的软件格式随位深变化（8bit=NV12、
+                // 10bit=P010/P016），而 transfer 要求 dst.format 在可传输格式列表里：
+                // 写死 NV12 会让 10bit 硬解每帧传输失败（画面黑、声音正常），且 P010 按
+                // NV12 尺寸分配只有一半大小，某些 FFmpeg 版本会越界写
+                AVPixelFormat sw_fmt = AV_PIX_FMT_NV12;
+                if (vframe_->hw_frames_ctx) {
+                    const auto* fc = reinterpret_cast<const AVHWFramesContext*>(
+                        vframe_->hw_frames_ctx->data);
+                    if (fc && fc->sw_format != AV_PIX_FMT_NONE)
+                        sw_fmt = fc->sw_format;
+                }
                 if (!hw_sw_frame_ || hw_sw_frame_->width != vframe_->width ||
-                    hw_sw_frame_->height != vframe_->height) {
+                    hw_sw_frame_->height != vframe_->height || hw_sw_fmt_ != sw_fmt) {
                     if (hw_sw_frame_) av_frame_unref(hw_sw_frame_);
                     if (!hw_sw_frame_) { hw_sw_frame_ = av_frame_alloc(); if (!hw_sw_frame_) continue; }
-                    hw_sw_frame_->format = AV_PIX_FMT_NV12;
+                    hw_sw_frame_->format = sw_fmt;
                     hw_sw_frame_->width = vframe_->width;
                     hw_sw_frame_->height = vframe_->height;
-                    if (av_frame_get_buffer(hw_sw_frame_, 1) < 0) {
+                    if (av_frame_get_buffer(hw_sw_frame_, 0) < 0) {
                         av_frame_free(&hw_sw_frame_);
-                        fprintf(stderr, "[hw] 下载帧缓冲分配失败，丢一帧\n");
+                        hw_sw_fmt_ = AV_PIX_FMT_NONE;
+                        fprintf(stderr, "[hw] 下载帧缓冲分配失败（%s），丢一帧\n",
+                                av_get_pix_fmt_name(sw_fmt));
                         continue;
                     }
+                    hw_sw_fmt_ = sw_fmt;
+                    // 格式或尺寸变了：解交错链必须一起重建（否则 sws 仍按旧源格式读）
+                    if (hw_sws_) { sws_freeContext(hw_sws_); hw_sws_ = nullptr; }
+                    if (hw_yuv_frame_) { av_frame_free(&hw_yuv_frame_); hw_yuv_frame_ = nullptr; }
                 }
                 if (av_hwframe_transfer_data(hw_sw_frame_, vframe_, 0) < 0) {
-                    fprintf(stderr, "[hw] 帧下载失败，丢一帧\n");
+                    fprintf(stderr, "[hw] 帧下载失败（源格式 %s），丢一帧\n",
+                            av_get_pix_fmt_name(hw_sw_fmt_));
                     continue;
                 }
                 if (!hw_sws_ || !hw_yuv_frame_ ||
@@ -834,11 +902,12 @@ void VideoPlayer::video_loop()
                     hw_yuv_frame_->height != vframe_->height) {
                     if (hw_sws_) { sws_freeContext(hw_sws_); hw_sws_ = nullptr; }
                     if (hw_yuv_frame_) { av_frame_free(&hw_yuv_frame_); hw_yuv_frame_ = nullptr; }
-                    hw_sws_ = sws_getContext(width_, height_, AV_PIX_FMT_NV12,
+                    hw_sws_ = sws_getContext(width_, height_, hw_sw_fmt_,
                                              width_, height_, AV_PIX_FMT_YUV420P,
                                              SWS_BILINEAR, nullptr, nullptr, nullptr);
                     if (!hw_sws_) {
-                        fprintf(stderr, "[hw] NV12 解交错链创建失败，丢一帧\n");
+                        fprintf(stderr, "[hw] %s 解交错链创建失败，丢一帧\n",
+                                av_get_pix_fmt_name(hw_sw_fmt_));
                         continue;
                     }
                     hw_yuv_frame_ = av_frame_alloc();
@@ -903,6 +972,13 @@ const int kEqMovie[10] = { 5, 4, 1, 2, 1, 0, 0, 1, 2, 2 };
 bool VideoPlayer::apply_tempo(float speed)
 {
     std::lock_guard<std::mutex> lk(speed_mu_);
+    return apply_tempo_locked(speed);
+}
+
+// R7：不取锁版本——设备率变更时 rebuild_audio_for_rate 已持 speed_mu_，
+// 直接调它（再取一次就是 std::mutex 自锁）
+bool VideoPlayer::apply_tempo_locked(float speed)
+{
     // R46：loudnorm / 均衡器开启时 1x 不能走 swr 直通——滤镜图会被销毁，
     // 两者的参数都在图里。此时仍建图，atempo=1.0 是无代价占位，滤镜才能持续生效。
     // 判据必须同时看 eqPreset_：漏判会让用户在 1x 下开 EQ 却毫无声音变化（静默失效）
@@ -942,6 +1018,25 @@ bool VideoPlayer::apply_tempo(float speed)
     audio_.setSpeed(speed); // AudioOutput 时钟换算：缓冲设备秒 × speed = 内容秒
     fprintf(stderr, "[speed] atempo 就绪: %.2fx（音调不变，输出 %d Hz）\n", speed, out_rate);
     return true;
+}
+
+// R7：设备实际输出率变了（热切换换了台默认采样率不同的设备）→ swr 与 atempo 图必须按新率重建。
+// 否则 swr 仍按旧率产出样本、设备按新率播放：音调与速度整体偏移（44.1k→48k 快 8.8%），
+// clock() 每设备秒少算同样比例 → 视频持续落后并周期性丢帧。
+// 必须在 audio_loop 里执行（重建要持 speed_mu_，GUI 线程抢锁会与 write 背压互等，见 H2）
+void VideoPlayer::rebuild_audio_for_rate(int rate)
+{
+    std::lock_guard<std::mutex> lk(speed_mu_);
+    std::string err;
+    if (!build_swr(rate, &err)) {
+        fprintf(stderr, "[audio] 设备率变更后重建 swr 失败: %s\n", err.c_str());
+        return;
+    }
+    // 变速 / EQ / loudnorm 路径的图输出率也必须跟随新设备率
+    if (tempo_.valid())
+        apply_tempo_locked(audio_.speed());
+    fprintf(stderr, "[audio] 设备率变更 → 已按 %d Hz 重建重采样器%s\n", rate,
+            tempo_.valid() ? "与滤镜图" : "");
 }
 
 // R27：建重采样器。目标率取设备实际率（AudioOutput 回传），保证"重采样由我们做"，
@@ -1035,7 +1130,16 @@ void VideoPlayer::flush_swr_tail_locked()
 // R27：切换输出设备（不断播由 AudioOutput 保证：格式一致时保留环形缓冲）
 bool VideoPlayer::switch_audio_device(const std::string& name, std::string* err)
 {
-    return audio_.switchDevice(name, err);
+    const int before = audio_.deviceRate();
+    if (!audio_.switchDevice(name, err))
+        return false;
+    const int after = audio_.deviceRate();
+    // R7：设备实际率变了（如 44.1k 内置声卡 → 48k HDMI）→ swr/atempo 图仍是旧率。
+    // AudioOutput 只清了缓冲（存量字节按新 bps 解释的问题解决了），但**增量样本**
+    // 仍按旧率产出 → 音调/速度整体偏移且 clock() 同步漂移。重建请求投给 audio_loop
+    if (after > 0 && after != before && swr_)
+        swr_rate_req_.store(after);
+    return true;
 }
 
 // ---- 倍速（M4）：切到/离开 atempo 变速链路 ----

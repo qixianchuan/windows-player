@@ -7,6 +7,55 @@
 
 ### 修复
 
+- **无音轨文件的 EOF 回调永不触发（P1）**。`eof_cb_` 全仓只有 `audio_loop` 尾部一处调用，
+  而 `audio_loop` 只在有音频解码器时启动 —— 无音轨文件（以及"音频设备打不开 → 降级无声"）
+  播完后自动连播 / 列表循环 / 看完关机全部静默失效，UI 永远停在"播放中"。
+  实测 `third_party/testmedia/v_only.avi` 播到结尾无任何 EOF 日志。修法：抽出 `notifyEofOnce()`
+  统一防重与派发，`video_loop` 在 `audio_stream_ < 0` 时直接调；有音轨仍由 `audio_loop`
+  等缓冲播空后调。来源：REVIEW-R7 #1。
+- **10bit（P010）硬解必黑屏（P1）**。下载目标与解交错链的源格式都写死 `AV_PIX_FMT_NV12`，
+  而 D3D11VA 的 `sw_format` 随位深变化（8bit=NV12、10bit=P010/P016），
+  `av_hwframe_transfer_data` 要求 dst 格式在可传输列表内 → 每帧失败丢帧；
+  且 P010 按 NV12 尺寸分配只有一半大小，存在越界写风险。改为从 `hw_frames_ctx->sw_format`
+  动态取（新增 `hw_sw_fmt_`），格式/尺寸变化时连解交错链一起重建。来源：REVIEW-R7 #2。
+- **热切换设备改了采样率后不重建重采样器（P1）**。`switch_audio_device` 只转发，
+  `swr`/atempo 图仍按旧率产出、设备按新率播放 → 音调与速度整体偏移（44.1k→48k 快 8.8%），
+  `clock()` 同步漂移。改为比较切换前后 `deviceRate()`，变化则投递 `swr_rate_req_`，
+  由 `audio_loop` 循环头调 `rebuild_audio_for_rate()`（持 `speed_mu_`，不在 GUI 线程抢锁）。
+  来源：REVIEW-R7 #3。
+- **无音轨文件 A-B 循环失效（P2）**。回跳门卫只在 `handle_audio_frame` 里，无音轨时视频线程
+  自行定速、根本不经该路径。抽出 `maybeLoopBack()` 并在 `video_loop` 更新位置后调用。
+  来源：REVIEW-R7 #4。
+- **内挂字幕解码器漏 `avcodec_parameters_to_context`（P2）**。视频与音频路径都有这一步，
+  字幕流跳过 → dvdsub 调色板等 extradata 全丢（字幕颜色错/解码器 init 失败）。来源：REVIEW-R7 #5。
+- **流内分辨率变化 + RGB 缓冲分配失败后写野指针（P2）**。`rebuild_video_buffers` 失败分支
+  只跳过"重新绑定"，`rgb_frame_->data` 仍指向已 free 的旧缓冲 → 下一帧 `sws_scale` 写野指针
+  （堆破坏）、`frame_cb_` 收到 nullptr。失败时 `av_frame_unref(rgb_frame_)`，且 `sws_` 仅在
+  `rgb_buf_` 可用时重建。来源：REVIEW-R7 #6。
+- **流查找失败返回 AVERROR 而非 -1（P2）**。实测 `内挂字幕流: -1381258232 (无)`，
+  使 QML 的 `currentSubtitleTrack === -1` 恒假 → 字幕菜单「关闭」项永不勾选。
+  失败统一归一化为 -1（音频流同样处理）。来源：REVIEW-R7 #7（实测发现）。
+- **`subtitleText_` 一半加锁导致 QString 数据竞争（P1）**。`loadSubtitle` 与
+  `setSubtitleEnabled` 两处主线程裸 `clear()`，而视频线程 `updateSubtitle` 持 `subMu_` 写同一
+  QString → `QArrayData` 引用计数竞争，偶发堆损坏。两处并入 `subMu_` 临界区。来源：REVIEW-R7 #8。
+- **`current_ == -1` 被三处按旧语义使用（P1）**。① 资源管理器多选打开时 `open(第1个)` 后
+  `addToPlaylist(其余)` 命中 `current_ < 0` 立刻 `playAt(0)` —— **实际播的是第二个文件**；
+  ② 单开列表外文件时拖文件夹入列会抢播；③ 该片 EOF 跳到列表第 0 项。
+  `open()` 改用 `indexOf`、`addToPlaylist` 用 `currentPath_.isEmpty()` 区分"未开播"、
+  `onEof` 加 `current_ >= 0`。来源：REVIEW-R7 #9。
+- **CI 门禁从未真正执行（P1）**。`.workflow` 用 `-File ... -Only check,build,test,smoke`，
+  而 `-File` 模式不分词，`[string[]]$Only` 收到单个字符串 → 走"未知阶段"分支 `exit 3`，
+  编译/单测/冒烟一步都没跑。实测复现。改 `-Command "& ...; exit $LASTEXITCODE"`。来源：REVIEW-R7 #10。
+- **`fetch-libass-runtime.ps1` 无 UTF-8 BOM（P1）**。PS 5.1 按 936 解析，中文注释吞掉引号/换行，
+  整份脚本 3 处语法错、**完全无法执行** → 干净机器上 libass 依赖链无法重建。
+  以 UTF-8 with BOM 重写；顺带体检 `scripts/*.ps1` 全部 0 错误。来源：REVIEW-R7 #11。
+- **`run_tests.sh` 三重假绿（P1）**。MSBUILD/PATH 写死作者机器路径、构建失败只记 SKIP 不计入
+  退出码、`BUILT==0` 仍 `exit 0` —— 换台机器会输出 `ALL PASS（0 个目标）`。
+  改用 `cmake --build` + 路径推导 + 构建失败计入 + 空构建退出 1，并补第 7 个测试目标。来源：REVIEW-R7 #12。
+- **发版链漏掉 `wp-tempo-tests`（P2）**。`package.ps1` 的 target 列表、"6 个套件"文案、
+  `-Manual` 帮助块三处都缺 R6 新增的第 7 个目标 → 发版门禁永不覆盖 tempo 守卫。
+  三处补齐，文案改为按数量输出。来源：REVIEW-R7 #13。
+
 - **音频设备切换失败会污染设备名（静默空操作的根因）**。`AudioOutput` 原先在规格校验
   **之前**就写 `device_name_`：一旦校验失败（驱动给的声道数与请求不一致），就留下
   "名字指向新设备、句柄仍指向旧设备"的矛盾状态。三重后果：设置页显示一个并不在用的设备；

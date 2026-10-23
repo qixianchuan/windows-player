@@ -1,36 +1,46 @@
 #!/bin/bash
 # R41：一键回归——构建全部测试目标并逐个运行，汇总 PASS/FAIL。
 # 用法：bash scripts/run_tests.sh
+#
+# R7 修掉三处"假绿"（原实现换台机器会输出 ALL PASS（0 个目标）并 exit 0）：
+#   1) MSBUILD 曾写死 BuildTools 绝对路径、PATH 写死作者机器的仓库位置
+#      → 任何非作者机器每个 target 都落到 else 分支，一个都没编译
+#   2) 构建失败只记 SKIP、不计入退出码 → 测试代码编译不过也照样绿
+#   3) BUILT==0（一个都没建成）仍走成功分支
 set -u
 cd "$(dirname "$0")/.."
+ROOT="$(pwd)"
 
-MSBUILD="/c/Program Files (x86)/Microsoft Visual Studio/2022/BuildTools/MSBuild/Current/Bin/MSBuild.exe"
-# FFmpeg/SDL DLL 所在目录（测试 exe 在 build/Release 下运行时需要）
-PATH="/c/Users/ASUS/Desktop/code/windows-player/third_party/ffmpeg/bin:$PATH"
+if [ ! -d build ]; then
+    echo "build/ 不存在：先执行 cmake -S . -B build -G \"Visual Studio 17 2022\""
+    exit 1
+fi
+
+# FFmpeg DLL：测试 exe 运行期需要（用仓库自带的，不依赖机器环境变量）
+PATH="$ROOT/third_party/ffmpeg/bin:$PATH"
 export PATH
 
-TARGETS="wp-srt-tests wp-audio-tests wp-packet-tests wp-core-tests wp-ass-tests wp-danmaku-tests"
+TARGETS="wp-srt-tests wp-audio-tests wp-packet-tests wp-core-tests wp-ass-tests wp-danmaku-tests wp-tempo-tests"
 BUILT=0
 FAILED=0
-SKIPPED=""
+BUILDFAIL=0
 
 echo "== 构建 =="
 for t in $TARGETS; do
-    if "$MSBUILD" "build/$t.vcxproj" -p:Configuration=Release -p:Platform=x64 -m -nologo >/dev/null 2>&1; then
+    if cmake --build build --config Release --target "$t" >/dev/null 2>&1; then
         echo "  [OK]   $t"
         BUILT=$((BUILT+1))
     else
-        echo "  [SKIP] $t（构建失败/未启用，如无 SDL2 时 wp-core-tests）"
-        SKIPPED="$SKIPPED $t"
+        # 构建失败必须计入退出码：它是"测试代码写坏了"，不是"环境缺依赖"
+        echo "  [BUILD-FAIL] $t"
+        BUILDFAIL=$((BUILDFAIL+1))
     fi
 done
 
 echo
 echo "== 运行 =="
 for t in $TARGETS; do
-    case " $SKIPPED " in
-        *" $t "*) continue ;;
-    esac
+    [ -f "build/Release/$t.exe" ] || continue
     out=$(cd build/Release && timeout 60 "./$t.exe" 2>&1)
     rc=$?
     if [ $rc -eq 0 ]; then
@@ -43,10 +53,13 @@ for t in $TARGETS; do
 done
 
 echo
-if [ $FAILED -eq 0 ]; then
-    echo "ALL PASS（$BUILT 个目标）"
-    exit 0
-else
-    echo "$FAILED 个目标失败"
+if [ $BUILDFAIL -gt 0 ] || [ $FAILED -gt 0 ]; then
+    echo "失败：$FAILED 个运行失败，$BUILDFAIL 个构建失败"
     exit 1
 fi
+if [ $BUILT -eq 0 ]; then
+    echo "一个测试目标都没构建成功（检查 build/ 的 CMake 配置与依赖）"
+    exit 1
+fi
+echo "ALL PASS（$BUILT 个目标）"
+exit 0

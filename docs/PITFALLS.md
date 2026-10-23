@@ -1240,3 +1240,94 @@ loudnorm/EQ 静默失效**。凡"靠一次性标志驱动、但状态源是持�
 引号，报"字符串缺少终止符"。本轮新建 `scripts/tests/package_checks.tests.ps1` 就中招，补 BOM
 即解。仓里 `package.ps1` / `ci-check.ps1` 都带 BOM（`ef bb bf`），新脚本必须同口径。与 C++ 的
 `/utf-8` 是同一个坑的两副面孔（§3）。
+
+## 17. 第七轮 review 批次 1：执行路径盲区与门禁假绿（2026-10-23）
+
+### 17.1 "双出口"缺陷：通知只挂在一条可能根本不启动的路径上
+
+`eof_cb_` 全仓只有 `audio_loop` 尾部一处调用，而 `audio_loop` 的创建条件是
+`if (acodec_)` —— 无音轨文件（以及"音频设备打不开 → 降级无声"）时它**根本不存在**，
+于是播完后自动连播 / 列表循环 / 看完关机全部静默失效，UI 永远停在"播放中"。
+仓库里一直躺着测试素材 `third_party/testmedia/v_only.avi`（10s、无音轨），
+但九轮 review 没人把它**播到结尾**。
+
+排查口径（可套用到任何"通知/回调/清理"）：
+
+1. 列出这个动作所在的函数，再列出**它的调用者**；
+2. 反向列出"逻辑上应该走到同一动作、但执行路径不经过该函数"的所有路径；
+3. 对每条路径跑一次端到端，取**日志 / 数值**判据（不是"看画面正常"）。
+
+修法形态：把通知抽成单一出口（`notifyEofOnce()`，内部 `eof_fired_` 防重），
+让不同路径各自调它；"等缓冲播空"这类**路径特有**的前置条件留在原路径里。
+
+### 17.2 写死的像素格式：8bit 世界永远正确，一进 10bit 就每帧失败
+
+`hw_sw_frame_->format = AV_PIX_FMT_NV12` 与 `sws_getContext(..., AV_PIX_FMT_NV12, ...)`
+在 8bit 源上永远对。但 D3D11VA 的 `AVHWFramesContext.sw_format` 随位深变化
+（8bit=NV12、10bit=P010/P016），而 `av_hwframe_transfer_data` 的契约是
+**dst.format 必须在可传输格式列表里**（`hwcontext.h`）→ 10bit 硬解每帧传输失败、
+画面黑而声音正常。更隐蔽的是：P010 按 NV12 尺寸分配只有一半大小，
+某些 FFmpeg 版本不做格式校验，会直接越界写（比黑屏更糟）。
+
+口径：凡是硬编码的**像素格式 / 采样格式 / 字节宽度 / 声道数**，都要问
+"源变化时它还成立吗"，优先从上游元数据取（`hw_frames_ctx->sw_format`、`AVCodecParameters`），
+而不是从"我测过的那一种输入"取。
+
+### 17.3 热切换设备率：清缓冲只解决了存量，没解决增量
+
+`AudioOutput::switchDevice` 在设备格式变化时会清空环形缓冲（正确：存量字节是按旧 `bps_`
+计的样本），但**增量**样本仍由 `swr` 按旧目标率产出 —— 设备按新率播放 → 音调 / 速度整体
+偏移（44.1k→48k 快 8.8%），`clock()` 每设备秒少算同样比例，视频持续落后并周期性丢帧。
+`AudioOutput.h` 自己写着"调用方须用 `deviceRate()` 建 swr"，但只对 `open()` 生效。
+
+口径：**"参数在创建时读一次"的组件，在参数可能变化的运行时入口必须重新同步**。
+重建类操作要放回拥有该资源的线程（`audio_loop`）执行，投递请求而不是在 GUI 线程抢锁
+（`build_swr` 要持 `speed_mu_`，与 `write()` 背压互等 → 死锁，同 H2）。
+
+### 17.4 脚本调用方式：`-File` 与 `-Command` 的参数语义不同（PS 5.1）
+
+```
+powershell -File   scripts\ci-check.ps1 -Only check,build,test,smoke    # ✗ 收到单个字符串
+powershell -Command "& .\scripts\ci-check.ps1 -Only check,build,test,smoke; exit $LASTEXITCODE"  # ✓
+```
+
+`-File` 把剩余参数**按原始命令行**传入，不做 PowerShell 的逗号分词 → `[string[]]$Only`
+得到单元素 `"check,build,test,smoke"`，脚本走"未知阶段"分支 `exit 3`。
+实测：CI 里编译 / 单测 / 冒烟**一步都没跑**，而脚本头部自己就写着这条警告。
+
+两条附加口径：
+
+- `-Command` 下还要 `; exit $LASTEXITCODE` 才能保留原始退出码（否则 PowerShell 会把
+  `exit 3` 折成 1）。
+- "在脚本里写警告注释"不是防线。凡是 CI 调用方式，必须**在 CI 里真跑一次**并确认它进了
+  预期的阶段（看日志里的阶段名 / 耗时），不能只看"这一步是绿的"。
+
+### 17.5 无 BOM 的 `.ps1`：不是"编码问题"，是"脚本无法执行"
+
+`fetch-libass-runtime.ps1` 无 BOM，PS 5.1 按 936 解析，中文注释的字节吞掉后续引号 / 换行：
+`[Parser]::ParseFile` 报 3 处语法错（L110 字符串缺终止符、L80 缺 `}` ×2），
+**整份脚本连解析都过不去**，`fetch-deps.ps1` 调它必然失败 → 干净机器上 libass 依赖链无法重建。
+这与"运行时乱码"不是同一级别：它是 100% 失败，但只有真去跑才看得见。
+
+口径：新建 / 改写 `.ps1` 一律 UTF-8 **with BOM**；并在门禁里加一条 `[Parser]::ParseFile`
+遍历 `scripts\*.ps1`，`$errs.Count -gt 0` 即红（把"编码 → 语法"变成可自动发现的项；
+本轮体检后全部 0 错误）。
+
+### 17.6 脚本假绿的三种叠加形态
+
+`run_tests.sh` 原实现同时具备三种：
+
+1. **路径写死**：`MSBUILD` 指到 BuildTools 绝对路径、`PATH` 指到作者机器仓库位置 → 换机即空转；
+2. **失败不算数**：构建失败只记 `SKIP`，`FAILED` 只统计"运行失败" → 测试代码编译不过也绿；
+3. **前置条件为零仍成功**：`BUILT==0` 时照样走 `ALL PASS（0 个目标）` + `exit 0`。
+
+三者叠加的输出极具欺骗性：**"ALL PASS" + 退出码 0 + 一个测试都没跑**。
+
+口径：
+
+- 构建失败与运行失败**分别计数，都进退出码**；
+- 成功分支必须加"至少跑了一个"的前置断言（`BUILT > 0`）；
+- 路径一律由脚本自身位置推导（`cd "$(dirname "$0")/.."`）或交给构建系统（`cmake --build`），
+  不写死绝对路径；
+- 目标清单要与构建系统**同源**（本轮 `wp-tempo-tests` 就同时漏在 `package.ps1` 与
+  `run_tests.sh` 两处）。

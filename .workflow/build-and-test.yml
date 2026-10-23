@@ -42,8 +42,11 @@ gate:
   script:
     - |
       Write-Host "=== ci-check (gate) ==="
-      powershell -ExecutionPolicy Bypass -File scripts\ci-check.ps1 `
-        -Only check,build,test,smoke
+      # R7：必须用 -Command 而不是 -File。-File 模式参数按原始命令行传入、不做逗号分词，
+      # [string[]]$Only 会收到单个 "check,build,test,smoke" → 走"未知阶段"分支 exit 3，
+      # 编译/单测/冒烟一步都不会跑（scripts/ci-check.ps1 头部早已写明这个坑）。
+      # -Command 下逗号才会被解析成数组。
+      powershell -ExecutionPolicy Bypass -Command "& .\scripts\ci-check.ps1 -Only check,build,test,smoke; exit $LASTEXITCODE"
       if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   executor:
     name: windows

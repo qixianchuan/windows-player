@@ -1,4 +1,4 @@
-# fetch-libass-runtime.ps1 — 重建 third_party/libass 的完整运行时（R25 特效字幕）
+﻿# fetch-libass-runtime.ps1 — 重建 third_party/libass 的完整运行时（R25 特效字幕）
 #
 # 为什么需要这个脚本：libass 是 MSYS2(mingw64) 构建，静态导入 fontconfig / freetype /
 # harfbuzz / fribidi / glib / iconv / unibreak 等 30+ 个 DLL。Windows 在进程启动时就要

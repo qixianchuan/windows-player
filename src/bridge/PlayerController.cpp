@@ -361,8 +361,9 @@ bool PlayerController::open(const QString& path)
     currentPath_ = path;
     // 不变量：current_ 永远指向正在播的条目。单开列表外文件时置 -1，
     // 否则该片 EOF 会拿陈旧 current_ 去连播旧列表的"下一集"（H5 批次2 发现）
-    if (!playlist_.contains(path))
-        current_ = -1;
+    // R7：改用 indexOf 统一赋值——原写法只在"不在列表"时置 -1；若打开的是列表内
+    // 但非当前项的条目，current_ 会停在旧值，EOF 时连播到错误的下一条
+    current_ = playlist_.indexOf(path);
     cancelShutdownCountdown(); // R59：用户开了新片 = 反悔了，撤掉倒数
     chapter_marks_.clear(); // R75：章节标记是会话级，换片即清空（头文件注释的承诺）
     pushRecent(path);
@@ -538,8 +539,11 @@ void PlayerController::addToPlaylist(const QStringList& paths)
         current_ = playlist_.indexOf(cur);
     }
     emit playlistChanged();
-    // 尚未在播：列表来文件就直接开第一集
-    if (current_ < 0 && !playlist_.isEmpty())
+    // 尚未在播：列表来文件就直接开第一集。
+    // R7：current_ < 0 有两种含义（"单开列表外文件" / "还没开播"），必须用 currentPath_
+    // 区分——正在单开一个列表外文件时把文件加进列表，不该抢播列表第 0 项。
+    // 资源管理器多选打开正是这条路径：open(第1个) 后 addToPlaylist(其余)
+    if (current_ < 0 && currentPath_.isEmpty() && !playlist_.isEmpty())
         playAt(0);
 }
 
@@ -1709,10 +1713,13 @@ bool PlayerController::loadSubtitle(const QString& path)
     subPath_ = (path.endsWith(".srt", Qt::CaseInsensitive) && QFile(path).exists())
         ? path : QString();
     {
+        // R7：subtitleText_ 必须与 subs_ 在同一把锁内清空。视频线程的 updateSubtitle
+        // 持 subMu_ 写它（注释里已写明"写入必须在 subMu_ 内完成"），主线程这里裸 clear()
+        // 会与另一侧 operator= 并发释放/改写同一 QArrayData → 偶发堆损坏
         std::lock_guard<std::mutex> lk(subMu_);
         subs_.clear();
+        subtitleText_.clear();
     }
-    subtitleText_.clear();
     emit subtitleTextChanged();
 
     QFile f(path);
@@ -1779,7 +1786,11 @@ void PlayerController::setSubtitleEnabled(bool on)
     if (subEnabled_ == on)
         return;
     subEnabled_ = on;
-    subtitleText_.clear();
+    {
+        // R7：同 loadSubtitle —— 与视频线程的持锁写互斥，不能裸 clear
+        std::lock_guard<std::mutex> lk(subMu_);
+        subtitleText_.clear();
+    }
     emit subtitleChanged();
     emit subtitleTextChanged();
 }
@@ -2916,7 +2927,9 @@ void PlayerController::onEof()
         fprintf(stderr, "[playlist] EOF（直播流）——忽略\n");
         return;
     }
-    if (current_ + 1 < playlist_.size()) {
+    // R7：current_ == -1 表示"在播的文件不在列表里"，此时没有"下一集"可言——
+    // 原判据 ((-1)+1)=0 < size 会跳到列表第 0 项，把正在播的片子莫名换掉
+    if (current_ >= 0 && current_ + 1 < playlist_.size()) {
         fprintf(stderr, "[playlist] EOF -> 下一集 %d/%d\n",
                 current_ + 2, (int)playlist_.size());
         currentPath_.clear(); // 本集已看完，无需记位置
