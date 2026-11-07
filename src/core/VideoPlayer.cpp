@@ -1,4 +1,4 @@
-﻿#include "VideoPlayer.h"
+#include "VideoPlayer.h"
 
 #include <chrono>
 #include <cstdio>
@@ -321,7 +321,12 @@ bool VideoPlayer::open(const std::string& path, std::string* err,
     is_open_ = true;
 
     // ---- 内挂字幕流（可选，R4）：demux 线程直接解码，不占 packet 队列 ----
-    sub_stream_ = av_find_best_stream(fmt_, AVMEDIA_TYPE_SUBTITLE, subPref, -1, nullptr, 0);
+    // R8：subPref == kSubtitleOff 时**不做**自动选择。原实现把"关闭"也译成 -1 传进来，
+    // 而 -1 在 av_find_best_stream 里正是"自动挑最佳"→ 点"关闭"重开后字幕依旧挂着，
+    // 且 QML 的 `currentSubtitleTrack === -1` 判断永远不亮（实测 t3sub.mkv 始终 sub=2）。
+    sub_stream_ = (subPref == kSubtitleOff)
+        ? -1
+        : av_find_best_stream(fmt_, AVMEDIA_TYPE_SUBTITLE, subPref, -1, nullptr, 0);
     // R7：同 audio_stream_——失败返回 AVERROR，而 QML 用 `currentSubtitleTrack === -1`
     // 判断"关闭"项是否勾选，错误码会让该判断永远为假
     if (sub_stream_ < 0)

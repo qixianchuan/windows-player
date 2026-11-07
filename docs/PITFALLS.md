@@ -1,4 +1,4 @@
-﻿# 踩坑集（PITFALLS）
+# 踩坑集（PITFALLS）
 
 > 现象 → 根因 → 修法 → 出处。**动手写新功能前先扫一遍第 0 节"线程铁律"**，
 > 那里的每一条都有真实崩溃/警告案例。
@@ -1312,6 +1312,26 @@ powershell -Command "& .\scripts\ci-check.ps1 -Only check,build,test,smoke; exit
 口径：新建 / 改写 `.ps1` 一律 UTF-8 **with BOM**；并在门禁里加一条 `[Parser]::ParseFile`
 遍历 `scripts\*.ps1`，`$errs.Count -gt 0` 即红（把"编码 → 语法"变成可自动发现的项；
 本轮体检后全部 0 错误）。
+
+#### 17.5.1 R8 复发：**编辑动作本身**会抹掉 BOM（第三次踩）
+
+第八轮 review 里用结构化编辑工具改 `ci-check.ps1` / `fetch-deps.ps1` / `package.ps1` 等 6 份脚本，
+改完 BOM **全部消失**（实测：`HEAD` 首三字节 `EF BB BF`，工作区变成 `35 2C 63`）。后果立即可见——
+`ci-check.ps1` 直接 `Unexpected token`：
+
+```
+At scripts\ci-check.ps1:273 char:39
++ ...  n = "鏃犻煶杞?;     a = @("third_party\testmedia\v_only.avi"); q = 8  },
+```
+（注意乱码本体：`无音轨` 的 UTF-8 被 936 重新解读成 `鏃犻煶杞?`，其中 `?` 把一个双引号吃掉了。）
+
+三条口径，比 17.5 更硬：
+
+1. **改 `.ps1` 之后必须复查首三字节**，不能假设编辑工具保留了原编码；
+2. **语法检查挡不住这一类**：`ParseFile` 对"用错编码解出来的乱码文件"可能**解析通过**——
+   R7 就是这么报出"全部 0 错误"的。真正的判据是**字节级**：含非 ASCII 却无 BOM 即红；
+3. 门禁 `check` 阶段已加这条守卫（`ci-check.ps1` 里读 `[System.IO.File]::ReadAllBytes`，
+   判 `EF BB BF`）。它比 `ParseFile` 更早、更准，且与 PS 版本无关。
 
 ### 17.6 脚本假绿的三种叠加形态
 

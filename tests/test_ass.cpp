@@ -253,10 +253,14 @@ int main()
     {
         std::vector<uint8_t> dst(4, 0);
         AssImageBlock empty;
-        core::blendBlock(dst.data(), 1, 1, empty, 0); // 全零块
+        // R8：原来是字面量 CHECK(true, ...)——它的唯一判据是"进程没在这里崩"，
+        // 而崩溃会让整个套件非零退出，这条 CHECK 本身不提供任何信息（假覆盖率）。
+        // 改成对"拒绝非法输入后目标缓冲未被改动"做等值断言。
+        core::blendBlock(dst.data(), 1, 1, empty, 0); // 全零块（w/h=0 → 应整块跳过）
         core::blendBlock(nullptr, 1, 1, empty, 0);
         core::blendBlock(dst.data(), 0, 0, empty, 0);
-        CHECK(true, "空块/空指针/零尺寸不崩");
+        CHECK(dst[0] == 0 && dst[1] == 0 && dst[2] == 0 && dst[3] == 0,
+              "空块/空指针/零尺寸被拒绝，且不写任何像素");
     }
     {
         // 非法几何：stride < w。逐行按 stride 步进会跨行读到别的行的数据，

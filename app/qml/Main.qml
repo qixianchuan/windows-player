@@ -1,4 +1,4 @@
-﻿import QtQuick
+import QtQuick
 import QtQuick.Controls
 import QtQuick.Dialogs
 import QtQuick.Layouts
@@ -198,15 +198,26 @@ ApplicationWindow {
                 }
                 const files = controller.lsDir(paths[0], exts)
                 if (files.length > 0) { // 拖入的是文件夹
+                    // R8：整目录入列后**立刻播第一集**。原实现只 addToPlaylist，
+                    // 而 C++ 侧的"自动播第 0 项"判据是 `current_ < 0 && currentPath_.isEmpty()`——
+                    // 已经有片在播时两者都不成立，于是拖文件夹进来什么都不发生。
+                    // 顺带补上 R32 的文件夹监视（此前只有 FolderDialog 分支调 watchFolder）。
                     controller.clearPlaylist()
-                    controller.addToPlaylist(files)
+                    controller.open(files[0])
+                    controller.addToPlaylist(files.slice(1))
+                    controller.watchFolder(paths[0])
                     playlistDrawer.visible = true
                     return
                 }
                 controller.open(paths[0])
             } else if (paths.length > 1) {
+                // R8：多选走"首个 open + 其余入列"，与单实例转发的口径一致。
+                // 原实现 clearPlaylist + addToPlaylist，C++ 侧因 current_ 已为 -1 且
+                // currentPath_ 非空而拒绝自动播放 → 多选打开"什么都不播"。
                 controller.clearPlaylist()
-                controller.addToPlaylist(paths)
+                controller.open(paths[0])
+                controller.addToPlaylist(paths.slice(1))
+                playlistDrawer.visible = true
             }
         }
     }
@@ -444,19 +455,21 @@ ApplicationWindow {
                 font.pixelSize: 11
                 text: ""
             }
+            // R8：删掉原来的"自赋值 Timer"（`perfText.text = perfText.text`，自引用绑定环，
+            // 既取不到新值又让 QML 反复重算）。只留这根真正取数的定时器；
+            // 打开面板时立即填一次，不必等第一个 500ms 窗口（那时候是空框）。
+            Connections {
+                target: perfOverlay
+                function onVisibleChanged() { if (perfOverlay.visible) perfTimer2.restart() }
+            }
             Timer {
+                id: perfTimer2
                 interval: 500
                 repeat: true
                 running: perfOverlay.visible
-                onTriggered: perfText.text = perfText.text // 触发重拉
+                triggeredOnStart: true
+                onTriggered: perfText.text = controller.perfText()
             }
-            // 真正取数：靠 text 绑定每 500ms 重新求值（Timer 触发依赖失效）
-            Connections {
-                target: perfOverlay
-                function onVisibleChanged() { perfTimer2.restart() }
-            }
-            Timer { id: perfTimer2; interval: 500; repeat: true; running: perfOverlay.visible
-                    onTriggered: perfText.text = controller.perfText() }
         }
         // R48：视频信息面板（F4）——静态流信息，打开时取一次即可（播放中不变）
         // 用 Rectangle 而非 Frame：Frame（Fusion 风格的 Pane）既没有 color 也没有
@@ -2420,7 +2433,8 @@ Shortcut { sequence: root.hk.seekBack5 !== undefined ? root.hk.seekBack5 : "Left
 
                         Rectangle {
                             anchors.fill: parent
-                            color: ma.containsMouse ? Theme.surfaceHi : Theme.surface2
+                            // R8：跟随下方 MouseArea 的 id（原为 ma，与字幕搜索 delegate 撞名）
+                            color: libTileMouse.containsMouse ? Theme.surfaceHi : Theme.surface2
                             radius: 4
 
                             Image {
@@ -2468,12 +2482,13 @@ Shortcut { sequence: root.hk.seekBack5 !== undefined ? root.hk.seekBack5 : "Left
                                 elide: Text.ElideMiddle
                             }
                             MouseArea {
-                                id: ma
+                                // R8：改掉重复 id。原为 ma，与字幕搜索 delegate 的 `color: ma.containsMouse`
+                                // 撞名（同一文件里两个 id: ma）——Qt 只告警不报错，绑定可能解到错的那个。
+                                id: libTileMouse
                                 anchors.fill: parent
                                 hoverEnabled: true
                                 onClicked: {
                                     controller.open(modelData.path)
-                                    const rp = library.entries[index].pos
                                     // 续播由 controller.open 内部 resume 处理
                                 }
                             }
@@ -2562,9 +2577,10 @@ Shortcut { sequence: root.hk.seekBack5 !== undefined ? root.hk.seekBack5 : "Left
                         width: subSearchList.width
                         height: 40
                         radius: 4
-                        color: ma.containsMouse ? Theme.surfaceHi : Theme.surface2
+                        // R8：id 由 ma 改名（同一文件另一处也有 id: ma，虽在不同作用域但同名易误读）
+                        color: subHitMouse.containsMouse ? Theme.surfaceHi : Theme.surface2
                         MouseArea {
-                            id: ma
+                            id: subHitMouse
                             anchors.fill: parent
                             cursorShape: Qt.PointingHandCursor
                             onClicked: {

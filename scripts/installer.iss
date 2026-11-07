@@ -1,12 +1,18 @@
-﻿; installer.iss — windows-player 安装包脚本（R13）
+; installer.iss — windows-player 安装包脚本（R13）
 ; 编译: ISCC.exe scripts\installer.iss
+;       ⚠ 直接手工编会用到下面的占位值（1.7.x-placeholder），产物不可分发。
+;       正式出包请用 scripts\package.ps1（会把这些 #define 替换成真实版本号与绝对路径）。
 ; 特性: 便携内容安装 + 开始菜单/桌面快捷方式 + 温和文件关联
 ;       （OpenWithProgids 注册到"打开方式"列表，不抢占用户默认选择）
 
 #define AppName "windows-player"
-#define AppVersion "1.7.1"
+; R8：版本号与 dist 目录改成显式占位符，由 package.ps1 强制替换。
+; 原先是硬编码 "1.7.1"，而 project(VERSION) 已经是 1.7.2 —— package.ps1 的正则覆盖
+; 掩盖了它，但 -Manual 打印的命令与手工 ISCC 都会指向不存在的 1.7.1-portable。
+; 占位值写成明显非法/不可用的形态，让"忘了替换"立刻暴露而不是静默产出错包。
+#define AppVersion "__APP_VERSION__"
 #define AppId "{{8B7E1C42-5D3A-4E8B-9C21-7F0A2E4D6B13}}"
-#define DistDir "..\dist\windows-player-1.7.1-portable"
+#define DistDir "__DIST_DIR__"
 
 [Setup]
 AppId={#AppId}

@@ -1,4 +1,4 @@
-﻿# windows-player 打包指南
+# windows-player 打包指南
 
 面向团队成员：从零环境准备到产出可分发包的完整操作手册。
 
@@ -810,7 +810,7 @@ $env:SDL_AUDIODRIVER="dummy"; $env:WP_QUIT_AFTER="6"
 | 阶段 | 做什么 | 关键点 |
 |---|---|---|
 | `fetch` | 跑 `fetch-deps.ps1 -CacheDir D:\ci-cache` | Qt 开发包 961 MB，缓存命中与否差别是 15 分钟 vs 2 分钟 |
-| `gate` | 跑 `ci-check.ps1 -Only check,build,test,smoke` | 编译 + 单测 + QML 冒烟，这就是本轮 review 建的门禁 |
+| `gate` | 跑 `ci-check.ps1 -Only check,build,test,smoke`（**必须用 `-Command`，`-File` 不分词**） | 编译 + 单测 + QML 冒烟，这就是本轮 review 建的门禁 |
 | `pack` | 跑 `package.ps1 -SkipBuild -NoZip` | 不重复链接，只做产物完整性校验（脚本内 7 项检查） |
 
 `gate` 通过才会进 `pack` —— 编译或单测失败就不会浪费打包时间。
@@ -875,8 +875,9 @@ GUI 冒烟会被跳过，但**编译与单元测试仍会正常把关** —— �
 # 依赖（若 third_party 已就绪会秒退）
 powershell -ExecutionPolicy Bypass -File scripts\fetch-deps.ps1 -CacheDir D:\ci-cache
 
-# gate
-powershell -ExecutionPolicy Bypass -File scripts\ci-check.ps1 -Only check,build,test,smoke
+# gate（注意：必须 -Command。 -File 模式不做逗号分词，-Only 会收到单个
+#       "check,build,test,smoke" → 走"未知阶段"分支 exit 3，一步都不跑）
+powershell -ExecutionPolicy Bypass -Command "& .\scripts\ci-check.ps1 -Only check,build,test,smoke; exit $LASTEXITCODE"
 
 # pack
 powershell -ExecutionPolicy Bypass -File scripts\package.ps1 -SkipBuild -NoZip

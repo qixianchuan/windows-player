@@ -539,7 +539,9 @@ if ($Installer) {
         Write-Host "  [X] 未找到 ISCC.exe，跳过安装包" -ForegroundColor Red
         Write-Host "      安装 Inno Setup 6: https://jrsoftware.org/isdl.php" -ForegroundColor Yellow
     } else {
-        # installer.iss 里的版本号与 DistDir 是硬编码的，这里用预处理覆盖
+        # installer.iss 里的 AppVersion / DistDir 是占位符（__APP_VERSION__ / __DIST_DIR__，见 R8），
+        # 这里用预处理替换成真实版本与绝对路径。替换后必须校验确实生效——
+        # 若占位符还在说明正则失配，宁可失败也不要产出错包。
         $iss = Join-Path $root "scripts\installer.iss"
         $issTmp = Join-Path $env:TEMP "windows-player-installer-$appVersion.iss"
         (Get-Content $iss -Raw -Encoding UTF8) `
@@ -549,11 +551,20 @@ if ($Installer) {
             | Set-Content -Path $issTmp -Encoding UTF8
         # H5r5:临时 .iss 在 %TEMP%，Inno 的相对路径按脚本所在目录解析——
         # DistDir 必须写绝对路径，否则 ISCC 必然找不到源目录
-        Write-Host "  编译安装包（$iscc）..."
-        & $iscc $issTmp | Where-Object { $_ -match "error|Successful" } | ForEach-Object { Write-Host "    $_" }
-        if ($LASTEXITCODE -ne 0) {
-            Write-Host "  [X] 安装包编译失败（exit $LASTEXITCODE）" -ForegroundColor Red
-            throw "installer compile failed (exit $LASTEXITCODE)" # 与 cmake 失败同口径：必须反映到退出码
+        # R8：占位符未被替换 = 正则失配，此时编出来的安装包版本/源目录都是错的。
+        # 注意这里是**脚本顶层**（不是函数），不能用 return——那会直接结束整份脚本、
+        # 跳过末尾的成功汇总与退出码判定。用 $failed 记账，末尾统一判失败。
+        $ghost = Select-String -Path $issTmp -Pattern '__APP_VERSION__|__DIST_DIR__' -Quiet
+        if ($ghost) {
+            Write-Host "  [X] installer.iss 占位符未被替换（检查上面的正则）" -ForegroundColor Red
+            $failed += "installer.iss 版本占位符未替换"
+        } else {
+            Write-Host "  编译安装包（$iscc）..."
+            & $iscc $issTmp | Where-Object { $_ -match "error|Successful" } | ForEach-Object { Write-Host "    $_" }
+            if ($LASTEXITCODE -ne 0) {
+                Write-Host "  [X] 安装包编译失败（exit $LASTEXITCODE）" -ForegroundColor Red
+                throw "installer compile failed (exit $LASTEXITCODE)" # 与 cmake 失败同口径：必须反映到退出码
+            }
         }
         Remove-Item $issTmp -EA SilentlyContinue
     }

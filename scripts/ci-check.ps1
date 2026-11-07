@@ -18,7 +18,7 @@
 # 阶段（默认全跑）:
 #   check   环境体检（复用 package.ps1 的依赖清单）
 #   build   configure + 编译
-#   test    6 个单元测试套件
+#   test    7 个单元测试套件
 #   package 打包并校验产物完整性
 #   smoke   便携包多场景冒烟（含 QML 错误日志扫描）
 #
@@ -121,6 +121,23 @@ if ("check" -in $stages) {
         if (Test-Path (Join-Path $root $d)) { Step-Ok $d }
         else { Step-Bad "缺依赖 $d" }
     }
+
+    # R8：脚本编码守卫。PS 5.1 对**无 BOM** 的 .ps1 按本地码页（简中 = 936）解码，
+    # 文件里的中文注释/字符串会被拆坏 → 语法错或"正则永远不命中"的语义错。
+    # 这个坑第七轮踩过一次（fetch-libass-runtime.ps1），本轮改脚本时又踩了一次，
+    # 而当时的体检只做了 ParseInput 语法检查——**用错编码解析出的乱码也能解析通过**。
+    # 所以这里判的是字节：含非 ASCII 的 .ps1 必须带 UTF-8 BOM。
+    $noBom = @()
+    foreach ($f in (Get-ChildItem (Join-Path $root "scripts") -Filter *.ps1 -Recurse -EA SilentlyContinue)) {
+        $b = [System.IO.File]::ReadAllBytes($f.FullName)
+        $hasBom = ($b.Length -ge 3 -and $b[0] -eq 0xEF -and $b[1] -eq 0xBB -and $b[2] -eq 0xBF)
+        $hasNonAscii = $false
+        foreach ($x in $b) { if ($x -gt 127) { $hasNonAscii = $true; break } }
+        if ($hasNonAscii -and -not $hasBom) { $noBom += $f.Name }
+    }
+    if ($noBom.Count -gt 0) {
+        Step-Bad ("{0} 个 .ps1 缺 UTF-8 BOM（PS 5.1 会按本地码页解码）：{1}" -f $noBom.Count, ($noBom -join ", "))
+    } else { Step-Ok "脚本编码（全部带 UTF-8 BOM）" }
     if ($script:failed.Count -gt 0) {
         Write-Host ""
         Write-Host "[X] 环境不满足，后续阶段跳过" -ForegroundColor Red
@@ -153,13 +170,27 @@ if ("build" -in $stages) {
             $prev = $ErrorActionPreference; $ErrorActionPreference = "Continue"
             try { & cmake --build build --config Release 2>&1 | Out-File $log2 -Encoding utf8
                   $rc2 = $LASTEXITCODE } finally { $ErrorActionPreference = $prev }
-            Select-String -Path $log2 -Pattern "player-app.vcxproj ->" -EA SilentlyContinue |
-                ForEach-Object { Write-Host "  $($_.Line.Trim())" }
+            $builtLines = Select-String -Path $log2 -Pattern "player-app.vcxproj ->" -EA SilentlyContinue
+            $builtLines | ForEach-Object { Write-Host "  $($_.Line.Trim())" }
             if ($rc2 -ne 0) {
                 Select-String -Path $log2 -Pattern ": error" -EA SilentlyContinue |
                     Select-Object -First 10 | ForEach-Object { Step-Bad $_.Line.Trim() }
                 Step-Bad "编译失败 (exit $rc2)"
-            } else { Step-Ok "编译（含 Qt 运行时自动部署）" }
+            } else {
+                # R8：退出码 0 不等于"主程序编出来了"。CMakeLists 的守卫是"缺 Qt/FFmpeg 就
+                # message(STATUS) 跳过 player-app"，configure 与 build 都返回 0，只产出
+                # probe/swr-bench。原实现只把 build 日志里的 "player-app.vcxproj ->" 打印出来、
+                # 不当作判据 → pre-commit（-Fast，不含 smoke）会在主程序一行没编时变绿放行。
+                # 实测：-DCMAKE_DISABLE_FIND_PACKAGE_Qt6=TRUE → rc=0、player-app.exe 缺失。
+                $appExe = Join-Path $releaseDir "player-app.exe"
+                if (-not (Test-Path $appExe)) {
+                    Step-Bad "编译退出码 0 但未产出 player-app.exe（缺 Qt6 或 FFmpeg？看上面 configure 输出）"
+                } elseif (-not $builtLines) {
+                    Step-Bad "player-app.exe 存在但不是本次构建产出的（陈旧产物，先删 build\\Release 重试）"
+                } else {
+                    Step-Ok "编译（含 Qt 运行时自动部署）"
+                }
+            }
         }
     } finally { Pop-Location }
 }

@@ -1,4 +1,4 @@
-﻿#include "MediaLibrary.h"
+#include "MediaLibrary.h"
 
 #include <QDir>
 #include <QFileInfo>
@@ -95,12 +95,12 @@ QString MediaLibrary::titleOf(const QString& path)
     return QFileInfo(path).fileName();
 }
 
-QVariantMap* MediaLibrary::find(const QString& path)
+int MediaLibrary::findIndex(const QString& path) const
 {
-    for (auto& e : entries_)
-        if (samePath(e.value("path").toString(), path))
-            return &e;
-    return nullptr;
+    for (int i = 0; i < entries_.size(); ++i)
+        if (samePath(entries_[i].value("path").toString(), path))
+            return i;
+    return -1;
 }
 
 QVariantList MediaLibrary::entries() const
@@ -174,7 +174,7 @@ void MediaLibrary::scan(const QString& dir)
         if (!videoExts().contains(fi.suffix().toLower().prepend('.')))
             continue;
         const QString p = QDir::toNativeSeparators(fi.absoluteFilePath());
-        if (auto* e = find(p)) {
+        if (auto* e = at(findIndex(p))) {
             // R33 增量扫描：mtime 与缩略图都齐 → 跳过；文件被替换（mtime 变）→ 重新补全
             const qint64 diskM = fi.lastModified().toMSecsSinceEpoch();
             if (e->value("mtime").toLongLong() == diskM
@@ -227,7 +227,7 @@ void MediaLibrary::removeEntry(const QString& path)
 
 void MediaLibrary::updatePosition(const QString& path, double pos)
 {
-    auto* e = find(path);
+    auto* e = at(findIndex(path));
     if (!e)
         return;
     // 位置无实质变化则不写盘（暂停挂机时 5s 定时器仍会 tick）
@@ -257,7 +257,7 @@ void MediaLibrary::pumpNext()
 
 void MediaLibrary::startOne(const QString& path)
 {
-    if (!find(path)) { // 条目已被移除，跳过
+    if (findIndex(path) < 0) { // 条目已被移除，跳过
         pumpNext();
         return;
     }
@@ -274,15 +274,15 @@ void MediaLibrary::onProcFinished()
 {
     const QByteArray out = proc_->readAllStandardOutput();
     if (stage_ == Stage::Duration) {
-        if (auto* e = find(curPath_)) {
+        if (auto* e = at(findIndex(curPath_))) {
             const auto o = QJsonDocument::fromJson(out).object()["format"].toObject();
             if (o.contains("duration"))
                 e->insert("duration", o["duration"].toString().toDouble());
             emit entriesChanged();
         }
         stage_ = Stage::Thumb;
-        // 一次 find 复用：既取回条目指针算 -ss 位置，又避免重复 O(n) 线性扫描
-        auto* e = find(curPath_);
+        // 一次查找复用：既取回条目算 -ss 位置，又避免重复 O(n) 线性扫描
+        auto* e = at(findIndex(curPath_));
         const double at = e ? e->value("duration").toDouble() * 0.3 : 0;
         proc_->start(ffmpeg_, { "-y", "-v", "quiet",
             "-ss", QString::number(at), "-i", curPath_,
@@ -290,7 +290,7 @@ void MediaLibrary::onProcFinished()
         return;
     }
     // Stage::Thumb
-    if (auto* e = find(curPath_); e && QFile::exists(curThumb_))
+    if (auto* e = at(findIndex(curPath_)); e && QFile::exists(curThumb_))
         e->insert("thumb", curThumb_);
     emit entriesChanged();
     save();

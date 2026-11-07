@@ -18,12 +18,31 @@
 # 产物：third_party/libass/{include/ass/*.h, lib/ass.{def,lib}, bin/*.dll}
 # 注意：third_party/ 被 .gitignore 忽略，这些二进制不入库，需要时用本脚本重建。
 
+[CmdletBinding()]
+param(
+    # R8：补 param 块。fetch-deps.ps1 一直在传 -DestDir，而本脚本原先没有 param，
+    # PowerShell 对无 param 脚本的 -XXX 参数是**静默丢弃**（实测 exit 0 但参数无效）。
+    [string]$DestDir = ''
+)
+
 $ErrorActionPreference = 'Stop'
 
 $Mirror  = 'https://mirrors.tuna.tsinghua.edu.cn/msys2/mingw/mingw64'
 $Root    = Split-Path -Parent $PSScriptRoot          # 仓库根
-$Libass  = Join-Path $Root 'third_party\libass'
+$Libass  = if ($DestDir) { $DestDir } else { Join-Path $Root 'third_party\libass' }
 $Stage   = Join-Path $Root 'build\libass-stage'
+
+# R8：最终安装目录必须先建。原实现只建了 $Stage 下的三个目录，而
+#   · "$Libass\lib\ass.def"（python 写）
+#   · lib.exe /out:"$Libass\lib\ass.lib"
+#   · Copy-Item "...\*.dll" "$Libass\bin\"
+#   · Copy-Item $h "...\include\ass\"
+# 全部指向从未创建的目录 → 3/3 步必崩（实测 "未能找到路径…的一部分" /
+# "The directory name is invalid"）。仓库里现有 third_party/libass 是历史产物，
+# 所以这个问题在干净机器/CI 上才会暴露。
+foreach ($d in @("$Libass\lib", "$Libass\bin", "$Libass\include\ass")) {
+    if (-not (Test-Path $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null }
+}
 
 # 核心包（必须与 libass 同快照）
 $CorePackages = @(

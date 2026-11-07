@@ -75,3 +75,19 @@ while (-not $p.HasExited) {
 }
 "EXITCODE $($p.ExitCode)" | Out-File -Encoding ascii $done
 Write-Host "[leak] 结束: exit=$($p.ExitCode)  (log=$log csv=$csv)"
+
+# R8：与 soak.ps1 同问题——原实现不判退出码、不判样本数，崩溃退出也 exit 0。
+# 本脚本自称的判据是"句柄首尾零增长"，而样本只有 1 个时它同样"成立"。
+$rows = 0
+if (Test-Path $csv) {
+    $rows = @(Get-Content $csv | Select-Object -Skip 1 | Where-Object { $_.Trim() -ne "" }).Count
+}
+if ($p.ExitCode -ne 0) {
+    Write-Host "[leak] 失败：被测进程异常退出（exit=$($p.ExitCode)），泄漏结论无效" -ForegroundColor Red
+    exit 1
+}
+if ($rows -lt 2) {
+    Write-Host "[leak] 失败：只采到 $rows 个样本，无法比较首尾（进程没活到采样）" -ForegroundColor Red
+    exit 1
+}
+exit 0

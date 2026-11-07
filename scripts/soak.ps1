@@ -70,3 +70,21 @@ while ((Get-Date) -lt $deadline -and -not $p.HasExited) {
 if (-not $p.HasExited) { $p.Kill(); $exit = 'killed_at_deadline' } else { $exit = "exited=$($p.ExitCode)" }
 "DONE $exit" | Out-File -Encoding ascii $done
 Write-Host "[soak] 结束: $exit  (log=$log csv=$csv)"
+
+# R8：原实现全文没有 exit 语句——被测 exe 秒崩（缺 DLL / QML 插件缺失 / 0xC0000374）
+# 也只打一行 "结束: exited=..." 然后 exit 0，CSV 只有表头，看起来"跑完了、没增长"。
+# 判据补两条：① 进程非正常退出 → 失败；② 采样点数 < 2 → 失败（没活到能对比的长度）。
+$samples = 0
+if (Test-Path $csv) {
+    $samples = @(Get-Content $csv | Select-Object -Skip 1 | Where-Object { $_.Trim() -ne "" }).Count
+}
+if ($p.HasExited -and $p.ExitCode -ne 0) {
+    Write-Host "[soak] 失败：被测进程异常退出（exit=$($p.ExitCode)），soak 结论无效" -ForegroundColor Red
+    exit 1
+}
+if ($samples -lt 2) {
+    Write-Host "[soak] 失败：只采到 $samples 个样本（进程没活下来或采样间隔过长），无法给出稳定性结论" -ForegroundColor Red
+    exit 1
+}
+Write-Host "[soak] 完成：$samples 个样本"
+exit 0

@@ -15,7 +15,13 @@ layout(std140, binding = 3) uniform ColorInfo
     vec4 adjust;       // R29：x=亮度(-1~1 加减) y=对比度(0~2, 1=原样) z=饱和度(0~2, 1=原样) w=色温(-1~1, >0 偏暖)
 } ci;
 
-// R28：PQ（SMPTE ST 2084）EOTF 逆变换——HDR10 传递函数，归一化到绝对亮度/10000
+// R8：PQ（SMPTE ST 2084）EOTF 逆变换。输出 1.0 = 10000 nits（标准归一化）。
+//
+// 修正记录（REVIEW-R8 P0-1）：旧实现把分母写成 c3*(c1-p) 且夹了下界 1e-6。
+// p > c1 时（几乎全部可见亮度，p=c1 只对应约 0.1 nits）分母趋近 0，
+// pow(x, 1/m1) 的指数约 6.28 把结果放大到 1e32 量级 → Reinhard 恒返回 1.0
+// → 每个非零像素都是纯白（实测 Y=16 的黑场也渲染成 R255 G255 B255）。
+// 正确形式：E = ((max(p-c1,0)) / (c2 - c3*p))^(1/m1)
 vec3 pqToLinear(vec3 c)
 {
     const float m1 = 0.1593017578125;
@@ -24,21 +30,29 @@ vec3 pqToLinear(vec3 c)
     const float c2 = 18.8515625;
     const float c3 = 18.6875;
     vec3 p = pow(max(c, 0.0), vec3(1.0 / m2));
-    vec3 d = max(c1 - p, 1e-6);
-    vec3 num = max(p - c1, 0.0) * c2; // p < c1 时为 0（黑）
-    return pow(num / (c3 * d), vec3(1.0 / m1));
+    vec3 num = max(p - c1, 0.0);            // p < c1 → 0（黑）
+    vec3 den = max(c2 - c3 * p, 1e-6);      // 恒正：p<=1 时 c2-c3*1 = 0.164
+    return pow(num / den, vec3(1.0 / m1));
 }
 
-// R28：HLG（ARIB STD-B67）OOTF——先逆 OETF，再按场景光近似 OOTF（γ=1.2 常规值）
+// R8：HLG（ARIB STD-B67 / BT.2100）逆 OETF + OOTF。输出 1.0 = 名义峰值 1000 nits。
+//
+// 修正记录（REVIEW-R8 P0-2）：旧实现两段全错——
+//   低段写成 g*g*x + b*g（一次函数），而标准是 x²/3（二次）；
+//   高段写成 (exp((x-b)/a) - 1)*a²/12，标准是 (exp((x-c)/a) + b)/12。
+// 后果：黑电平被抬到中灰（实测全黑片渲染成 R135 G134 B134），整体发灰。
 vec3 hlgToLinear(vec3 x)
 {
     const float a = 0.17883277;
     const float b = 0.28466892;
-    const float g = 0.55991073;
-    vec3 lo = g * g * max(x, vec3(0.0)) + b * g;
-    vec3 hi = (exp((x - b) / a) + vec3(-1.0)) * a * a / 12.0;
-    vec3 lin = mix(lo, hi, step(vec3(0.5), x));
-    return pow(lin, vec3(1.2)); // 近似 OOTF（参考显示器 γ）
+    const float c = 0.55991073;
+    vec3 xc = max(x, vec3(0.0));
+    // 逆 OETF：E = x<=0.5 ? x²/3 : (exp((x-c)/a) + b)/12
+    vec3 lo = (xc * xc) / 3.0;
+    vec3 hi = (exp((xc - vec3(c)) / vec3(a)) + vec3(b)) / 12.0;
+    vec3 E = mix(lo, hi, step(vec3(0.5), xc));
+    // OOTF（场景光 → 显示光），参考显示器 γ=1.2
+    return pow(max(E, vec3(0.0)), vec3(1.2));
 }
 
 // BT.2020 → BT.709（HDR 源的色域多为 2020）
@@ -50,15 +64,12 @@ vec3 bt2020To709(vec3 rgb)
        -0.0728, -0.0083,  1.1187) * rgb;
 }
 
-// 简单 Reinhard 变体压缩到 SDR（0~1），保肤色亮度层次
-vec3 tonemapSDR(vec3 lin)
+// 简单 Reinhard 变体压缩到 SDR（0~1），保肤色亮度层次。
+// 入参约定：lin 已归一化到"1.0 = 源峰值亮度 srcPeak"（见 main 里的换算）
+vec3 tonemapSDR(vec3 lin, float srcPeak)
 {
     // R54：白点用流侧真实元数据（MaxCLL/mastering，nits），未知时按 1000 兜底
-    // （流媒体 HDR10 常见母版白点）；R28 的固定 ×2（≈200nit 目标）对高亮场景
-    // 高光压缩过猛、对暗场景又提不动，真白点让映射随内容自适应
-    float srcPeak = ci.maxLum > 0.0 ? ci.maxLum : 1000.0;
     // R81：HDR 亮度=曝光——tonemap 前缩放线性光（±1 档），高光经 Reinhard 缓滚
-    // 不被裁平；SDR 路径维持汇合后的加法（见 main 里的分派）
     lin *= pow(2.0, ci.adjust.x);
     lin *= srcPeak / 100.0; // 压到 SDR 参考白 ~100nit
     return lin / (1.0 + lin); // Reinhard
@@ -85,14 +96,17 @@ void main()
 
     // R28：HDR 传递函数 → 线性光 → 色域收敛 → 压缩回 SDR
     if (ci.hdrMode > 0.5) {
+        const float srcPeak = ci.maxLum > 0.0 ? ci.maxLum : 1000.0;
         vec3 lin;
         if (ci.hdrMode > 1.5) {
-            lin = hlgToLinear(rgb);          // HLG：OETF 逆 + OOTF 近似
+            // HLG：OOTF 后 1.0 = 1000 nits → 归一化到 1.0 = srcPeak
+            lin = hlgToLinear(rgb) * (1000.0 / srcPeak);
         } else {
-            lin = pqToLinear(rgb);           // PQ：直接到绝对亮度（/10000 nits）
+            // PQ：EOTF 后 1.0 = 10000 nits → 归一化到 1.0 = srcPeak
+            lin = pqToLinear(rgb) * (10000.0 / srcPeak);
         }
         rgb = bt2020To709(lin);              // 色域 2020 → 709
-        rgb = tonemapSDR(rgb);               // 亮度压缩进 SDR
+        rgb = tonemapSDR(rgb, srcPeak);      // 亮度压缩进 SDR
     }
 
     // R29：亮度/对比度/饱和度/色温（SDR 与 HDR 汇合后的最终 RGB 上做，实时生效）。

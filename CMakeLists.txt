@@ -1,4 +1,4 @@
-﻿cmake_minimum_required(VERSION 3.24)
+cmake_minimum_required(VERSION 3.24)
 project(windows-player VERSION 1.7.2 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
@@ -103,14 +103,21 @@ if(Qt6_FOUND AND HAVE_FFMPEG)
         src/core/VideoPlayer.cpp
     )
     target_include_directories(player-app PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-    # R5：QRhi（rhi/qrhi.h）位于 QtGui 的版本化头目录，Private target 未传递，手动加
+    # R5：QRhi（rhi/qrhi.h）位于 QtGui 的版本化头目录。
+    # R8：原写法拼出的实际是 ".../msvc2022_64/QtGui/6.8.3/QtGui"——**少一层 include/**，
+    # 该路径不存在（实测；Qt6::Gui 自己已带正确路径，所以这个错一直没暴露）。
+    # 改成真实存在的那条，并加 EXISTS 守卫，避免"看起来在补依赖、实际什么都没加"。
     get_filename_component(QT_INSTALL_INCLUDE "${Qt6_DIR}/../../.." ABSOLUTE)
-    target_include_directories(player-app PRIVATE
-        "${QT_INSTALL_INCLUDE}/QtGui/${Qt6_VERSION}/QtGui")
+    set(_wp_rhi_inc "${QT_INSTALL_INCLUDE}/include/QtGui/${Qt6_VERSION}/QtGui")
+    if(EXISTS "${_wp_rhi_inc}/rhi/qrhi.h")
+        target_include_directories(player-app PRIVATE "${_wp_rhi_inc}")
+    endif()
     # 生成的 qmltyperegistrations.cpp 无 #include 却引用 QQuickRhiItem/VideoRhiItem，
-    # 用 /FI 强制注入声明
-    target_compile_options(player-app PRIVATE
-        "/FI\"${CMAKE_CURRENT_SOURCE_DIR}/src/qmlreg_force_include.h\"")
+    # 用 /FI 强制注入声明。
+    # R8：原写法 "/FI\"...\"" 在 Ninja 生成器下被原样传给 cl → 带引号的文件名 →
+    # C1083（实测 -G Ninja 全仓编不过，VS 生成器正常）。拆成两个参数即可两边都对。
+    target_compile_options(player-app PRIVATE /FI
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/qmlreg_force_include.h")
 
     # R9 补充：把 FFmpeg/SDL2 的 dll 自动拷到 exe 旁——
     # 否则直接双击 build\Release\player-app.exe 会报缺 dll（Qt 的 windeployqt 已覆盖）
@@ -219,7 +226,8 @@ if(Qt6_FOUND AND HAVE_FFMPEG)
     # 缺它就漏掉 QtQuick.Controls/Dialogs/Layouts 与 Fusion 样式插件
     #（我们用了 QQuickStyle::setStyle("Fusion")，样式插件是必需的）。
     # --no-translations：本项目不用 Qt Linguist（见 Lang 的字典方案），省下几百 KB
-    # 部署到别处：cmake --install build --config Release --prefix <dir>
+    # R8：本工程没有 install() 规则（全文件 0 条），`cmake --install` 会 exit 0 但产出
+    # 0 个文件（实测）——要分发请用 scripts\package.ps1，别照旧注释做"静默空部署"。
     get_target_property(_qmake_exe Qt6::qmake IMPORTED_LOCATION)
     get_filename_component(_qt_bin_dir "${_qmake_exe}" DIRECTORY)
     set(_windeployqt "${_qt_bin_dir}/windeployqt.exe")

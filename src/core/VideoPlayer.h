@@ -1,4 +1,4 @@
-﻿// VideoPlayer.h — 播放内核（M3）：读包线程 + 视频/音频双解码线程 + 有界队列
+// VideoPlayer.h — 播放内核（M3）：读包线程 + 视频/音频双解码线程 + 有界队列
 // 音频主时钟同步：视频帧按 pts 对照 audio clock，超前等待、落后丢帧
 // 纯 C++/FFmpeg，不含任何 Qt 头；UI 层通过回调拿 RGB 帧
 #pragma once
@@ -12,6 +12,7 @@ extern "C" {
 #include <libswscale/swscale.h>
 }
 
+#include <algorithm> // R8：set_audio_delay 用了 std::clamp，本头必须自带（否则单独 include 它的 TU 编不过）
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
@@ -53,9 +54,13 @@ public:
     VideoPlayer(const VideoPlayer&) = delete;
     VideoPlayer& operator=(const VideoPlayer&) = delete;
 
-    // audioPref/subPref：指定流号（-1 = 自动选择）；换轨用"记录位置后重开"实现
+    // audioPref/subPref：指定流号（-1 = 自动选择）；换轨用"记录位置后重开"实现。
+    // R8：subPref 取 kSubtitleOff（-2）表示"用户明确关闭内挂字幕"——不能复用 -1，
+    // 因为 av_find_best_stream 的 wanted_stream_nb=-1 语义是"自动挑最佳"，会照样选中字幕。
     bool open(const std::string& path, std::string* err = nullptr,
               int audioPref = -1, int subPref = -1);
+    // R8：关闭内挂字幕的 subPref 哨兵值（区别于 -1 的"自动"）
+    static constexpr int kSubtitleOff = -2;
     bool start();
     void setPaused(bool paused);
     void stop();

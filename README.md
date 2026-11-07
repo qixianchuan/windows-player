@@ -1,4 +1,4 @@
-﻿# windows-player
+# windows-player
 
 Windows 本地视频播放器，**C++20 + Qt(QML) + FFmpeg 自研内核**，学习优先项目——解码、音视频同步、渲染、多线程全部自己写，Qt 只做界面层。
 
@@ -50,8 +50,7 @@ build\Release\player-app.exe "D:\video\某片.mkv"
 # 一次性安装提交门禁（装完每次 commit 自动跑上面这条）
 powershell -ExecutionPolicy Bypass -File scripts\install-hooks.ps1
 
-# 提交前自查（约 1 分钟：环境体检 + 编译 + 6 个单元测试）
-powershell -ExecutionPolicy Bypass -File scripts\ci-check.ps1 -Fast
+# 提交前自查（约 1 分钟：环境体检 + 编译 + 7 个单元测试）
 powershell -ExecutionPolicy Bypass -File scripts\ci-check.ps1 -Fast
 
 # 完整门禁（追加打包校验 + 便携包多场景冒烟）

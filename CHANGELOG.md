@@ -1,11 +1,73 @@
-﻿# Changelog
+# Changelog
 
 本文件记录 windows-player 的版本演进。格式参考 Keep a Changelog；
 版本号遵循语义化版本（MAJOR.MINOR.PATCH）。
 
 ## [Unreleased]
 
-### 修复
+### 修复 —— 第八轮 review（REVIEW-R8）
+
+- **HDR 传递函数写错：PQ 全白、HLG 发灰（P0）**。`yuv.frag` 的 `pqToLinear` 分母写成
+  `c3*(c1-p)` 且夹了下界 `1e-6`——只要亮度超过约 0.1 nits（即几乎所有可见像素）分母就趋零，
+  再经 `1/m1≈6.28` 次幂放大到 1e32，Reinhard 恒返回 1.0。`hlgToLinear` 的低段（应为 `x²/3`）
+  与高段（应为 `(exp((x-c)/a)+b)/12`）也全错。实测（PQ/HLG 打标的 ffv1 片源 + 逐像素取样）：
+  PQ 中灰 R150→**255**、PQ 黑场 →**255**、HLG 黑场 →**135**；修复后分别为 176 / 0 / 0，
+  SDR 对照组不变。同时把 tonemap 的白点归一化按传递函数分开（PQ 10000 nits、HLG 1000 nits），
+  原实现两条路径共用同一缩放，白点差 10 倍。
+- **CI gate 退出码恒 0（P1）**。`-Command "…; exit $LASTEXITCODE"` 用双引号，外层 PowerShell
+  先展开变量 → 子进程拿到无参 `exit`。实测：双引号 exit=0、单引号 exit=3。改单引号。
+- **`ci-check` build 阶段不校验 player-app 是否产出（P1）**。原实现只把 build 日志里的
+  `player-app.vcxproj ->` 打印出来、不当判据。实测 `-DCMAKE_DISABLE_FIND_PACKAGE_Qt6=TRUE`：
+  configure/build 均 exit 0、**player-app.exe 不存在**，而 pre-commit（-Fast，不含 smoke）照样绿。
+  补两条硬判据（存在 + 是本次构建产出）。
+- **「关闭内挂字幕」关不掉（P1）**。QML 传 `subPref=-1`，而 `av_find_best_stream` 的
+  `wanted_stream_nb=-1` 正是"自动挑最佳"。新增 `VideoPlayer::kSubtitleOff=-2` 哨兵，桥接把
+  QML 的 -1 映射成它。实测 t3sub.mkv：`-1 → 2`（仍选中）、`-2 → -1`（真关闭）。
+- **播放列表"时长·分辨率"列恒空（P1）**。`ffprobe -of csv=p=0` 对 `format=duration:stream=width,height`
+  输出的是**两行**，`split(‘,’)` 只拿到 2 段而判据要 `>=3` → 恒空（实测 5 个文件全部 parts=2）。
+  改为按行解析。
+- **EOF「列表播完」后 seek/play 失效（P1）**。该分支清空 `currentPath_`，而 `seek()` 的重开判据
+  是 `finished() && !currentPath_.isEmpty()` → 恒假，落到无人消费的 `player_.seek()`。
+- **流偏好跨片残留（P1）**。`audioPref_/subPref_` 从不清零 → 上一部选了流 2，下一部只有 1 条
+  音轨时被判成"无音频"。`open()` 里复位。
+- **多选/文件夹拖入不播（P2）**：QML 改走 `open(首个) + addToPlaylist(其余)`，与单实例转发同口径；
+  拖文件夹补 `watchFolder`。**文件夹监视改为全量 diff**（原只追加不删除，删掉的文件仍留在列表）。
+- **内挂字幕只留最近 60 条（P2）**：60 条≈2 分钟，往回拖时更早字幕整段消失。改为按时间窗保留
+  当前位置往前 120s + 2000 条兜底。
+- **`MediaLibrary::find()` 返回内部指针（P2）**：`entries_` 扩容即悬垂 → 改 `findIndex()/at()`。
+- **依赖脚本建不出依赖却报 [OK]（P2）**：`fetch-deps.ps1` 不建目标目录、不判原生工具退出码、
+  解压后不做顶层目录重排（`Expand-Archive` 保留 zip 顶层，实测）；`fetch-libass-runtime.ps1`
+  无 `param` 块（传 `-DestDir` 被静默丢弃）且从不创建 `{lib,bin,include\ass}`。全部补齐。
+- **`crashinfo.ps1` 无 BOM + 中文正则（P2）**：PS 5.1 按 936 解码 → 正则永不命中（实测 NOMATCH；
+  带 BOM 时 MATCH）。改写为带 BOM + `\u` 转义。
+- **`subSecondColorAss()` 裸 `std::stoi`（P2，R6 挂账清偿）**：手改/导入坏 settings 即 `abort`。
+  改 `QString::toInt(&ok,16)`。
+- **测试空断言（P2）**：`nanSafe` 是**全称量化**（整条丢弃时恒 true）、`test_ass` 有字面量
+  `CHECK(true,…)`。改为先固定"必须入库" + 对目标缓冲做等值断言。
+- **`VideoPlayer.h` 用 `std::clamp` 却未 include `<algorithm>`（P2）**：单独 include 该头的 TU
+  编不过（实测 C2039）。
+- **`/FI"…"` 在 Ninja 下被原样传给 cl → C1083（P3）**：拆成两个参数；QtGui 版本化 include
+  少一层 `include/`（实测路径不存在）→ 修正 + `EXISTS` 守卫；`cmake --install` 注释是空承诺
+  （0 条 `install()` 规则，实测 exit 0 产出 0 文件）。
+- **`installer.iss` 版本号硬编码 1.7.1（P3）**：改 `__APP_VERSION__/__DIST_DIR__` 占位，
+  `package.ps1` 替换后校验占位符是否残留。
+- **`soak.ps1`/`leakcheck.ps1` 不判退出码（P3）**：秒崩也 exit 0。补"非零退出 + 样本 <2 判失败"。
+- **QML：重复 `id: ma`、死 Timer（`perfText.text = perfText.text` 自赋值）（P3）**：改 id、
+  删自赋值定时器只留一根并加 `triggeredOnStart`。
+
+### 新增 —— 门禁加固
+
+- `ci-check.ps1` 的 `check` 阶段新增**字节级**脚本编码守卫：含非 ASCII 的 `.ps1` 必须带 UTF-8 BOM。
+  第七轮的 `ParseInput` 语法体检挡不住这条——**用错编码解析出的乱码文件也能解析通过**。
+  本轮改脚本时就亲踩了一次（6 份脚本 BOM 被编辑动作抹掉，`ci-check.ps1` 直接 `Unexpected token`），
+  详见 [PITFALLS §17.5.1](docs/PITFALLS.md)。
+
+### 文档
+
+- 新增 [docs/REVIEW-R8.md](docs/REVIEW-R8.md)；README / `ci-check.ps1` 的"6 个测试套件"改 7 个；
+  `docs/PACKAGING.md` §9.1/§9.4 的 `-File … -Only`（实测 exit 3）改 `-Command`。
+
+### 修复 —— 第七轮 review（REVIEW-R7，批次 1/2）
 
 - **无音轨文件的 EOF 回调永不触发（P1）**。`eof_cb_` 全仓只有 `audio_loop` 尾部一处调用，
   而 `audio_loop` 只在有音频解码器时启动 —— 无音轨文件（以及"音频设备打不开 → 降级无声"）

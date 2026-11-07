@@ -1,4 +1,4 @@
-﻿// PlayerController.h — 内核与 QML 之间的薄桥接
+// PlayerController.h — 内核与 QML 之间的薄桥接
 // 只做状态转发：QML 调 open/pause/resume，内核的帧/EOF 通过信号回到 QML
 // M5：播放列表（文件夹/多选导入，EOF 自动连播下一集）
 // R2：持久化真相源在 C++——音量/倍速/最近列表/续播位置由本类持有与落盘，
@@ -159,6 +159,8 @@ public:
     Q_INVOKABLE void clearPlaylist();
     // R32：列表内拖拽排序——把 from 位置的条目移到 to；返回是否成功
     Q_INVOKABLE bool moveInPlaylist(int from, int to);
+    // R8：目录监视用——把已从磁盘消失的条目从列表移除（内部辅助，不暴露给 QML）
+    void removeFromPlaylist(const QString& path);
     // R32：收藏——置顶分组（QSet 持久化到 settings.json）；返回切换后的收藏状态
     Q_INVOKABLE bool toggleFavorite(const QString& path);
     Q_INVOKABLE bool isFavorite(const QString& path) const { return favorites_.contains(path); }

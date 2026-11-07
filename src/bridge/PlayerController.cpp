@@ -1,4 +1,4 @@
-﻿#include "PlayerController.h"
+#include "PlayerController.h"
 #include "UpdateChecker.h" // R56：离线包 info.txt 版本号
 
 #include <core/ClipExporter.h> // R30：片段截取（src/ 根已在 include 路径）
@@ -100,7 +100,14 @@ PlayerController::PlayerController(QObject* parent)
             {
                 std::lock_guard<std::mutex> lk(subMu_);
                 internalSubs_.push_back({s, e, QString::fromStdString(t)});
-                if (internalSubs_.size() > 60)
+                // R8：原来是"只留最近 60 条"。60 条对白≈2 分钟，长片往回拖/倍速回看时
+                // 更早的字幕已被挤出缓存 → 内挂字幕整段消失，而 UI 仍显示"已载入"。
+                // 改成按**时间窗**裁剪：只丢比当前位置早 120s 以上的条目（回看 2 分钟够用），
+                // 条数上限放到 2000 兜底（防御异常片源刷爆内存）。
+                const double keepFrom = player_.position() - 120.0;
+                while (!internalSubs_.empty() && internalSubs_.front().end < keepFrom)
+                    internalSubs_.erase(internalSubs_.begin());
+                while (internalSubs_.size() > 2000)
                     internalSubs_.erase(internalSubs_.begin());
             }
 #ifdef HAVE_LIBASS
@@ -367,6 +374,11 @@ bool PlayerController::open(const QString& path)
     // R7：改用 indexOf 统一赋值——原写法只在"不在列表"时置 -1；若打开的是列表内
     // 但非当前项的条目，current_ 会停在旧值，EOF 时连播到错误的下一条
     current_ = playlist_.indexOf(path);
+    // R8：流偏好是"按片"状态，换片必须回到"自动"。原实现 audioPref_/subPref_ 只在
+    // switchAudioTrack/switchSubtitleTrack 里写、从不清零 → 上一部选了流 2 或关掉内挂字幕后，
+    // 下一部（哪怕只有一条音轨）仍按旧流号开，命中 AVERROR 直接把音频/字幕判成"无"。
+    audioPref_ = -1;
+    subPref_ = -1;
     cancelShutdownCountdown(); // R59：用户开了新片 = 反悔了，撤掉倒数
     chapter_marks_.clear(); // R75：章节标记是会话级，换片即清空（头文件注释的承诺）
     // R7：A-B 循环与片段起止点也是"按片状态"。内核 close() 会重置自己那份
@@ -485,7 +497,17 @@ void PlayerController::seek(double sec)
     emit positionChanged();
 }
 
-void PlayerController::play() { player_.setPaused(false); emit stateChanged(); }
+void PlayerController::play()
+{
+    // R8：EOF 后解码线程已退出（finished()），setPaused(false) 只是解一个没人等的谓词，
+    // 画面不会回来。这里复用 seek() 的"重开文件后跳到当前位置"路径（0.1s 内由此处补跳）。
+    if (player_.finished() && !currentPath_.isEmpty()) {
+        seek(player_.position());
+        return;
+    }
+    player_.setPaused(false);
+    emit stateChanged();
+}
 void PlayerController::pause() { player_.setPaused(true); emit stateChanged(); }
 void PlayerController::togglePause()
 {
@@ -619,6 +641,19 @@ void PlayerController::watchFolder(const QString& dir)
                 [this](const QString& d) {
                     const auto files = lsDir(d,
                         { ".mp4", ".mkv", ".avi", ".mov", ".webm", ".flv", ".ts" });
+                    // R8：原来是"只追加、不删除"——目录里删掉/重命名的文件仍留在列表里，
+                    // 连播到它时 open 直接失败停在原地。改成对**当前目录来源**的条目做全量 diff：
+                    // 新增的追加，已消失的移除（只动本目录下的条目，不动用户从别处拖进来的）。
+                    const QString dirNorm = QDir::toNativeSeparators(d);
+                    QStringList dropped;
+                    for (const QString& it : playlist_) {
+                        if (QDir::toNativeSeparators(QFileInfo(it).absolutePath()) != dirNorm)
+                            continue;
+                        if (!files.contains(it))
+                            dropped.append(it);
+                    }
+                    for (const QString& it : dropped)
+                        removeFromPlaylist(it);
                     QStringList fresh;
                     for (const QString& f : files)
                         if (!playlist_.contains(f))
@@ -665,6 +700,20 @@ QStringList PlayerController::lsDir(const QString& dir, const QStringList& exts)
     for (const QFileInfo& fi : d.entryInfoList(nameFilters, QDir::Files, QDir::Name))
         files << QDir::toNativeSeparators(fi.absoluteFilePath());
     return files;
+}
+
+void PlayerController::removeFromPlaylist(const QString& path)
+{
+    const int idx = playlist_.indexOf(path);
+    if (idx < 0)
+        return;
+    const bool wasCurrent = (idx == current_);
+    playlist_.removeAt(idx);
+    if (idx < current_)
+        --current_;                      // 移除的是前面的条目：当前下标跟着左移
+    else if (wasCurrent)
+        current_ = playlist_.indexOf(currentPath_); // 在播的正好被移除：按路径重定位（-1 = 不在列表）
+    emit playlistChanged();
 }
 
 // ---- R2：状态持久化 ----
@@ -1201,17 +1250,33 @@ void PlayerController::mediaInfoBrief(const QString& path)
                 proc->deleteLater();
                 QString brief;
                 if (code == 0) {
-                    const QStringList parts =
-                        QString::fromUtf8(proc->readAllStandardOutput()).trimmed().split(',');
-                    if (parts.size() >= 3) {
-                        const double dur = parts[0].toDouble();
-                        const int w = parts[1].toInt(), h = parts[2].toInt();
-                        if (dur > 0) {
-                            const int m = (int)(dur / 60), s = (int)dur % 60;
-                            brief = QStringLiteral("%1:%2").arg(m).arg(s, 2, 10, QChar('0'));
-                            if (w > 0 && h > 0)
-                                brief += QStringLiteral(" · %1x%2").arg(w).arg(h);
+                    // R8：ffprobe -of csv=p=0 对 "format=duration:stream=width,height" 输出的是
+                    // **两行**——先是流维度 "640,360"，再是 "30.023000"（format 行）。原实现
+                    // 直接 split(',') 只拿到 2 段，`parts.size() >= 3` 恒假 → 整列恒空
+                    // （实测 t1/t3/v_only/uhd4k/t3sub 全部 parts=2）。
+                    // 改为按行取：有逗号的行 = 宽高，纯数字行 = 时长。
+                    const QStringList lines = QString::fromUtf8(proc->readAllStandardOutput())
+                                                  .split('\n', Qt::SkipEmptyParts);
+                    int w = 0, h = 0;
+                    double dur = 0.0;
+                    for (const QString& raw : lines) {
+                        const QString ln = raw.trimmed();
+                        if (ln.isEmpty())
+                            continue;
+                        const QStringList f = ln.split(',');
+                        if (f.size() >= 2) {
+                            w = f[0].toInt();
+                            h = f[1].toInt();
+                        } else {
+                            const double d = ln.toDouble();
+                            if (d > 0) dur = d;
                         }
+                    }
+                    if (dur > 0) {
+                        const int m = (int)(dur / 60), s = (int)dur % 60;
+                        brief = QStringLiteral("%1:%2").arg(m).arg(s, 2, 10, QChar('0'));
+                        if (w > 0 && h > 0)
+                            brief += QStringLiteral(" · %1x%2").arg(w).arg(h);
                     }
                 }
                 {
@@ -1855,9 +1920,16 @@ std::string PlayerController::subSecondColorAss() const
 {
     if (subSecondColor_.size() != 7 || subSecondColor_.at(0) != '#')
         return std::string(); // 空/非法 → AssRenderer 用默认浅灰
-    const int r = std::stoi(subSecondColor_.mid(1, 2).toStdString(), nullptr, 16);
-    const int g = std::stoi(subSecondColor_.mid(3, 2).toStdString(), nullptr, 16);
-    const int b = std::stoi(subSecondColor_.mid(5, 2).toStdString(), nullptr, 16);
+    // R8（R6 挂账清偿）：原实现裸 std::stoi("#GG0000", 16) 会抛 std::invalid_argument，
+    // 而它被 loadState / importSettings / setter 三条路径调用且无捕获 → abort。
+    // 触发面是手改 settings.json 或导入坏设置文件（都不是"正常色选器"能产生，但代价是进程直接死）。
+    // 改用 QString::toInt(&ok, 16)：不抛异常，失败按"整色非法"回默认浅灰。
+    bool okR = false, okG = false, okB = false;
+    const int r = subSecondColor_.mid(1, 2).toInt(&okR, 16);
+    const int g = subSecondColor_.mid(3, 2).toInt(&okG, 16);
+    const int b = subSecondColor_.mid(5, 2).toInt(&okB, 16);
+    if (!okR || !okG || !okB)
+        return std::string();
     char buf[16];
     std::snprintf(buf, sizeof(buf), "&H00%02X%02X%02X", b, g, r);
     return buf;
@@ -2114,7 +2186,9 @@ void PlayerController::switchSubtitleTrack(int streamIndex)
 {
     if (currentPath_.isEmpty() || streamIndex == player_.subtitleStream())
         return;
-    subPref_ = streamIndex;
+    // R8：-1 是 QML 的"关闭"语义，但 FFmpeg 的 wanted_stream_nb=-1 是"自动选最佳"，
+    // 直接透传会让"关闭"重开后字幕照样出现。转成内核的显式哨兵。
+    subPref_ = (streamIndex < 0) ? core::VideoPlayer::kSubtitleOff : streamIndex;
     reopenAt(player_.position(), audioPref_, subPref_);
 }
 
@@ -2996,6 +3070,11 @@ void PlayerController::onEof()
         // R16：停在末尾并暂停设备——否则 SDL 回调持续空转 underrun
         //（实测 70s 空转累计 2500+ 次），且时钟停在音频尾造成 sync 日志漂移假象
         player_.setPaused(true);
+        // R8：**保留 currentPath_**。上面两支清空它是给"紧接着就换片"用的（不必再记位置）；
+        // 但本支留在原地，清空后 PlayerController::seek 的"EOF 后重开文件"判据
+        // (`player_.finished() && !currentPath_.isEmpty()`) 恒假 → 落到无害的
+        // player_.seek()，而解码线程已 join、seek_req_ 无人消费 → 拖进度条静默无效；
+        // play() 也只解暂停、线程不会重启。实测：播完后拖进度条无任何反应。
         emit stateChanged();
         // R59：看完关机——仅在"列表真的播完"触发（下一集/循环分支不算看完）
         if (shutdown_mode_ > 0)

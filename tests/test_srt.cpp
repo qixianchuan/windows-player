@@ -1,4 +1,4 @@
-﻿// test_srt.cpp — SrtParser 单元测试（R3）
+// test_srt.cpp — SrtParser 单元测试（R3）
 #include "core/SrtParser.h"
 
 #include <cstdio>
@@ -111,12 +111,16 @@ int main()
         // 而是停在 "0" 上（ret=3, sec=0.000）。所以 "00:00:00,nan" 会被
         // 当成 0 秒 —— 条目仍然入库，不会变成永不命中的 NaN 条目。
         // 这与 libc（glibc）行为不同，故这里只断言"不崩、不产生 NaN"。
+        // R8：原断言是**全称量化**——整条被丢弃时循环一次都不执行、nanSafe 恒 true，
+        // 而注释恰恰声称"条目仍然入库"。先固定"必须入库"，再断言数值域。
         auto nan = SrtParser::parse("1\n00:00:00,nan --> 00:00:02,000\nx\n\n");
+        CHECK(nan.size() == 1, "含 nan 的时间：条目仍然入库（不是整条丢弃）");
         bool nanSafe = true;
         for (const auto& e : nan)
             if (!(e.start >= 0.0 && e.end > e.start)) nanSafe = false;  // NaN 比较恒 false
         CHECK(nanSafe, "含 nan 的时间不产出 NaN/死条目");
         auto inf = SrtParser::parse("1\n00:00:01,inf --> 00:00:02,000\nx\n\n");
+        CHECK(inf.size() == 1, "含 inf 的时间：条目仍然入库（不是整条丢弃）");
         bool infSafe = true;
         for (const auto& e : inf)
             if (!(e.start >= 0.0 && e.end > e.start)) infSafe = false;
