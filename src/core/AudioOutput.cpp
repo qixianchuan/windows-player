@@ -1,4 +1,4 @@
-﻿#ifndef NOMINMAX
+#ifndef NOMINMAX
 #define NOMINMAX // 必须在任何 windows.h 之前定义，防止 min/max 宏污染 std::min/std::max
 #endif
 #include "AudioOutput.h"
@@ -154,7 +154,7 @@ bool AudioOutput::open(int freq, int channels, std::string* err, const std::stri
 
     want_rate_ = freq > 0 ? freq : 48000;
     want_channels_ = channels > 0 ? channels : 2;
-    paused_ = false;
+    paused_.store(false);
     switching_.store(false); // 复位上一轮 close/switch 留下的标记
 
     // 打开 + 校验：这一步不碰任何成员，失败则状态保持"未打开"（R90）
@@ -183,6 +183,9 @@ bool AudioOutput::open(int freq, int channels, std::string* err, const std::stri
     fprintf(stderr, "[audio] 设备已打开: 请求 %dHz %dch S16，实际 %dHz %dch%s\n", freq, channels,
             device_rate_, device_channels_,
             device_name_.empty() ? " [系统默认]" : (" [" + device_name_ + "]").c_str());
+    // R10：把补偿量打出来，方便现场核 A/V 同步（每帧回调拉走一整块，块内样本尚未出声）
+    fprintf(stderr, "[audio] 在途延迟补偿: %.1f ms（%d 帧 @ %dHz），播放时从主时钟扣除\n",
+            outputLatency() * 1000.0, kSdlLatencySamples, device_rate_);
     return true;
 }
 
@@ -199,7 +202,7 @@ bool AudioOutput::switchDevice(const std::string& device, std::string* err)
 
     const int prev_rate = device_rate_;
     const int prev_channels = device_channels_;
-    const bool was_paused = paused_;
+    const bool was_paused = paused_.load();
     const double buffered_before = buffered(); // "不断播"的判据：切换后这个秒数不应归零
     const uint32_t old_dev = dev_; // 旧设备句柄先另存（下面 commitDeviceLocked 会覆写 dev_）
 
@@ -314,7 +317,7 @@ void AudioOutput::close()
 
 void AudioOutput::setPaused(bool paused)
 {
-    paused_ = paused;
+    paused_.store(paused);
     if (dev_)
         SDL_PauseAudioDevice(dev_, paused ? 1 : 0);
 }
@@ -361,10 +364,16 @@ double AudioOutput::clock() const
 {
     std::lock_guard<std::mutex> lk(mu_);
     if (!open_flag_ || bps_ <= 0) return -1.0;
-    // 时钟（内容时间）= 缓冲末尾内容 pts − 未播样本对应的内容秒。
+    // 时钟（内容时间）= 缓冲末尾内容 pts − 未播样本对应的内容秒 − 设备在途。
     // 缓冲字节按设备率计：设备秒 = used/bps；atempo tempo=s 时
     // 这些样本横跨的内容秒 = 设备秒 × s
-    return last_end_pts_ - (double)used_ / (double)bps_ * (double)speed_.load();
+    double c = last_end_pts_ - (double)used_ / (double)bps_ * (double)speed_.load();
+    // R10：SDL 回调一次拉走 kSdlLatencySamples 帧，它们已离开环形缓冲但还没出声。
+    // 不扣这段，音频主时钟恒定超前约 46ms（2048/44100），视频按它对齐会整体偏早。
+    // 暂停时设备不拉数据，环形缓冲里剩下的才是"真正没播"的全部，故不扣。
+    if (!paused_.load())
+        c -= outputLatency() * (double)speed_.load();
+    return c;
 }
 
 void AudioOutput::setSpeed(float s)
@@ -373,10 +382,14 @@ void AudioOutput::setSpeed(float s)
     std::lock_guard<std::mutex> lk(mu_);
     // 保持播放头不变地换算缓冲末尾基准（见头文件注释）
     if (open_flag_ && bps_ > 0 && used_ > 0) {
+        // R10：clock() 现在会扣"设备在途"（随倍速缩放），换基准时必须把它一起带上，
+        // 否则切倍速瞬间播放头会跳 46ms×(s1−s2)
+        const double lat = paused_.load() ? 0.0 : outputLatency();
         const double now = last_end_pts_
-            - (double)used_ / (double)bps_ * (double)speed_.load();
+            - (double)used_ / (double)bps_ * (double)speed_.load()
+            - lat * (double)speed_.load();
         speed_.store(s);
-        last_end_pts_ = now + (double)used_ / (double)bps_ * (double)s;
+        last_end_pts_ = now + (double)used_ / (double)bps_ * (double)s + lat * (double)s;
     } else {
         speed_.store(s); // 空缓冲：无存量可重解释，直接生效
     }
@@ -505,3 +518,5 @@ void AudioOutput::updateSpectrum(const int16_t* s, int frames)
 }
 
 } // namespace core
+
+

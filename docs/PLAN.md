@@ -970,7 +970,27 @@
 - [x] 测试套件 7 → 8；`ci-check.ps1`、`package.ps1`、`run_tests.sh` 三处清单同步。
 - 验收：8 套单测全绿；台账守卫 0 偏差；`ci-check.ps1 -Fast` 通过。
 
-### Review 轮次索引（R4~R8）
+### R10 — 内核挂账清偿：R7 内核表 8 条（2026-12-18）✅
+
+> 编号说明：这里的 R9/R10 是"review 收尾批次"的工作代号，与文首路线图里的
+> R9（打包分发）/ R10（进阶自选）不是同一套编号；路线图条目本身未改。
+
+- [x] K1 片尾 drain：`send_packet(nullptr)` 冲刷到尾，B 帧素材 134 → 150 帧。
+- [x] K2 `start_time` 归一化：音视频/字幕/章节统一到文件内时间；确认 `-1` seek 通道 0 基，
+      seek 不再补起点（否则 4.0s 越过 6s 片尾）。
+- [x] K3 seek 打断阻塞读：`io_wake_` + `AVERROR_EXIT` 分类，不再误记 `io_error_`。
+- [x] K4/K5 原子化：A-B 端点、`is_open_/width_/height_/fps_/duration_sec_`。
+- [x] K6 EOF 世代：`generation_` 随 `open()` 递增，桥接丢弃过期通知。
+- [x] K7 黑帧预扫：`stopBlackScan()` 断连接 + kill + 回收，头/尾进程都记账。
+- [x] K8 音频时钟：播放时扣一个 SDL 回调块（≈46ms），暂停不扣、切速连续；待环录复核。
+- [x] 新增 `wp-timeline-tests`（9 项）+ 素材 `t_ts_offset.ts`；测试套件 8 → 9，
+      `ci-check.ps1` / `package.ps1` / `run_tests.sh` / README / PACKAGING 五处同步。
+- 验收：`ci-check.ps1 -Fast` 台账 0 偏差 + 9 套全绿；`package.ps1 -SkipBuild -NoZip`
+  9 套通过、便携包校验通过；变异验证能区分 drain 修复（134/5.32 ↔ 150/5.96）。
+- [ ] 未实测：K3 需要真实网络阻塞源；K8 未做扬声器→麦克风环录；K2 字幕/章节未用带字幕
+      的 `.ts` 单独构造。
+
+### Review 轮次索引（R4~R10）
 
 | 轮次 | 日期 | 规模 | 清单 |
 |---|---|---|---|
@@ -979,6 +999,9 @@
 | 第六轮 | 2026-10-16 | 8 项（5 P1 + 3 P2） | [REVIEW-R6](REVIEW-R6.md) |
 | 第七轮 | 2026-10-23 | 批次 1 13 条（9 P1 + 4 P2）+ 批次 2 8 条 P2；批次 2 后仍挂 16 条 | [REVIEW-R7](REVIEW-R7.md) |
 | 第八轮 | 2026-11-07 | 27 条（2 P0 + 6 P1 + 10 P2 + 9 P3） | [REVIEW-R8](REVIEW-R8.md) |
+| R9 门禁加固 | 2026-12-18 | 2 项门禁：`wp-color-tests`（无 GPU 回归网）+ `check-ledger.ps1`；测试 7→8 | 本文件 §R9（无独立 REVIEW） |
+| R10 内核挂账清偿 | 2026-12-18 | R7 内核 8 条（7 条实测清偿 + 1 条补偿待环录）；新增 `wp-timeline-tests` 9 项，测试 8→9 | 本文件 §R10 / [REVIEW-R7](REVIEW-R7.md) 批次 3 |
 
-> 口径：第四轮为"全量复核"，第五~八轮为增量 review；"条"按各轮 REVIEW 文档的计数口径，
-> R7 挂账按表格行计（16 行 = 15 条未动 + 1 条部分修复）。
+> 口径：第四轮为"全量复核"，第五~八轮为增量 review；R9/R10 是 review 收尾批次，不新开
+> REVIEW 文档，明细分别落在本文件与 `REVIEW-R7` 批次 3。"条"按各轮 REVIEW 文档的计数口径，
+> R7 挂账按表格行计（R10 后内核 8 条全部有处置，剩余 8 行 = 桥接 5 + UI 3）。

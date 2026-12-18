@@ -88,7 +88,18 @@ PlayerController::PlayerController(QObject* parent)
     player_.set_eof_callback([this] {
         // 本回调跑在音频解码线程上，必须排队切回主线程再换片（变异验证 M3：
         // 直接换片会让音频线程 join 自己 → std::system_error，进程 abort）
-        QMetaObject::invokeMethod(this, [this] {
+        // R10：把"当前打开世代"一起带进队列。EOF 通知与用户 seek/换片存在竞态：
+        // EOF 排队的瞬间用户拖了进度条，PlayerController::seek 会 open() 重开文件，
+        // 队列里的旧 onEof 随后执行会把刚打开的新片当成"播完"跳下一集。
+        const uint64_t gen = player_.openGeneration();
+        QMetaObject::invokeMethod(this, [this, gen] {
+            if (gen != player_.openGeneration() || !player_.is_open()) {
+                fprintf(stderr, "[eof] 过期通知（世代 %llu -> %llu, open=%d），丢弃\n",
+                        (unsigned long long)gen,
+                        (unsigned long long)player_.openGeneration(),
+                        (int)player_.is_open());
+                return;
+            }
             emit playbackFinished();
             onEof(); // M5：播放列表连播
         }, Qt::QueuedConnection);
@@ -360,6 +371,9 @@ void PlayerController::loadState()
 bool PlayerController::open(const QString& path)
 {
     stashPosition(); // R2：换片前记住上一个文件的位置
+    // R10：旧片的黑帧预扫必须在这里就停——player_.open() 内部会 stop() 旧管线，
+    // 但 ffmpeg 预扫是独立进程，不随内核停；不杀就会在换片后继续抢磁盘扫旧文件
+    stopBlackScan();
     std::string err;
     if (!player_.open(path.toStdString(), &err)) {
         error_ = QString::fromStdString(err);
@@ -1488,8 +1502,29 @@ static double parseBlackLine(const QString& out, bool head, double offset)
     return (head ? m.captured(2).toDouble() : m.captured(1).toDouble()) + offset;
 }
 
+void PlayerController::stopBlackScan()
+{
+    blackScanPath_.clear(); // 先失效：即使 finished 信号已经在事件队列里，结果也不再应用
+    if (!blackProc_)
+        return;
+    QProcess* p = blackProc_;
+    blackProc_ = nullptr;
+    // R10：先断连接再杀。QProcess::kill() 同样会发 finished，若不断开，链式 lambda
+    // 会在换片时又起一个"尾窗口"进程去扫旧文件（正是挂账里进程堆积的来源）
+    p->disconnect(this);
+    if (p->state() != QProcess::NotRunning) {
+        p->kill();
+        p->waitForFinished(1000); // kill 后正常毫秒级；上限 1s，绝不让 GUI 无限等
+    }
+    p->deleteLater();
+}
+
 void PlayerController::startBlackScan(const QString& path)
 {
+    // R10：预扫是"按片"任务——先收掉上一片的进程（头/尾都算），再决定是否开新的。
+    // 原来只在成功启动时覆盖 blackProc_，且尾窗口进程从未记账：连按 PgDown 会
+    // 同时跑多个 ffmpeg，换片后旧扫描仍在后台解码（R5 挂账）
+    stopBlackScan();
     if (!skip_intro_outro_ || path.isEmpty() || path.startsWith("http")) return; // 网络流不预扫（IO/时效）
     introEnd_ = outroStart_ = -1.0;
     outroNotified_ = false;
@@ -1532,10 +1567,13 @@ void PlayerController::startBlackScan(const QString& path)
         introEnd_ = parseBlackLine(QString::fromUtf8(headProc->readAll()), true, 0.0);
 
         auto* tailProc = new QProcess(this);
+        blackProc_ = tailProc; // R10：尾窗口也要记账，否则换片时无从 kill
         tailProc->setProcessChannelMode(QProcess::MergedChannels);
         connect(tailProc, &QProcess::finished, this,
                 [this, tailProc, path, tailFrom](int) {
             tailProc->deleteLater();
+            if (blackProc_ == tailProc)
+                blackProc_ = nullptr;
             if (blackScanPath_ != path)
                 return;
             outroStart_ = parseBlackLine(QString::fromUtf8(tailProc->readAll()), false, tailFrom);

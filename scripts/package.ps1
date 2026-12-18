@@ -124,7 +124,7 @@ cmake --build build --config Release
     Write-Host "# [3/6] 单元测试（EXCLUDE_FROM_ALL，必须显式指定 target）" -ForegroundColor Yellow
     Write-Host @"
 cmake --build build --config Release --target `
-    wp-core-tests wp-srt-tests wp-audio-tests wp-packet-tests wp-ass-tests wp-danmaku-tests wp-tempo-tests wp-color-tests
+    wp-core-tests wp-srt-tests wp-audio-tests wp-packet-tests wp-ass-tests wp-danmaku-tests wp-tempo-tests wp-color-tests wp-timeline-tests
 `$env:SDL_AUDIODRIVER="dummy"      # 虚拟音频设备，无声卡/CI 也能跑
 build\Release\wp-core-tests.exe
 build\Release\wp-srt-tests.exe
@@ -134,6 +134,7 @@ build\Release\wp-ass-tests.exe
 build\Release\wp-danmaku-tests.exe
 build\Release\wp-tempo-tests.exe
 build\Release\wp-color-tests.exe
+build\Release\wp-timeline-tests.exe
 "@
 
     Write-Host ""
@@ -417,7 +418,7 @@ try {
     $tExit = Invoke-CMake -LogPath $tlog -CmakeArgs @(
         "--build","build","--config","Release","--target",
         "wp-core-tests","wp-srt-tests","wp-audio-tests",
-        "wp-packet-tests","wp-ass-tests","wp-danmaku-tests","wp-tempo-tests","wp-color-tests")
+        "wp-packet-tests","wp-ass-tests","wp-danmaku-tests","wp-tempo-tests","wp-color-tests","wp-timeline-tests")
     if ($tExit -ne 0) {
         Show-LogLines -LogPath $tlog -Pattern "error" -Color Red
         throw "测试目标构建失败"
@@ -427,7 +428,7 @@ try {
     $prevDriver = $env:SDL_AUDIODRIVER
     $env:SDL_AUDIODRIVER = "dummy"
     $tests = @("wp-core-tests","wp-srt-tests","wp-audio-tests",
-               "wp-packet-tests","wp-ass-tests","wp-danmaku-tests","wp-tempo-tests","wp-color-tests")
+               "wp-packet-tests","wp-ass-tests","wp-danmaku-tests","wp-tempo-tests","wp-color-tests","wp-timeline-tests")
     $failed = @()
     try {
         foreach ($t in $tests) {

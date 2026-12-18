@@ -47,6 +47,11 @@ public:
 
     // 音频主时钟：估算当前实际播放到的时刻（秒）；设备未开返回 -1
     double clock() const;
+    // R10：设备在途延迟估算（秒）。clock() 在播放时已扣掉它；UI/诊断可单独显示
+    double outputLatency() const
+    {
+        return device_rate_ > 0 ? (double)kSdlLatencySamples / (double)device_rate_ : 0.0;
+    }
 
     // 缓冲里还没播完的秒数（EOF 判定用：解码端已无数据且 buffered()==0 即播空）
     double buffered() const
@@ -163,7 +168,11 @@ private:
     std::atomic<bool> switching_{false};
     uint32_t dev_ = 0;
     bool open_flag_ = false;
-    bool paused_ = false;       // R27：切换设备后要恢复暂停态
+    // R10：clock() 的在途延迟补偿。SDL 回调每次从环形缓冲拉走 kSdlLatencySamples
+    // 帧，这些样本还要经过设备缓冲才真正出声；原 clock() 把它们当成"已播"，
+    // 导致音频主时钟恒定超前约 2048/44100≈46ms（R5 挂账 P2）。
+    // 设备率不同补偿随之缩放；暂停时设备不再拉数据，不做补偿（测试口径也不变）
+    std::atomic<bool> paused_{false}; // R27：切换设备后要恢复暂停态
     bool abort_ = false;        // write() 的可中断出口（停机时置位，open() 复位）
     int bps_ = 0;               // 每秒字节数 freq*ch*2
     double last_end_pts_ = 0.0; // 最近一次写入块末尾的 pts（秒）

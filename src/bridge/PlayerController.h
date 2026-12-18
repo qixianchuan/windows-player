@@ -658,6 +658,9 @@ private:
     double introEnd_ = -1.0, outroStart_ = -1.0; // <0 = 无黑段/未扫
     bool outroNotified_ = false;
     void startBlackScan(const QString& path); // 预扫两窗口（头/尾链式），完成落缓存+应用
+    // R10：换片/关闭时强杀预扫进程（R5 挂账：连按 PgDown 会堆积解码进程，
+    // 且尾窗口进程从未记入 blackProc_，换片后仍在后台扫旧文件）
+    void stopBlackScan();
     void applyBlackResult();                 // 预扫结果应用（片头黑段内自动 seek 越过）
     void checkOutroNotice(); // positionChanged 一次性提示"实质播完"
     void updateSleepPrevention();     // R73：stateChanged → 单点重算电源请求

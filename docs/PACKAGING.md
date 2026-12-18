@@ -177,7 +177,7 @@ powershell -ExecutionPolicy Bypass -File scripts\package.ps1
 [2/4] 构建          cmake -S . -B build -G "Visual Studio 17 2022" -A x64
                     cmake --build build --config Release
                     ├─ 自动部署 Qt 运行时（windeployqt，CMake 的 POST_BUILD 钩子）
-                    └─ 跑 8 个单元测试套件（任一失败即中止打包）
+                    └─ 跑 9 个单元测试套件（任一失败即中止打包）
 
 [3/4] 校验+组装     校验 build\Release 的 Qt 运行时完整性
                     组装 dist\windows-player-<版本>-portable\
@@ -277,7 +277,7 @@ cmake --build build --config Release --target player-app
 # 构建 + 跑单元测试
 cmake --build build --config Release --target `
     wp-core-tests wp-srt-tests wp-audio-tests `
-    wp-packet-tests wp-ass-tests wp-danmaku-tests wp-tempo-tests wp-color-tests
+    wp-packet-tests wp-ass-tests wp-danmaku-tests wp-tempo-tests wp-color-tests wp-timeline-tests
 $env:SDL_AUDIODRIVER="dummy"
 build\Release\wp-core-tests.exe
 

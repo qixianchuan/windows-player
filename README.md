@@ -2,13 +2,15 @@
 
 Windows 本地视频播放器，**C++20 + Qt(QML) + FFmpeg 自研内核**，学习优先项目——解码、音视频同步、渲染、多线程全部自己写，Qt 只做界面层。
 
-**当前版本 1.7.2**（2026-10-05 发布）—— 第五轮 review 修复版；R6~R8 的修复已进主干，**尚未发版**。
+**当前版本 1.7.2**（2026-10-05 发布）—— 第五轮 review 修复版；R6~R10 的修复与加固已进主干，**尚未发版**。
 1.7.1 修掉了 1.7.0 自身的 4 个 P0 级启动故障；1.7.2 专攻**失败路径与音频时钟
 一致性**：倍速切换/大幅 seek 后的画面冻结、损坏文件导致的管线假死、无音频
 设备时视频也打不开、换片后旧弹幕重放、改键绑不上组合键、媒体库抽屉吞按键等
-12 项 P1。最新一轮 R8 修掉 HDR 传递函数 2 个 P0（PQ 全白 / HLG 发灰）。
-功能清单见 [CHANGELOG](CHANGELOG.md)，最新一轮清单见
-[docs/REVIEW-R8.md](docs/REVIEW-R8.md)，迭代历史见 [docs/PLAN.md](docs/PLAN.md)
+12 项 P1。最新一轮 R8 修掉 HDR 传递函数 2 个 P0（PQ 全白 / HLG 发灰）；R9 把这两类
+教训做成门禁，R10 清偿了 R7 内核表最后 8 条挂账（片尾丢帧 / `.ts` 时间轴 / seek 打断等）。
+功能清单见 [CHANGELOG](CHANGELOG.md)，最新一份 REVIEW 清单见
+[docs/REVIEW-R8.md](docs/REVIEW-R8.md)（R9/R10 为收尾批次，明细见
+[docs/PLAN.md](docs/PLAN.md) 与 REVIEW-R7 批次 3），迭代历史见 [docs/PLAN.md](docs/PLAN.md)
 
 ## 文档导航
 
@@ -51,7 +53,7 @@ build\Release\player-app.exe "D:\video\某片.mkv"
 # 一次性安装提交门禁（装完每次 commit 自动跑上面这条）
 powershell -ExecutionPolicy Bypass -File scripts\install-hooks.ps1
 
-# 提交前自查（约 1 分钟：环境体检 + 台账守卫 + 编译 + 8 个单元测试）
+# 提交前自查（约 1 分钟：环境体检 + 台账守卫 + 编译 + 9 个单元测试）
 powershell -ExecutionPolicy Bypass -File scripts\ci-check.ps1 -Fast
 
 # 完整门禁（追加打包校验 + 便携包多场景冒烟）
@@ -103,6 +105,7 @@ powershell -ExecutionPolicy Bypass -File scripts\ci-check.ps1
 | 第七轮 review | 执行路径盲区与门禁假绿：批次 1 13 条（9 P1 + 4 P2）+ 批次 2 8 条 P2；批次 2 后仍挂 16 条（15 未动 + 1 部分修复）· [清单](docs/REVIEW-R7.md) | ✅ |
 | 第八轮 review | HDR 传递函数专项：2 项 P0（PQ 全白 / HLG 发灰）+ 6 P1 + 19 项 P2/P3（含 2 条文档），共 27 条 · [清单](docs/REVIEW-R8.md) | ✅ |
 | R9 门禁加固 | 把 R8 的教训变成门禁：HDR 传递函数回归网 `wp-color-tests`（无 GPU 也能跑）+ 文档台账守卫 `check-ledger.ps1` | ✅ |
+| R10 内核挂账清偿 | R7 内核表 8 条：片尾 drain / `.ts` 时间轴归一化 / seek 打断阻塞读 / A-B 与状态字段原子化 / EOF 世代 / 黑帧预扫进程回收 / 音频时钟扣在途延迟；新增 `wp-timeline-tests`（9 项，测试 8→9）· [批次 3](docs/REVIEW-R7.md) | ✅ |
 
 ## 技术栈
 
@@ -132,7 +135,7 @@ windows-player/
 ├── src/bridge/             # 桥接层：PlayerController / VideoRhiItem(GPU YUV)
 │                           #   DanmakuClient(弹幕) / MediaLibrary(媒体库) / UpdateChecker
 ├── src/tools/probe.cpp     # 流信息查看工具
-├── tests/                  # 8 套单元测试（core / audio / packet / tempo / srt / ass / danmaku / color）
+├── tests/                  # 9 套单元测试（core / audio / packet / tempo / srt / ass / danmaku / color / timeline）
 ├── scripts/                # ci-check.ps1(门禁) fetch-deps.ps1(依赖) package.ps1(打包) installer.iss(安装包) + soak/泄漏体检 runner
 ├── docs/                   # 本目录：用户手册 / 调试手册 / 踩坑集 / 架构 / 规划 / soak
 └── third_party/            # FFmpeg / Qt / SDL2 开发包 + 复现用测试素材（不入库）

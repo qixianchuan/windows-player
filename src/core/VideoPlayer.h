@@ -67,19 +67,22 @@ public:
     // 跳转到目标秒（M4）：seek 文件 + flush 解码器 + 清空队列/缓冲
     bool seek(double sec);
 
-    bool is_open() const { return is_open_; }
+    bool is_open() const { return is_open_.load(); }
     bool is_paused() const { return paused_; }
     // R8：播放是否已自然结束（解码线程已退出；此后 seek 需重开文件）
     bool finished() const { return demux_done_.load(); }
-    double duration() const { return duration_sec_; }
+    // R10：打开世代号——每次 open() 自增。EOF 回调排队到 GUI 后若用户已经
+    // seek/换片，桥接层用这个号丢弃过期通知（R7 挂账：EOF 与 seek 重开竞态）
+    uint64_t openGeneration() const { return generation_.load(); }
+    double duration() const { return duration_sec_.load(); }
     // R34：直播流（HLS live 等）——无时长且输入不可 seek；UI 据此禁拖动，EOF 不触发连播
     bool isLive() const { return is_live_; }
     // 读流错误（非 EOF）后置位：上层据此区分“网络抖动断流”与“播完”
     bool isIoError() const { return io_error_.load(); }
     // R37：A-B 循环——setLoopAB(a,b)（b<=a 清除）；音频时钟越过 B 回跳 A
-    void setLoopAB(double a, double b) { loop_a_ = a; loop_b_ = b; }
-    double loopA() const { return loop_a_; }
-    double loopB() const { return loop_b_; }
+    void setLoopAB(double a, double b) { loop_a_.store(a); loop_b_.store(b); }
+    double loopA() const { return loop_a_.load(); }
+    double loopB() const { return loop_b_.load(); }
     // R46：loudnorm 开关/目标响度——audio_loop 循环头消费重建请求（同 set_speed 的
     // 异步模式：UI 线程绝不抢 speed_mu_，暂停时延到恢复播放生效）
     void setLoudnorm(bool on);
@@ -94,9 +97,9 @@ public:
     // R34：容器级总码率（bit_rate；本地封装常为 0，网络流/MP4/MKV 多有标注）
     int64_t streamBitRate() const { return fmt_ ? fmt_->bit_rate : 0; }
     double position() const { return position_sec_.load(); }
-    int width() const { return width_; }
-    int height() const { return height_; }
-    double fps() const { return fps_; }
+    int width() const { return width_.load(); }
+    int height() const { return height_.load(); }
+    double fps() const { return fps_.load(); }
     // M3 诊断：音频主时钟与供料统计
     double audio_clock() const { return audio_.clock(); }
     // R69：频谱带透传（QML 经 controller 轮询；n 越界返回 0）
@@ -250,7 +253,7 @@ private:
   bool full_range_ = false; // true=full range(0-255)；false=limited(16-235，8bit 消费内容事实标准)
     std::atomic<double> audio_delay_{0.0}; // R58：音轨延迟（秒，>0=音频推迟=画面等它）——只影响同步比较，不改 position
     bool is_live_ = false;     // R34：直播流（无时长且输入不可 seek）
-    double loop_a_ = -1.0, loop_b_ = -1.0; // R37：A-B 循环区间（秒；b<=0 未启用）
+    std::atomic<double> loop_a_{-1.0}, loop_b_{-1.0}; // R37/R10：A-B 循环区间（秒；跨线程读写，原子）
     // R46：响度归一化（loudnorm；开/关 + 目标响度 LUFS，-30~0）
     std::atomic<bool> loudnorm_{false};
     std::atomic<int> loudnormI_{-16}; // EBU R128 常见目标：-16（流媒体）/ -23（广播）
@@ -259,9 +262,14 @@ private:
     std::atomic<int> eqPreset_{0};
     std::atomic<int> eqGains_[10] = {}; // {} 值初始化：atomic<int> 全部置 0（C++17 起合法）
     std::atomic<bool> eq_req_{false};
-    int width_ = 0, height_ = 0;
-    double fps_ = 25.0;
-    double duration_sec_ = 0.0;
+    // R10：这些字段 GUI 读、解码/读包线程写。原为裸 int/double（R6 挂账"形式竞争"），
+    // 分辨率切换时 GUI 可能读到半新值（宽新高低 → 控件按错误宽高比布局）。
+    std::atomic<int> width_{0}, height_{0};
+    std::atomic<double> fps_{25.0};
+    std::atomic<double> duration_sec_{0.0};
+    // R10：容器起点（秒）。.ts/MPEG-PS 等 start_time>0 的片源，所有 PTS 都带这个偏移；
+    // 对外一律用"文件内时间"（= 原始 pts - start_time_），否则进度/时长/字幕/拖动整体偏移
+    std::atomic<double> start_time_sec_{0.0};
 
     AVFrame* vframe_ = nullptr;
     AVFrame* rgb_frame_ = nullptr;
@@ -296,6 +304,10 @@ private:
     std::atomic<float> speed_req_{0.f};
     // H3：IO 中断标志，open() 起始置 false、stop() 起始置 true，供 interrupt_callback 读取
     std::atomic<bool> io_abort_{false};
+    // R10：seek 打断标志——seek() 置位后，阻塞在 av_read_frame 的读包线程会收到
+    // AVERROR_EXIT；读包循环识别"这是自己人要 seek"而非断流，回循环头消费请求。
+    // 没有它，网络卡顿/慢盘时拖动最长要等 rw_timeout（15s）才生效（R7 挂账 P3）
+    std::atomic<bool> io_wake_{false};
     // 读流错误（非 EOF）标志：demux 重试耗尽后置位，连播前上层可查，避免网络抖动误跳下一集
     std::atomic<bool> io_error_{false};
     // R11：flush 请求——FFmpeg 契约要求同一 AVCodecContext 的所有操作（含
@@ -306,6 +318,9 @@ private:
     // EOF 只通知一次（audio_loop 尾部的缓冲播空等待期间可能被重复检查）；
     // 复用同一实例换片时必须在 open() 里重新武装，否则第二集之后再也不会触发连播
     std::atomic<bool> eof_fired_{false};
+    // R10：打开世代号（每次 open 自增）。EOF 回调把当前号一起排队，GUI 执行前
+    // 比对；用户已 seek/换片则丢弃（R7 挂账：EOF 排队与 seek 重开竞态）
+    std::atomic<uint64_t> generation_{0};
     std::mutex pause_mu_;
     std::condition_variable pause_cv_;
 
@@ -313,7 +328,7 @@ private:
     EofCallback eof_cb_;
     SubtitleCallback sub_cb_;
     YuvCallback yuv_cb_;
-    bool is_open_ = false;
+    std::atomic<bool> is_open_{false};
 };
 
 } // namespace core

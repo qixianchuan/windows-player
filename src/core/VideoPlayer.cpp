@@ -52,7 +52,11 @@ bool VideoPlayer::open(const std::string& path, std::string* err,
                        int audioPref, int subPref)
 {
     stop(); // 可复用：先清掉上一次的解码资源
+    // R10：世代号在 stop() 之后自增——stop 期间旧解码线程可能已经排了一条 EOF
+    // 通知，它带的是旧号；本次 open 完成后桥接层比对即可丢弃（R7 挂账竞态）
+    generation_.fetch_add(1);
     io_abort_.store(false); // 复位停机中断标志，允许本次 open/读包阻塞推进
+    io_wake_.store(false);  // 复位上一次 seek 可能遗留的打断标志
 
     auto fail = [&](const std::string& msg) {
         if (err) *err = msg;
@@ -87,9 +91,17 @@ bool VideoPlayer::open(const std::string& path, std::string* err,
         return fail("avformat_find_stream_info: " + err_str(ret));
 
     // 探测期间读掉的包（默认 max_analyze_duration≈5s）在 seekable 输入下不回放，
-    // 从头重读补回，否则文件开头几秒的字幕/数据流包会永久丢失
+    // 从头重读补回，否则文件开头几秒的字幕/数据流包会永久丢失。
+    // R10 实测：av_seek_frame/avformat_seek_file 在 stream_index=-1 时用的是
+    // **0 基**时间轴（内部自己加 start_time）。这里传 start_time 会多跳一个偏移
+    // （t_ts_offset.ts 传 1.44 直接吞掉开头 1s），所以回卷与 seek 都必须传 0 基。
     if (av_seek_frame(fmt_, -1, 0, AVSEEK_FLAG_BACKWARD) < 0)
         avio_seek(fmt_->pb, 0, SEEK_SET);
+    const int64_t start_ts = fmt_->start_time != AV_NOPTS_VALUE ? fmt_->start_time : 0;
+    start_time_sec_.store((double)start_ts / (double)AV_TIME_BASE);
+    if (start_ts != 0)
+        fprintf(stderr, "[timeline] 容器起点 %.3fs（后续 PTS/进度/seek 均归零到文件内时间）\n",
+                (double)start_ts / (double)AV_TIME_BASE);
 
     // ---- 视频流（必需）----
     video_stream_ = av_find_best_stream(fmt_, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0);
@@ -243,7 +255,7 @@ bool VideoPlayer::open(const std::string& path, std::string* err,
     if (!vframe_ || !rgb_frame_)
         return fail("视频帧分配失败（内存不足？）");
     // 尺寸乘法用 size_t：4K(3840×2160×3) 已在 int 边界附近，再乘高会溢出成负数
-    rgb_buf_ = (uint8_t*)av_malloc((size_t)width_ * (size_t)height_ * 3u);
+    rgb_buf_ = (uint8_t*)av_malloc((size_t)width_.load() * (size_t)height_.load() * 3u);
     if (!rgb_buf_)
         return fail("RGB 缓冲分配失败（内存不足？）");
     if (av_image_fill_arrays(rgb_frame_->data, rgb_frame_->linesize, rgb_buf_,
@@ -438,6 +450,13 @@ void VideoPlayer::demux_loop()
 
         const int rret = av_read_frame(fmt_, pkt);
         if (rret < 0) {
+            // R10：seek 打断——io_wake_ 是"自己人"标记，不能当断流记 io_error_，
+            // 回循环头消费 seek_req_ 才是正确出口（AVERROR_EXIT 也可能是 stop 所致，
+            // 那种情况 running_ 已为 false，落到下面的通用错误分支后随循环退出）
+            if (rret == AVERROR_EXIT && running_ && io_wake_.exchange(false)) {
+                fprintf(stderr, "[demux] seek 打断阻塞读包，转去执行定位\n");
+                continue;
+            }
             if (rret == AVERROR_EOF)
                 break; // 真播完：放 EOF 哨兵后收工
             // 可重试的瞬时错误（网络抖动/超时）：短睡后退避重试，
@@ -577,7 +596,8 @@ void VideoPlayer::handle_audio_frame(AVFrame* aframe)
 
     const double pts = aframe->pts == AV_NOPTS_VALUE
         ? -1.0
-        : av_q2d(fmt_->streams[audio_stream_]->time_base) * aframe->pts;
+        : av_q2d(fmt_->streams[audio_stream_]->time_base) * aframe->pts
+              - start_time_sec_.load();
 
     // speed≠1：走 atempo 滤镜链（变速不变调），图内输出 S16 交错、采样率不变
     if (tempo_.valid()) {
@@ -632,9 +652,13 @@ void VideoPlayer::handle_audio_frame(AVFrame* aframe)
 //（video_loop 按帧时长自行定速）→ A-B 循环在无音轨素材上完全失效，UI 却照常显示"循环中"
 void VideoPlayer::maybeLoopBack()
 {
-    if (loop_b_ > loop_a_ && loop_a_ >= 0 && running_) {
-        if (position_sec_.load() >= loop_b_)
-            seek(loop_a_); // 复用内核 seek（清队列+刷解码器），PTS 落回区间内
+    // R10：区间由 GUI 线程写、两个解码线程读，先各取一次快照再比较——
+    // 逐字段读原子量会让 a/b 来自两个不同世代（改区间瞬间可能误触发）
+    const double a = loop_a_.load();
+    const double b = loop_b_.load();
+    if (b > a && a >= 0 && running_) {
+        if (position_sec_.load() >= b)
+            seek(a); // 复用内核 seek（清队列+刷解码器），PTS 落回区间内
     }
 }
 
@@ -670,22 +694,22 @@ enum AVPixelFormat VideoPlayer::get_hw_format(AVCodecContext* ctx, const enum AV
 }
 
 // H3：AVIO 中断回调——返回非 0 使阻塞中的 avio/avformat 调用立即返回 AVERROR_EXIT。
-// 仅在 stop() 期间（io_abort_=true）触发；open/正常播放期间 io_abort_=false，不干预
+// stop() 期间 io_abort_=true；seek() 期间 io_wake_=true（读包线程据此区分拖动与断流）
 int VideoPlayer::io_interrupt(void* opaque)
 {
     auto* self = static_cast<VideoPlayer*>(opaque);
-    return self->io_abort_.load() ? 1 : 0;
+    return (self->io_abort_.load() || self->io_wake_.load()) ? 1 : 0;
 }
 
 // 帧尺寸变化（转码不规整文件/流内分辨率切换）时重建 RGB 缓冲与两条惰性 sws 链。
 // open 时按容器探测尺寸建好，中途变化不重建就会 sws 越界写/旧尺寸缓冲上屏花屏
 void VideoPlayer::rebuild_video_buffers()
 {
-    fprintf(stderr, "[video] 帧尺寸变化 → %dx%d，重建缓冲/缩放链\n", width_, height_);
+    fprintf(stderr, "[video] 帧尺寸变化 → %dx%d，重建缓冲/缩放链\n", width_.load(), height_.load());
     if (rgb_buf_) { av_free(rgb_buf_); rgb_buf_ = nullptr; }
-    rgb_buf_ = (uint8_t*)av_malloc((size_t)width_ * (size_t)height_ * 3u);
+    rgb_buf_ = (uint8_t*)av_malloc((size_t)width_.load() * (size_t)height_.load() * 3u);
     if (!rgb_buf_) {
-        fprintf(stderr, "[video] %dx%d RGB 缓冲分配失败，本次重建放弃\n", width_, height_);
+        fprintf(stderr, "[video] %dx%d RGB 缓冲分配失败，本次重建放弃\n", width_.load(), height_.load());
         // R7：必须让 rgb_frame_ 的 data 失效。原实现只跳过"重新绑定"，rgb_frame_->data
         // 仍指向刚 free 的旧缓冲 → 下方若重建了 sws_，下一帧 sws_scale 会把新尺寸画面
         // 写进已释放内存（堆破坏 0xC0000374），frame_cb_ 还会收到 nullptr
@@ -706,7 +730,7 @@ void VideoPlayer::rebuild_video_buffers()
                               width_, height_, AV_PIX_FMT_RGB24,
                               SWS_BILINEAR, nullptr, nullptr, nullptr);
     if (!sws_)
-        fprintf(stderr, "[video] %dx%d 重建 sws 失败，本片后续走 YUV 路径\n", width_, height_);
+        fprintf(stderr, "[video] %dx%d 重建 sws 失败，本片后续走 YUV 路径\n", width_.load(), height_.load());
     if (hw_sws_) { sws_freeContext(hw_sws_); hw_sws_ = nullptr; }
     if (hw_yuv_frame_) av_frame_free(&hw_yuv_frame_);
     if (yuv_sws_ && yuv_sws_ != (SwsContext*)-1) sws_freeContext(yuv_sws_);
@@ -716,9 +740,13 @@ void VideoPlayer::rebuild_video_buffers()
 
 void VideoPlayer::video_loop()
 {
-    const double frame_dur = 1.0 / fps_;
+    const double frame_dur = 1.0 / fps_.load();
     // 同步阈值（ffplay 同款思路）：落后超过 kDropThreshold 才丢帧，超前则等待
     constexpr double kDropThreshold = 0.10; // 100ms ≈ 25fps 下 2.5 帧，容忍轻微抖动
+    // R10：EOF 冲刷态。队列出现 EOF 哨兵后不再退出线程，而是 send_packet(nullptr)
+    // 让解码器吐出多线程/重排缓存里的尾帧；这些帧跳过时钟等待与"落后就丢"，
+    // 否则音频时钟已经走到片尾，尾帧会被整批丢掉（等于没 drain）
+    bool draining = false;
 
     while (running_) {
         {
@@ -733,28 +761,43 @@ void VideoPlayer::video_loop()
         if (vflush_req_.exchange(false))
             avcodec_flush_buffers(vcodec_); // R11：本线程内 flush（契约串行）
 
-        AVPacket* pkt = vq_.pop();
-        if (!pkt) {
-            // R7：无音频轨时 EOF 通知没有别的出口（audio_loop 不会启动）——
-            // 有音轨时必须由 audio_loop 在缓冲播空后通知，这里不能抢先
-            if (audio_stream_ < 0)
-                notifyEofOnce("video-only");
-            break; // EOF
+        AVPacket* pkt = nullptr;
+        if (!draining) {
+            pkt = vq_.pop();
+            if (!pkt) {
+                // R10：EOF 不再直接 break。每个文件结尾丢 thread_count 帧的根因是
+                // 解码器（尤其多线程软解）还缓存着未吐出的帧，必须 send nullptr 冲刷。
+                avcodec_send_packet(vcodec_, nullptr);
+                draining = true;
+                fprintf(stderr, "[video] EOF drain：冲刷解码器尾帧\n");
+            }
         }
-        if (avcodec_send_packet(vcodec_, pkt) < 0) {
+        if (!draining) {
+            if (avcodec_send_packet(vcodec_, pkt) < 0) {
+                av_packet_free(&pkt);
+                continue;
+            }
             av_packet_free(&pkt);
-            continue;
         }
-        av_packet_free(&pkt);
 
         while (running_) {
             int ret = avcodec_receive_frame(vcodec_, vframe_);
-            if (ret == AVERROR(EAGAIN) || ret == AVERROR_EOF)
+            if (ret == AVERROR(EAGAIN) || ret == AVERROR_EOF) {
+                if (draining) {
+                    // R7：无音频轨时 EOF 通知没有别的出口（audio_loop 不会启动）——
+                    // 有音轨时必须由 audio_loop 在缓冲播空后通知，这里不能抢先
+                    if (audio_stream_ < 0)
+                        notifyEofOnce("video-only");
+                    return; // 尾帧已全部上屏
+                }
                 break;
+            }
             if (ret < 0) {
                 // 瞬时解码错误（损坏流常见）：丢帧续播而非杀线程——
                 // 旧实现 goto done 后 demux 会永久阻塞在满队列上，整条管线假死
                 video_dropped_.fetch_add(1);
+                if (draining)
+                    break; // 冲刷态不再重试，交给循环尾统一收口
                 continue;
             }
 
@@ -767,19 +810,23 @@ void VideoPlayer::video_loop()
             }
 
             const AVStream* st = fmt_->streams[video_stream_];
+            // R10：减去容器起点——.ts 的 PTS 从 1.44s 起，不归零会让进度条从 1.44 开始、
+            // 首帧被误判"已播 1.4s"而在 seek/续播时整体偏
             const double pts = vframe_->pts == AV_NOPTS_VALUE
                 ? position_sec_.load()
-                : av_q2d(st->time_base) * vframe_->pts;
-            position_sec_.store(pts);
+                : av_q2d(st->time_base) * vframe_->pts - start_time_sec_.load();
+            // 有音轨时 position 由音频主时钟推进；drain 尾帧不能把进度条提前拽到片尾
+            if (audio_stream_ < 0 || !draining)
+                position_sec_.store(pts);
             // R7：无音轨时没有音频时钟推进点，A-B 回跳必须在这里判（有音轨时由
             // handle_audio_frame 统一判，避免两处重复触发 seek）
-            if (audio_stream_ < 0)
+            if (!draining && audio_stream_ < 0)
                 maybeLoopBack();
 
             // 音频主时钟同步：视频帧 pts 对齐 audio clock（单步时直接上屏不等时钟）。
             // R58：audio_delay 只作用于这一处比较——画面相对音频平移（正=画面提前等音频），
             // position/进度条不受影响（clock() 本身不改，改了会连累 seek/进度显示）
-            if (audio_stream_ >= 0 && !stepping) {
+            if (!draining && audio_stream_ >= 0 && !stepping) {
                 double ac = audio_.clock() - audio_delay_.load();
                 if (ac >= 0) {
                     const double diff = pts - ac; // >0 视频超前（该等），<0 落后（该追/丢）
@@ -806,7 +853,7 @@ void VideoPlayer::video_loop()
                     // 音频时钟暂不可用（启动瞬间）：退化为按帧率定时
                     std::this_thread::sleep_for(std::chrono::duration<double>(frame_dur));
                 }
-            } else if (!stepping) {
+            } else if (!draining && !stepping) {
                 // 无音轨文件：M1 行为按帧率，倍速因子参与（R6）
                 std::this_thread::sleep_for(
                     std::chrono::duration<double>(frame_dur / video_speed_.load()));
@@ -952,6 +999,13 @@ void VideoPlayer::video_loop()
                 }
                 last = now;
             }
+        }
+
+        // R10：drain 态从 receive 循环出来（解码器报错或线程被停）时收口
+        if (draining) {
+            if (running_ && audio_stream_ < 0)
+                notifyEofOnce("video-only");
+            return;
         }
     }
 
@@ -1226,8 +1280,9 @@ bool VideoPlayer::seek(double sec)
     if (!is_open_)
         return false;
     if (sec < 0) sec = 0;
-    if (duration_sec_ > 0 && sec > duration_sec_)
-        sec = duration_sec_;
+    const double dur = duration_sec_.load();
+    if (dur > 0 && sec > dur)
+        sec = dur;
     // R8 注：EOF 后三线程已退出、demux_done_ 置位，此后 seek 请求无人消费。
     // 管线重启由上层（PlayerController::seek）用"重开文件"方案处理——
     // 复用经过验证的 open 管线，避免线程对象重启的 join/竞态深水区
@@ -1235,13 +1290,20 @@ bool VideoPlayer::seek(double sec)
     // 主动 flush 会 bump 世代号唤醒生产者丢弃旧包、回到循环头消费 seek_req_，否则 seek 静默失效
     vq_.flush();
     aq_.flush();
+    // R10：先登记目标再立中断标志——读包线程被 AVERROR_EXIT 唤醒后会先回循环头
+    // 消费 seek_req_；顺序反了会有一个"标志已清、请求还没到"的窗口，白等下一轮
     seek_req_.store(sec);
+    // R7 挂账：原来 io_interrupt 只看 io_abort_，网络卡顿/慢盘时 av_read_frame
+    // 最长阻塞 rw_timeout（15s），拖动在此期间完全无响应。这里置 io_wake_ 让阻塞
+    // 立即返回 AVERROR_EXIT；读包循环识别为"自己人要 seek"而不是断流
+    io_wake_.store(true);
     return true;
 }
 
 // demux 线程内执行：此刻没有别的线程在读包
 void VideoPlayer::do_seek(double sec)
 {
+    io_wake_.store(false); // 本次请求已被消费；清掉打断标志，避免下一轮读包立刻误退
     // 1) 停止音频出料，清掉所有在途数据（队列里的旧 packet + 音频缓冲旧样本）
     const double prev_pos = position_sec_.load(); // 失败回跳前的位置，seek 失败时恢复
     audio_.setPaused(true);
@@ -1251,6 +1313,9 @@ void VideoPlayer::do_seek(double sec)
     // 2) 容器定位：目标时刻之前最近的关键帧（seek 前必须先清队列，
     //    否则旧 packet 会先于新位置的数据到达解码线程）
     //    max_ts 必须给 target（0 会把允许范围锁死在 ts<=0，seek 必然失败）
+    // R10：avformat_seek_file 的 -1 通道是 0 基时间轴（内部加容器起点）。
+    // 对外 API 已经归零到文件内时间，这里**不能**再补 start_time_——
+    // 实测补了会把 4.0s 的拖动送到容器 6.88s（越过 6s 片尾，seek 直接失败）
     const int64_t target = (int64_t)(sec * AV_TIME_BASE);
     if (avformat_seek_file(fmt_, -1, INT64_MIN, target, target, 0) < 0) {
         fprintf(stderr, "[seek] avformat_seek_file 失败 -> %.1fs，回跳原位置\n", sec);
@@ -1306,7 +1371,8 @@ void VideoPlayer::decodeSubtitle(AVPacket* pkt)
         return;
     }
     if (pkt->pts != AV_NOPTS_VALUE && sub.num_rects > 0) {
-        const double pts = av_q2d(st->time_base) * pkt->pts;
+        // R10：字幕 PTS 与音视频同轴，同样减去容器起点（.ts 内挂字幕否则整体晚 1.4s）
+        const double pts = av_q2d(st->time_base) * pkt->pts - start_time_sec_.load();
         const double start = pts + sub.start_display_time / 1000.0;
         // mkv 的 srt 包时长在 BlockDuration（pkt->duration），decoder 不知道时长
         double end = pts + sub.end_display_time / 1000.0;
@@ -1370,10 +1436,11 @@ std::vector<VideoPlayer::TrackInfo> VideoPlayer::chapters() const
     for (unsigned i = 0; i < fmt_->nb_chapters; ++i) {
         const AVChapter* ch = fmt_->chapters[i];
         const AVDictionaryEntry* title = av_dict_get(ch->metadata, "title", nullptr, 0);
-        const double start = ch->start * av_q2d(ch->time_base);
+        // R10：章节时间同样归零到文件内时间（QML 直接用这个秒数 seek）
+        const double start = ch->start * av_q2d(ch->time_base) - start_time_sec_.load();
         TrackInfo t;
         t.index = (int)i;
-        t.codec = std::to_string((int)(start + 0.5)); // 整秒字符串，QML 侧跳转用
+        t.codec = std::to_string((int)(std::max(0.0, start) + 0.5)); // 整秒字符串，QML 侧跳转用
         // 兜底标题用 snprintf 而非 QString：core 层约定不含任何 Qt 头
         // （历史上这里用 QString，靠 player-app 的 /FI 强制包含才编过，
         //   一旦链进不链 Qt 的目标（如 wp-core-tests）就断）
@@ -1388,7 +1455,9 @@ std::vector<VideoPlayer::TrackInfo> VideoPlayer::chapters() const
 void VideoPlayer::close()
 {
     is_live_ = false; // R34：换片重置直播态
-    loop_a_ = loop_b_ = -1.0; // R37：换片重置 A-B 循环
+    loop_a_.store(-1.0); // R37：换片重置 A-B 循环
+    loop_b_.store(-1.0);
+    start_time_sec_.store(0.0); // R10：换片重置容器起点（否则下一部无偏移片源会整体提前）
     if (sws_) { sws_freeContext(sws_); sws_ = nullptr; }
     if (vframe_) { av_frame_free(&vframe_); }
     if (rgb_frame_) { av_frame_free(&rgb_frame_); }
@@ -1414,10 +1483,12 @@ void VideoPlayer::close()
     aq_.reset();
     if (fmt_) { avformat_close_input(&fmt_); }
     video_stream_ = audio_stream_ = -1;
-    width_ = height_ = 0;
-    duration_sec_ = 0.0;
+    width_.store(0);
+    height_.store(0);
+    duration_sec_.store(0.0);
     position_sec_.store(0.0);
-    is_open_ = false;
+    io_wake_.store(false);
+    is_open_.store(false);
 }
 
 } // namespace core

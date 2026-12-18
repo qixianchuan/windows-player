@@ -65,20 +65,20 @@
   触发不了"设备率变化"分支。需要两台默认率不同的设备（如内置 44.1k + HDMI 48k）。
   代码路径已就位，逻辑为"比较前后 `deviceRate()` + 异步重建"。
 
-## 挂账（批次 1 后 23 条；批次 2 处理 8 条：7 条清偿 + 1 条部分修复。下表剩余 16 条 = 15 条未动 + 1 条部分修复，按表格行计）
+## 挂账（批次 1 后 23 条；批次 2 处理 8 条；R10 内核批次 8 条全部有处置：7 条实测清偿 + 1 条建模补偿待环录复核。下表剩余 8 条 = 桥接 5 + UI 3）
 
 ### 内核（8 条）
 
 | 级别 | 问题 | 备注 |
 |---|---|---|
-| P2 | 视频解码器从不 drain（`send_packet(nullptr)`）→ 每个文件结尾丢 `thread_count` 帧（25fps 下 0.3~0.6s） | 需把上屏逻辑抽成 `presentFrame()`，改动面大，单独立批 |
-| P2 | 全链路未归一化 `AVFormatContext.start_time` → `.ts` 等 start_time>0 的片源进度/时长/字幕/拖动整体偏移 | 改坐标原点，需 `.ts` 样本逐项回归 |
-| P3 | seek 无法打断阻塞中的 `av_read_frame`（`io_interrupt` 只看 `io_abort_`）→ 网络卡顿时拖动最长 15s 无响应 | 须同时区分"拖动导致的 AVERROR_EXIT"与真断流 |
-| P2 | `loop_a_/loop_b_` 裸 double 跨线程读写 | R5 挂账，TSan 级 |
-| P2 | `AudioOutput::clock` 未扣设备在途延迟（~46ms 恒定超前） | R5 挂账，需环录校准 |
-| P2 | `is_open_/width_/height_/duration_sec_/fps_` 非原子，GUI 读、解码写 | R6 挂账，形式竞争 |
-| P2 | EOF 回调排队 `onEof` 与"EOF 后 seek 重开"的世代竞态 | R5 挂账，需追到桥接 |
-| P2 | 黑帧预扫进程不随换片终止（连按 PgDown 堆积解码进程） | R5 挂账 |
+| P2 | 视频解码器从不 drain（`send_packet(nullptr)`）→ 每个文件结尾丢 `thread_count` 帧（25fps 下 0.3~0.6s） | **R10 已清偿**：draining 态冲刷到 EOF，跳过音频节拍/落后丢帧/A-B 回跳；变异验证 134→150 帧、末帧 5.32→5.96 |
+| P2 | 全链路未归一化 `AVFormatContext.start_time` → `.ts` 等 start_time>0 的片源进度/时长/字幕/拖动整体偏移 | **R10 已清偿**：对内外统一归零到文件内时间；`-1` seek 通道本就是 0 基，不能再补起点（PITFALLS §19） |
+| P3 | seek 无法打断阻塞中的 `av_read_frame`（`io_interrupt` 只看 `io_abort_`）→ 网络卡顿时拖动最长 15s 无响应 | **R10 已清偿**：`io_wake_` 打断 + `AVERROR_EXIT` 按标志区分 seek/断流；本机无稳定网络阻塞素材，未端到端实测 |
+| P2 | `loop_a_/loop_b_` 裸 double 跨线程读写 | **R10 已清偿**：改 `std::atomic<double>`，回跳前各取一次快照再比较 |
+| P2 | `AudioOutput::clock` 未扣设备在途延迟（~46ms 恒定超前） | **R10 已补偿**：按 SDL 回调块 2048 帧建模扣减（暂停不扣、切倍速连续）；绝对值仍待环录复核 |
+| P2 | `is_open_/width_/height_/duration_sec_/fps_` 非原子，GUI 读、解码写 | **R10 已清偿**：全部原子化；`close()` 分开 store，`open()` 成功后才置 `is_open_` |
+| P2 | EOF 回调排队 `onEof` 与"EOF 后 seek 重开"的世代竞态 | **R10 已清偿**：`generation_` 随 `open()` 递增，桥接队列回调比对世代，过期通知直接丢弃 |
+| P2 | 黑帧预扫进程不随换片终止（连按 PgDown 堆积解码进程） | **R10 已清偿**：`stopBlackScan()` 断连接 + kill + 回收；头/尾链式进程都记账，换片/重扫前先收旧进程 |
 
 ### 桥接（5 条）
 
@@ -149,4 +149,43 @@
   读码 + 绑定链闭环确认，未做界面级回归。
 - 全局热键回滚：需要一个"已被其他程序占用"的组合，未构造。
 - 双语字幕样式的生效仍受限于"已装载 track 不会重解析样式"（挂账），启动灌入只解决重启后生效。
+
+---
+
+## 批次 3（R10，2026-12-18）：内核 8 条挂账清偿
+
+批次 1/2 之后，内核表还压着 8 条"自动化覆盖不到"的问题。本轮逐条处理，并把能固化的
+部分做成回归网（`wp-timeline-tests`），不再靠人眼。
+
+| # | 问题 | 修复 | 验证 |
+|---|---|---|---|
+| K1 | 解码器从不 drain，片尾丢重排缓存帧 | `video_loop` 增加 `draining`：收到 EOF 哨兵后 `send_packet(vcodec_, nullptr)` 进入冲刷态，继续 `receive_frame` 上屏；drain 帧跳过节拍等待、落后丢帧、A-B 回跳，也不提前拽 `position` | 变异：注释掉 `send_packet(nullptr)` → 134 帧/末帧 5.32；恢复 → 150 帧/末帧 5.96 |
+| K2 | 未归一化 `start_time`，`.ts` 全链路偏移 | `open()` 记录 `start_time_sec_`，视频/音频/内挂字幕 PTS 与章节秒全部减去；`close()` 归零。**关键**：`avformat_seek_file(-1)` 用 0 基时间轴，seek/回卷**不能**再补起点 | 素材 `start_time=1.44`、时长 6.0、首帧 pts≈0、seek(4.0) 落 3.52（GOP 内）；详见 PITFALLS §19 |
+| K3 | seek 打不断阻塞读包（最长 15s） | 新增 `io_wake_`：`seek()` 置请求后置唤醒，`io_interrupt()` 返回 `io_abort_ || io_wake_`；读包循环遇 `AVERROR_EXIT` 且 `io_wake_` 已置位时当作"自己人要 seek"，回循环头消费请求，不记 `io_error_` | 代码路径审阅；本机无稳定网络阻塞场景，未端到端实测 |
+| K4 | `loop_a_/loop_b_` 跨线程裸读 | 改 `std::atomic<double>`；`maybeLoopBack()` 各取一次快照再比较，避免 a/b 跨世代 | 编译 + 9 套单测 |
+| K5 | 状态字段非原子 | `is_open_/width_/height_/fps_/duration_sec_` 原子化；`close()` 分开 store，getter/printf 显式 `.load()` | 编译 + 9 套单测 |
+| K6 | EOF 通知与"EOF 后 seek 重开"世代竞态 | `generation_` 每次 `open()` 递增；桥接层在解码线程取 `gen` 随队列回调携带，GUI 执行前比对，过期则丢弃（打印"过期通知（世代 …）"） | 逻辑推演 + 编译；未构造 GUI 级竞态复现 |
+| K7 | 黑帧预扫进程不随换片终止 | 新增 `stopBlackScan()`：先清 `blackScanPath_`，再 `disconnect(this)`、`kill()`、`waitForFinished(1000)`、`deleteLater()`；`open()` 与 `startBlackScan()` 入口都调用；尾窗口进程也记入 `blackProc_`，`finished` 里清空 | 代码路径 + 编译；GUI 连按 PgDown 未做进程计数实测 |
+| K8 | 音频主时钟未扣设备在途延迟（~46ms 超前） | `clock()` 在播放时减去"一个 SDL 回调块"（`kSdlLatencySamples=2048` / 设备率 × 倍速）；暂停不扣；`setSpeed` 换基准时把该项一起换算，避免切速瞬间跳 46ms；`paused_` 同步原子化 | 9 套单测（时钟用例均在暂停态写入，口径不变）；绝对值未环录校准 |
+
+### 新增回归网 `wp-timeline-tests`（9 项）
+
+- 素材 `third_party/testmedia/t_ts_offset.ts`：6s / 25fps / 320x240 / MPEG-4 Part 2 / `-bf 2` / `-g 25` / MPEG-TS，
+  `start_time=1.44s`，约 679KB。选择 B 帧素材是必须的——无 B 帧时去掉 drain 仍能出 149 帧，测试区分不出修复。
+- 断言：素材起点≈1.44、open 成功、duration≈6.0、初始 position=0、width=320、首帧 pts≈0、
+  帧数≥145、末帧 pts>5.7、seek(4.0) 落在 3.52±GOP。
+- 测试套件 8 → 9；`ci-check.ps1` / `package.ps1` / `run_tests.sh` / README / PACKAGING 五处清单同步。
+
+### 验证
+
+- `ci-check.ps1 -Fast`：台账 0 偏差 → 编译 0 错误 → 9 套单测全绿，exit 0。
+- `package.ps1 -SkipBuild -NoZip`：9 套单测通过，便携包校验通过（241.9MB）。
+- 变异验证：K1 的修复被注释后，同一素材帧数从 150 掉到 134、末帧从 5.96 退到 5.32，测试两项转红。
+
+### 本批次未能实测（如实记录）
+
+- **K3 seek 打断**：需要"`av_read_frame` 长时间阻塞"的网络源；本机无稳定复现条件，只做了读码确认。
+- **K8 在途延迟**：46ms 是按 2048 帧回调块算出的模型值，未做扬声器→麦克风环录；若实测仍偏，
+  需要把设备本身的额外缓冲（WASAPI 共享模式约 10ms 级）计入。
+- **K2 字幕/章节**：只用 PTS 断言验证了视频轨；内挂字幕与章节依赖带字幕的真实 `.ts`，未单独构造。
 

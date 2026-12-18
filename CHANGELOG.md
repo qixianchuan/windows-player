@@ -5,6 +5,34 @@
 
 ## [Unreleased]
 
+### 修复 —— 内核挂账清偿（R10，2026-12-18）
+
+把 R7 内核表压着的 8 条"自动化覆盖不到"的问题逐条处理，并把时间轴部分固化成回归网。
+
+- **片尾不再丢帧**：`video_loop` 增加 `draining` 态。队列出现 EOF 哨兵后不再直接退出，
+  而是 `avcodec_send_packet(vcodec_, nullptr)` 进入冲刷态，把解码线程/重排缓存里的尾帧
+  全部上屏；drain 帧跳过音频节拍等待、落后丢帧和 A-B 回跳。B 帧素材实测 150 帧、末帧 5.96s
+  （修复前 134 帧、5.32s）。
+- **`.ts` 时间轴归一化**：`open()` 记录容器 `start_time`，视频/音频/内挂字幕 PTS 与章节秒
+  统一减去；对外 API 一律是"文件内时间"。关键结论：`avformat_seek_file(..., -1, ...)`
+  的 `-1` 通道本就是 0 基（FFmpeg 内部自动加 `start_time`），seek 目标再加一次会让
+  4.0s 的拖动越过 6s 片尾而失败——这条已写进 PITFALLS §19。
+- **seek 可打断阻塞读包**：新增 `io_wake_` 原子标志，`io_interrupt()` 同时看 `io_abort_`
+  与 `io_wake_`；读包循环把"自己人 seek"导致的 `AVERROR_EXIT` 与真断流区分开，不再误记
+  `io_error_`，拖动不必等满 15s 的 `rw_timeout`。
+- **A-B 循环与状态字段原子化**：`loop_a_/loop_b_`、`is_open_/width_/height_/fps_/duration_sec_`
+  全部改原子；回跳前各取一次快照，`close()` 分开 store。
+- **EOF 世代竞态**：`generation_` 随每次 `open()` 递增。桥接层在解码线程取世代号随队列
+  回调携带，GUI 执行前比对，过期通知直接丢弃——EOF 后立刻 seek 重开，不会再被旧通知
+  误判"播完"而跳下一集。
+- **黑帧预扫进程随换片终止**：新增 `stopBlackScan()`（断连接 → kill → 回收），`open()` 与
+  `startBlackScan()` 入口都先收旧进程；尾窗口链式进程也记入 `blackProc_`，连按 PgDown
+  不再堆积 ffmpeg。
+- **音频时钟扣在途延迟**：`clock()` 播放时减去一个 SDL 回调块（2048 帧 / 设备率 × 倍速，
+  44.1kHz 约 46ms）；暂停不扣，切倍速时基准同步换算。绝对值仍待环录校准。
+- **新增 `wp-timeline-tests`（9 项）**：素材 `t_ts_offset.ts`（6s / 25fps / B 帧 / MPEG-TS /
+  `start_time=1.44s`），覆盖起点归一化、首帧 pts、drain 到尾、0 基 seek。测试套件 8 → 9。
+
 ### 新增 —— 门禁加固（R9，2026-12-18）
 
 - **新增 `wp-color-tests`：把 R8 的 HDR P0 变成回归网**。此前 shader 的传递函数在仓库里

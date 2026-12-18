@@ -268,6 +268,27 @@ if(TARGET SDL2::SDL2)
     target_link_libraries(wp-core-tests PRIVATE SDL2::SDL2)
 endif()
 
+# ---------- wp-timeline-tests：容器起点归一化 + EOF drain（R10） ----------
+# 用 third_party/testmedia/t_ts_offset.ts（start_time=1.44s）验证：
+#   1) 对外 position/duration/seek 全部归零到文件内时间
+#   2) 视频解码器 EOF send nullptr 后尾帧全部上屏（原先每个文件丢 thread_count 帧）
+# 素材无音轨，不需要声卡；但 VideoPlayer 链了 AudioOutput，仍要 SDL2。
+if(TARGET SDL2::SDL2 AND TARGET ffmpeg::ffmpeg)
+    add_executable(wp-timeline-tests EXCLUDE_FROM_ALL
+        tests/test_timeline.cpp
+        src/core/VideoPlayer.cpp
+        src/core/AudioOutput.cpp
+        src/core/AudioConfig.cpp
+        src/core/AudioTempo.cpp
+    )
+    target_include_directories(wp-timeline-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_compile_options(wp-timeline-tests PRIVATE /utf-8)
+    target_compile_definitions(wp-timeline-tests PRIVATE
+        __STDC_CONSTANT_MACROS __STDC_LIMIT_MACROS
+        WP_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+    target_link_libraries(wp-timeline-tests PRIVATE SDL2::SDL2 ffmpeg::ffmpeg)
+endif()
+
 # ---------- wp-audio-tests：音频输出纯逻辑单测（R27）——零依赖 ----------
 # 被测的是 AudioConfig 的纯逻辑（采样率解析/是否重采样/重采样器解析/设备名匹配）。
 # 真实 SDL 设备枚举与切换由 wp-core-tests 与端到端冒烟负责
