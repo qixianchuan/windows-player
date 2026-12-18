@@ -2,12 +2,13 @@
 
 Windows 本地视频播放器，**C++20 + Qt(QML) + FFmpeg 自研内核**，学习优先项目——解码、音视频同步、渲染、多线程全部自己写，Qt 只做界面层。
 
-**当前版本 1.7.2**（2026-10-05）—— **第五轮 review 修复版，建议从 1.7.x 直接升级**。
+**当前版本 1.7.2**（2026-10-05 发布）—— 第五轮 review 修复版；R6~R8 的修复已进主干，**尚未发版**。
 1.7.1 修掉了 1.7.0 自身的 4 个 P0 级启动故障；1.7.2 专攻**失败路径与音频时钟
 一致性**：倍速切换/大幅 seek 后的画面冻结、损坏文件导致的管线假死、无音频
 设备时视频也打不开、换片后旧弹幕重放、改键绑不上组合键、媒体库抽屉吞按键等
-12 项 P1。功能清单见 [CHANGELOG](CHANGELOG.md)，本轮清单见
-[docs/REVIEW-R5.md](docs/REVIEW-R5.md)，迭代历史见 [docs/PLAN.md](docs/PLAN.md)
+12 项 P1。最新一轮 R8 修掉 HDR 传递函数 2 个 P0（PQ 全白 / HLG 发灰）。
+功能清单见 [CHANGELOG](CHANGELOG.md)，最新一轮清单见
+[docs/REVIEW-R8.md](docs/REVIEW-R8.md)，迭代历史见 [docs/PLAN.md](docs/PLAN.md)
 
 ## 文档导航
 
@@ -98,6 +99,9 @@ powershell -ExecutionPolicy Bypass -File scripts\ci-check.ps1
 | R85~R89 | 字幕样式预设 / 章节导航 / F1 快捷键提示卡 / 窗口按屏记忆 / 1.7 发布 | ✅ |
 | 第四轮 review | 全量 code review 28 项修复（含 4 个启动即退的 P0）· 退出期堆损坏根因 · 构建后自动部署 Qt 运行时 · 打包脚本重写 · `ci-check.ps1` 门禁 | ✅ |
 | 第五轮 review | 失败路径与音频时钟一致性专项：12 项 P1（切速/seek 冻结、管线假死、无声降级、弹幕重放、改键组合键、抽屉吞键等）· [清单](docs/REVIEW-R5.md) | ✅ |
+| 第六轮 review | 资源生命周期与跨片/跨会话残留专项：5 项 P1 + 3 项 P2（硬解下载缓冲未分配、滤镜图跨片失效、GPU 字幕残留等）· [清单](docs/REVIEW-R6.md) | ✅ |
+| 第七轮 review | 执行路径盲区与门禁假绿：批次 1 13 条（9 P1 + 4 P2）+ 批次 2 8 条 P2；批次 2 后仍挂 16 条（15 未动 + 1 部分修复）· [清单](docs/REVIEW-R7.md) | ✅ |
+| 第八轮 review | HDR 传递函数专项：2 项 P0（PQ 全白 / HLG 发灰）+ 6 P1 + 19 项 P2/P3（含 2 条文档），共 27 条 · [清单](docs/REVIEW-R8.md) | ✅ |
 
 ## 技术栈
 
@@ -127,7 +131,7 @@ windows-player/
 ├── src/bridge/             # 桥接层：PlayerController / VideoRhiItem(GPU YUV)
 │                           #   DanmakuClient(弹幕) / MediaLibrary(媒体库) / UpdateChecker
 ├── src/tools/probe.cpp     # 流信息查看工具
-├── tests/                  # 单元测试（wp-core-tests / wp-srt-tests）
+├── tests/                  # 7 套单元测试（core / audio / packet / tempo / srt / ass / danmaku）
 ├── scripts/                # ci-check.ps1(门禁) fetch-deps.ps1(依赖) package.ps1(打包) installer.iss(安装包) + soak/泄漏体检 runner
 ├── docs/                   # 本目录：用户手册 / 调试手册 / 踩坑集 / 架构 / 规划 / soak
 └── third_party/            # FFmpeg / Qt / SDL2 开发包 + 复现用测试素材（不入库）

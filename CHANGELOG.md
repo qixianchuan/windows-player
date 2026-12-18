@@ -5,7 +5,16 @@
 
 ## [Unreleased]
 
-### 修复 —— 第八轮 review（REVIEW-R8）
+### 文档 —— 台账口径对齐（2026-12-18）
+
+- README 版本头与迭代表补齐 R6~R8 三轮 review；`tests/` 目录说明从 2 套改为 7 套。
+- `REVIEW-R8` 补计数口径：27 条 = 2 P0 + 6 P1 + 10 P2 + 9 P3（25 条代码/构建 + 2 条文档），
+  P3 拆成 #17~#25 逐条编号；提交信息里的"17 项 P2/P3"按代码/构建计（10 + 7）。
+- `REVIEW-R7` 挂账计数改为按表格行计：剩余 16 条 = 15 条未动 + 1 条部分修复（内核 8 / 桥接 5 / UI 3）。
+- `docs/PACKAGING.md` 打包流程里的"6 个单元测试套件"改 7 个；`USER-GUIDE` 便携包示例版本 1.7.1 → 1.7.2。
+- `PLAN.md` 补 R4~R8 review 轮次索引；CHANGELOG 把 R7 批次 1/批次 2、R90 挂账清偿、R6 拆成独立小节。
+
+### 修复 —— 第八轮 review（REVIEW-R8，27 条：2 P0 + 6 P1 + 10 P2 + 9 P3）
 
 - **HDR 传递函数写错：PQ 全白、HLG 发灰（P0）**。`yuv.frag` 的 `pqToLinear` 分母写成
   `c3*(c1-p)` 且夹了下界 `1e-6`——只要亮度超过约 0.1 nits（即几乎所有可见像素）分母就趋零，
@@ -67,7 +76,7 @@
 - 新增 [docs/REVIEW-R8.md](docs/REVIEW-R8.md)；README / `ci-check.ps1` 的"6 个测试套件"改 7 个；
   `docs/PACKAGING.md` §9.1/§9.4 的 `-File … -Only`（实测 exit 3）改 `-Command`。
 
-### 修复 —— 第七轮 review（REVIEW-R7，批次 1/2）
+### 修复 —— 第七轮 review 批次 1（REVIEW-R7 #1–#13，9 P1 + 4 P2）
 
 - **无音轨文件的 EOF 回调永不触发（P1）**。`eof_cb_` 全仓只有 `audio_loop` 尾部一处调用，
   而 `audio_loop` 只在有音频解码器时启动 —— 无音轨文件（以及"音频设备打不开 → 降级无声"）
@@ -118,6 +127,8 @@
   `-Manual` 帮助块三处都缺 R6 新增的第 7 个目标 → 发版门禁永不覆盖 tempo 守卫。
   三处补齐，文案改为按数量输出。来源：REVIEW-R7 #13。
 
+### 修复 —— 第七轮 review 批次 2（REVIEW-R7 #14–#21，8 项 P2）
+
 - **弹幕到末尾后回退 seek 永不重扫（P2）**。回退 `while` 被 `dmIdx_ < list.size()` 挡住，
   播过最后一条后索引已等于 size，再往回拖整片无弹幕（状态栏仍显示"已加载 N 条"）。
   去掉外层判断，只留 `while` 判据。来源：REVIEW-R7 #14。
@@ -144,6 +155,8 @@
   实测：耳机 39.4ms（总 316.8）、ToDesk 68.1ms（总 120.9），缓冲减少量与开新耗时吻合
   （277ms ↔ −0.28s、53ms ↔ −0.05s），underruns 增量 0。来源：REVIEW-R7 #21。
 
+### 修复 —— 第五轮挂账清偿（R90：REVIEW-R5 P2-2）
+
 - **音频设备切换失败会污染设备名（静默空操作的根因）**。`AudioOutput` 原先在规格校验
   **之前**就写 `device_name_`：一旦校验失败（驱动给的声道数与请求不一致），就留下
   "名字指向新设备、句柄仍指向旧设备"的矛盾状态。三重后果：设置页显示一个并不在用的设备；
@@ -153,6 +166,8 @@
   提交"（`commitDeviceLocked`）两步；规格校验抽成纯函数 `checkDeviceSpec()`
   （`core/AudioConfig.h`）便于单测。同时修掉 `bps_/dev_/device_rate_` 无锁写、
   而 `clock()/write()` 都持锁读的数据竞争。来源：REVIEW-R5 挂账 P2-2。
+
+### 修复 —— 第六轮 review（REVIEW-R6，8 项：5 P1 + 3 P2）
 
 - **D3D11VA 硬解下载目标从未分配缓冲 → 硬解画面黑（P1）**。`hw_sw_frame_` 只
   `av_frame_alloc` 了结构体、从未 `av_frame_get_buffer`，违反 `av_hwframe_transfer_data`

@@ -52,7 +52,7 @@
 9. **[仍挂] `writeJson` remove+rename 窗口**（应 `MoveFileExW` 真原子；同模式见 `writeBookmarks` / `MediaLibrary::save`）。
 10. **[仍挂] CMake：`wp-packet-tests`（及本轮新增的 `wp-tempo-tests`）未包进 `HAVE_FFMPEG` 条件；`windeployqt` 硬编码 `--release`**——无 FFmpeg 环境配置期会失败。
 11. **[仍挂 / 已定位根因] 开始菜单双快捷方式**——根因：`installer.iss` 的开始菜单快捷方式未写 `AppUserModel.ID`，首次启动 `ensureShortcut()` 判 AppID 不符 → 删建一次。修法：给安装器快捷方式写 AppID。
-12. **[仍挂] QML：重复 `id: ma`；性能面板死 `Timer`（`perfText.text = perfText.text` 自赋值）；播放列表抽屉双标题**。
+12. **[部分清偿] QML：重复 `id: ma`、性能面板死 `Timer`（`perfText.text = perfText.text` 自赋值）已由 R8 P3 清掉；『播放列表抽屉双标题』无修复记录，仍挂**。
 
 ### 本轮新发现（本轮未修，低优先级 / 需实测）
 - **[P2 · 内核 · 需 TSan] `is_open_` / `width_` / `height_` / `duration_sec_` / `fps_` 非原子**，GUI 线程读、解码线程写（流内分辨率变化时）——形式数据竞争，x86 实际良性，TSan 才会报。

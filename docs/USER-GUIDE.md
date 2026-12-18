@@ -28,7 +28,7 @@ build\Release\player-app.exe "D:\video\某片.mkv"
 # 2) 直接把文件/文件夹拖进窗口（拖文件夹=整目录入列并播第一集）
 # 3) 窗口内 Ctrl+O 选文件、Ctrl+U 打开网络流
 
-# 便携包（dist\windows-player-1.7.1-portable\）双击 player-app.exe 即可，无需装 Qt
+# 便携包（dist\windows-player-1.7.2-portable\）双击 player-app.exe 即可，无需装 Qt
 ```
 
 几个"东西放哪了"：

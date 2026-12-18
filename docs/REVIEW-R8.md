@@ -4,6 +4,9 @@
 再用自制片源与逐像素取样验证图形路径。所有结论都带 file:line 与可复现证据；与 R5~R7
 已修/已挂账条目重复的一律不重复计数。
 
+**计数口径**：本轮共 **27 条** = P0 2 + P1 6 + P2 10 + P3 9（25 条代码/构建 + 2 条文档）。
+提交信息里的"17 项 P2/P3"按代码/构建计（10 P2 + 7 P3），不含 2 条文档修正。
+
 ## 本轮最重要的发现：HDR 传递函数是错的（P0，两条）
 
 两个 shader 函数自 R28 引入起就写错了，而当时的验收备注是"实机观感核对留待用户"——
@@ -66,17 +69,19 @@
 | 15 | **测试空断言**：`nanSafe` 全称量化（整条丢弃时恒 true）、`CHECK(true, …)` | 先固定"必须入库"，`test_ass` 改等值断言 |
 | 16 | **`VideoPlayer.h` 用 `std::clamp` 却未 include `<algorithm>`**（单独 include 该头的 TU 编不过，实测 C2039） | 补 include |
 
-## P3
+## P3（9 条：代码/构建 7 + 文档 2）
 
-- `CMakeLists.txt`：`/FI"…"` 在 Ninja 下被原样传给 cl → C1083（实测全仓编不过）→ 拆成两参数；
-  QtGui 版本化 include 少一层 `include/`（实测路径不存在）→ 修正 + `EXISTS` 守卫；
-  `cmake --install` 注释是空承诺（全文件 0 条 `install()`，实测 exit 0 产出 0 文件）→ 改为指向 package.ps1
-- `installer.iss`：`AppVersion "1.7.1"` 硬编码（project 已是 1.7.2）→ 改 `__APP_VERSION__/__DIST_DIR__` 占位，
-  `package.ps1` 替换后校验占位符是否残留
-- `soak.ps1` / `leakcheck.ps1`：全文 0 个 `exit`、不判退出码 → 秒崩也 exit 0；补"非零退出 + 样本 <2 判失败"
-- `Main.qml`：重复 `id: ma`（→ `libTileMouse`）、死 Timer（`perfText.text = perfText.text` 自赋值）→ 删除并留单一定时器 + `triggeredOnStart`
-- `docs/PACKAGING.md` §9.1/§9.4 仍教 `-File … -Only check,build,test,smoke`（实测 exit 3）→ 改 `-Command`
-- README/ci-check 文案 "6 个单元测试套件"（实际 7 个）→ 已改；README 里重复的一行命令已删
+| # | 问题 | 修复 |
+|---|---|---|
+| 17 | **`CMakeLists.txt`：`/FI"…"` 在 Ninja 下被原样传给 cl → C1083（实测全仓编不过）** | 拆成两个参数 |
+| 18 | **`CMakeLists.txt`：QtGui 版本化 include 少一层 `include/`（实测路径不存在）** | 修正 + `EXISTS` 守卫 |
+| 19 | **`cmake --install` 注释是空承诺（全文件 0 条 `install()`，实测 exit 0 产出 0 文件）** | 改为指向 `package.ps1` |
+| 20 | **`installer.iss`：`AppVersion "1.7.1"` 硬编码（project 已是 1.7.2）** | 改 `__APP_VERSION__/__DIST_DIR__` 占位；`package.ps1` 替换后校验占位符是否残留 |
+| 21 | **`soak.ps1` / `leakcheck.ps1`：全文 0 个 `exit`、不判退出码 → 秒崩也 exit 0** | 补"非零退出 + 样本 <2 判失败" |
+| 22 | **`Main.qml`：重复 `id: ma`** | 改 `libTileMouse` |
+| 23 | **`Main.qml`：死 Timer（`perfText.text = perfText.text` 自赋值）** | 删除并留单一定时器 + `triggeredOnStart` |
+| 24 | **`docs/PACKAGING.md` §9.1/§9.4 仍教 `-File … -Only check,build,test,smoke`（实测 exit 3）** | 改 `-Command` |
+| 25 | **README/ci-check 文案"6 个单元测试套件"（实际 7 个）** | 已改；README 里重复的一行命令已删 |
 
 ## 本轮亲踩并固化
 

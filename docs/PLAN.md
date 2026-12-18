@@ -508,7 +508,7 @@
 ### R41 — 自动化测试补全 ✅ 2026-09-23
 
 - [x] 内核单测扩充（PacketQueue/JumpList/AudioTempo 边界）；QML 冒烟（能起、能开、能停）。（新增 wp-packet-tests：PacketQueue 世代计数语义回归网（R22 评审修复），7 断言全 PASS；写测试踩的坑：push 所有权移交队列（flush/close 内释放，调用方再 free 即双重释放 C0000375）、flush ≠ close（空且未关的队列上 pop 无限阻塞——正是内核 demux 退出先 close 的原因）；JumpList 是 Qt/Win32 桥接层不适合零依赖单测，跳过）
-- [x] 最小 CI 可跑集（本机脚本即可，不强制云 CI）。（scripts/run_tests.sh：构建 + 逐个运行 6 个测试目标（srt/audio/packet/core/ass/danmaku）并汇总，ALL PASS 验证通过）
+- [x] 最小 CI 可跑集（本机脚本即可，不强制云 CI）。（scripts/run_tests.sh：构建 + 逐个运行 6 个测试目标（srt/audio/packet/core/ass/danmaku；R7 起补 tempo 为 7 个）并汇总，ALL PASS 验证通过）
 - 验收：一键跑完 <5min；核心改动有回归网。
 
 ### R42 — 1.1 发布工程 + 文档收官 ✅ 2026-09-24
@@ -960,3 +960,16 @@
 
 **下一轮建议**：按原定方向推进 R90+（内容管理 / 性能自适应档位 / 精简设置页 / 1.8.0 收尾），
 但**每轮必须包含运行时冒烟验证**，避免重演"编译通过即验收通过"的盲区。
+
+### Review 轮次索引（R4~R8）
+
+| 轮次 | 日期 | 规模 | 清单 |
+|---|---|---|---|
+| 第四轮 | 2026-09-30 | 28 项修复（5 P0，其中 4 项启动即退） | 本文件上节 / PITFALLS §12~§13 |
+| 第五轮 | 2026-10-05 | 12 P1 + 5 P2 修复；13 条 P2 挂账 | [REVIEW-R5](REVIEW-R5.md) |
+| 第六轮 | 2026-10-16 | 8 项（5 P1 + 3 P2） | [REVIEW-R6](REVIEW-R6.md) |
+| 第七轮 | 2026-10-23 | 批次 1 13 条（9 P1 + 4 P2）+ 批次 2 8 条 P2；批次 2 后仍挂 16 条 | [REVIEW-R7](REVIEW-R7.md) |
+| 第八轮 | 2026-11-07 | 27 条（2 P0 + 6 P1 + 10 P2 + 9 P3） | [REVIEW-R8](REVIEW-R8.md) |
+
+> 口径：第四轮为"全量复核"，第五~八轮为增量 review；"条"按各轮 REVIEW 文档的计数口径，
+> R7 挂账按表格行计（16 行 = 15 条未动 + 1 条部分修复）。
