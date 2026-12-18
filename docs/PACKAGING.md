@@ -144,7 +144,7 @@ powershell -ExecutionPolicy Bypass -File scripts\package.ps1 -CheckOnly
   [OK] third_party\qt\6.8.3\msvc2022_64
   [OK] third_party\libass
   [OK] 环境体检通过
-  版本: 1.7.0
+  版本: 1.7.2
 
 [额外] 校验现有 build\Release 产物
   [OK] player-app.exe
@@ -177,7 +177,7 @@ powershell -ExecutionPolicy Bypass -File scripts\package.ps1
 [2/4] 构建          cmake -S . -B build -G "Visual Studio 17 2022" -A x64
                     cmake --build build --config Release
                     ├─ 自动部署 Qt 运行时（windeployqt，CMake 的 POST_BUILD 钩子）
-                    └─ 跑 7 个单元测试套件（任一失败即中止打包）
+                    └─ 跑 8 个单元测试套件（任一失败即中止打包）
 
 [3/4] 校验+组装     校验 build\Release 的 Qt 运行时完整性
                     组装 dist\windows-player-<版本>-portable\
@@ -245,7 +245,7 @@ powershell -ExecutionPolicy Bypass -File scripts\package.ps1 -SkipBuild -NoZip
 
 ```powershell
 # 快速重打测试包（不编译、不压缩、目录名标 test）
-powershell -File scripts\package.ps1 -SkipBuild -NoZip -Version 1.7.0-test
+powershell -File scripts\package.ps1 -SkipBuild -NoZip -Version 1.7.2-test
 
 # CI 预检
 powershell -File scripts\package.ps1 -CheckOnly
@@ -277,7 +277,7 @@ cmake --build build --config Release --target player-app
 # 构建 + 跑单元测试
 cmake --build build --config Release --target `
     wp-core-tests wp-srt-tests wp-audio-tests `
-    wp-packet-tests wp-ass-tests wp-danmaku-tests
+    wp-packet-tests wp-ass-tests wp-danmaku-tests wp-tempo-tests wp-color-tests
 $env:SDL_AUDIODRIVER="dummy"
 build\Release\wp-core-tests.exe
 
@@ -308,7 +308,7 @@ third_party\qt\6.8.3\msvc2022_64\bin\windeployqt.exe `
 
 ```
 dist/
-├── windows-player-1.7.0-portable/          便携目录（可直接运行）
+├── windows-player-1.7.2-portable/          便携目录（可直接运行）
 │   ├── player-app.exe                       主程序
 │   ├── README.txt                           使用说明（脚本自动生成）
 │   ├── Qt6*.dll (约 31 个)                  Qt 运行时
@@ -321,8 +321,8 @@ dist/
 │   ├── tls/                                 TLS 后端【缺则更新检查/弹幕的 HTTPS 静默失败】
 │   └── plugins/, imageformats/              其余 Qt 插件
 │
-├── windows-player-1.7.0-portable.zip        便携包压缩档（约 240 MB）
-└── windows-player-1.7.0-setup.exe           安装包（-Installer 时）
+├── windows-player-1.7.2-portable.zip        便携包压缩档（约 240 MB）
+└── windows-player-1.7.2-setup.exe           安装包（-Installer 时）
 ```
 
 ### 4.2 便携包与安装包的选择
@@ -364,7 +364,7 @@ dist/
 ### 5.1 在包目录内运行（最真实）
 
 ```powershell
-cd dist\windows-player-1.7.0-portable
+cd dist\windows-player-1.7.2-portable
 
 # 无人值守冒烟：6 秒后自动退出，退出码 0 = 正常
 $env:SDL_AUDIODRIVER="dummy"
@@ -400,7 +400,7 @@ $env:WP_SHOT="6,shot.png"        # 第 6 秒截图到 shot.png
 ```powershell
 # 临时清空 PATH 中的 Qt/FFmpeg 路径，模拟没配开发环境的机器
 $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
-cd dist\windows-player-1.7.0-portable
+cd dist\windows-player-1.7.2-portable
 $env:SDL_AUDIODRIVER="dummy"
 $env:WP_QUIT_AFTER="6"
 .\player-app.exe "D:\video\测试影片.mp4"
@@ -422,7 +422,7 @@ $cases = @(
 )
 foreach ($c in $cases) {
     $env:WP_QUIT_AFTER = "$($c.q)"
-    $p = Start-Process "dist\windows-player-1.7.0-portable\player-app.exe" `
+    $p = Start-Process "dist\windows-player-1.7.2-portable\player-app.exe" `
          -ArgumentList $c.a -NoNewWindow -Wait -PassThru
     "{0,-10} exit={1}" -f $c.n, $p.ExitCode
 }
@@ -698,7 +698,7 @@ $env:SDL_AUDIODRIVER="dummy"
 Get-ChildItem build\Release\wp-*.exe | ForEach-Object { & $_.FullName; $LASTEXITCODE }
 
 # 4) 组装便携目录
-$ver = "1.7.0"
+$ver = "1.7.2"
 $out = "dist\windows-player-$ver-portable"
 Remove-Item -Recurse -Force $out -EA SilentlyContinue
 New-Item -ItemType Directory -Force -Path $out | Out-Null
@@ -724,7 +724,7 @@ Compress-Archive -Path $out -DestinationPath "$out.zip"
 # 只保留最小运行时（去掉调试符号、多余插件）
 $out = "dist\windows-player-min-portable"
 Remove-Item -Recurse -Force $out -EA SilentlyContinue
-Copy-Item -Recurse "dist\windows-player-1.7.0-portable" $out
+Copy-Item -Recurse "dist\windows-player-1.7.2-portable" $out
 Remove-Item -Recurse -Force "$out\qml\QtQuick\Controls\FluentWinUI3"  # 没用到的样式
 Remove-Item -Recurse -Force "$out\qml\QtQuick\Controls\Imagine"
 Remove-Item -Recurse -Force "$out\qml\QtQuick\Controls\Universal"
@@ -789,14 +789,14 @@ powershell -ExecutionPolicy Bypass -File scripts\package.ps1 -SkipBuild -NoZip
 powershell -ExecutionPolicy Bypass -File scripts\package.ps1 -Installer
 
 # 打测试包
-powershell -ExecutionPolicy Bypass -File scripts\package.ps1 -SkipBuild -NoZip -Version 1.7.0-rc1
+powershell -ExecutionPolicy Bypass -File scripts\package.ps1 -SkipBuild -NoZip -Version 1.7.2-rc1
 
 # 帮助
 powershell -ExecutionPolicy Bypass -File scripts\package.ps1 -Help
 
 # 便携包冒烟
 $env:SDL_AUDIODRIVER="dummy"; $env:WP_QUIT_AFTER="6"
-.\dist\windows-player-1.7.0-portable\player-app.exe "D:\video\x.mp4"; echo $LASTEXITCODE
+.\dist\windows-player-1.7.2-portable\player-app.exe "D:\video\x.mp4"; echo $LASTEXITCODE
 ```
 
 ---

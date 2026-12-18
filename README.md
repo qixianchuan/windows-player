@@ -51,7 +51,7 @@ build\Release\player-app.exe "D:\video\某片.mkv"
 # 一次性安装提交门禁（装完每次 commit 自动跑上面这条）
 powershell -ExecutionPolicy Bypass -File scripts\install-hooks.ps1
 
-# 提交前自查（约 1 分钟：环境体检 + 编译 + 7 个单元测试）
+# 提交前自查（约 1 分钟：环境体检 + 台账守卫 + 编译 + 8 个单元测试）
 powershell -ExecutionPolicy Bypass -File scripts\ci-check.ps1 -Fast
 
 # 完整门禁（追加打包校验 + 便携包多场景冒烟）
@@ -102,6 +102,7 @@ powershell -ExecutionPolicy Bypass -File scripts\ci-check.ps1
 | 第六轮 review | 资源生命周期与跨片/跨会话残留专项：5 项 P1 + 3 项 P2（硬解下载缓冲未分配、滤镜图跨片失效、GPU 字幕残留等）· [清单](docs/REVIEW-R6.md) | ✅ |
 | 第七轮 review | 执行路径盲区与门禁假绿：批次 1 13 条（9 P1 + 4 P2）+ 批次 2 8 条 P2；批次 2 后仍挂 16 条（15 未动 + 1 部分修复）· [清单](docs/REVIEW-R7.md) | ✅ |
 | 第八轮 review | HDR 传递函数专项：2 项 P0（PQ 全白 / HLG 发灰）+ 6 P1 + 19 项 P2/P3（含 2 条文档），共 27 条 · [清单](docs/REVIEW-R8.md) | ✅ |
+| R9 门禁加固 | 把 R8 的教训变成门禁：HDR 传递函数回归网 `wp-color-tests`（无 GPU 也能跑）+ 文档台账守卫 `check-ledger.ps1` | ✅ |
 
 ## 技术栈
 
@@ -131,7 +132,7 @@ windows-player/
 ├── src/bridge/             # 桥接层：PlayerController / VideoRhiItem(GPU YUV)
 │                           #   DanmakuClient(弹幕) / MediaLibrary(媒体库) / UpdateChecker
 ├── src/tools/probe.cpp     # 流信息查看工具
-├── tests/                  # 7 套单元测试（core / audio / packet / tempo / srt / ass / danmaku）
+├── tests/                  # 8 套单元测试（core / audio / packet / tempo / srt / ass / danmaku / color）
 ├── scripts/                # ci-check.ps1(门禁) fetch-deps.ps1(依赖) package.ps1(打包) installer.iss(安装包) + soak/泄漏体检 runner
 ├── docs/                   # 本目录：用户手册 / 调试手册 / 踩坑集 / 架构 / 规划 / soak
 └── third_party/            # FFmpeg / Qt / SDL2 开发包 + 复现用测试素材（不入库）

@@ -20,7 +20,7 @@ fi
 PATH="$ROOT/third_party/ffmpeg/bin:$PATH"
 export PATH
 
-TARGETS="wp-srt-tests wp-audio-tests wp-packet-tests wp-core-tests wp-ass-tests wp-danmaku-tests wp-tempo-tests"
+TARGETS="wp-srt-tests wp-audio-tests wp-packet-tests wp-core-tests wp-ass-tests wp-danmaku-tests wp-tempo-tests wp-color-tests"
 BUILT=0
 FAILED=0
 BUILDFAIL=0

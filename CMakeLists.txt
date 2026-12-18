@@ -328,3 +328,14 @@ add_executable(wp-danmaku-tests EXCLUDE_FROM_ALL
 )
 target_include_directories(wp-danmaku-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_compile_options(wp-danmaku-tests PRIVATE /utf-8)
+
+# ---------- wp-color-tests：HDR 传递函数与 yuv.frag 源码守卫（R9）——零依赖 ----------
+# 由来：R8 的 2 个 P0（PQ 全白 / HLG 发灰）在仓库里活了二十轮——CI 无 GPU、无 HDR
+# 素材，shader 数学没有任何自动化覆盖。本套件用 ST 2084 / ARIB STD-B67 的公开锚点
+# 验证参考实现，并直读 app/shaders/yuv.frag（剥注释后）校验公式与常量：公式一旦被
+# 改回 c3*(c1-p) 或一次函数分段，不需要 GPU 也会立刻变红。
+add_executable(wp-color-tests EXCLUDE_FROM_ALL
+    tests/test_color_transfer.cpp
+)
+target_compile_options(wp-color-tests PRIVATE /utf-8)
+target_compile_definitions(wp-color-tests PRIVATE WP_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")

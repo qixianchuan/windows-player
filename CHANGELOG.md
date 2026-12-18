@@ -5,13 +5,26 @@
 
 ## [Unreleased]
 
+### 新增 —— 门禁加固（R9，2026-12-18）
+
+- **新增 `wp-color-tests`：把 R8 的 HDR P0 变成回归网**。此前 shader 的传递函数在仓库里
+  错了二十余轮迭代——CI 无 GPU、无 HDR 素材，只能靠人眼逐像素看。本套件用 ST 2084 / ARIB STD-B67
+  的公开锚点（PQ 0.5081 ≈ 100 nits、HLG 0.5 = 1/12 等）验证参考实现，并直读
+  `app/shaders/yuv.frag`（剥掉注释后）校验公式与常量；公式再被改回 `c3*(c1-p)` 或
+  一次函数分段时，不需要 GPU 也会立刻变红。方法与边界见 [PITFALLS §18](docs/PITFALLS.md)。
+- **新增 `scripts/check-ledger.ps1`：把文档台账从"人工核对"变成门禁**。校验 Markdown
+  相对链接、README 版本与 CMake 单一真值源、README 覆盖每份 `REVIEW-R*.md`、三份文件
+  （README / PACKAGING / ci-check）里的"测试套件数"与 CMake 目标数一致、REVIEW 表格编号连续。已接进 `ci-check.ps1` 的
+  check 阶段；上线时它立刻抓出 4 处"还写 7 套"的旧文案。
+- 测试套件 7 → 8；`ci-check.ps1` / `package.ps1` / `run_tests.sh` 三处清单同步。
+
 ### 文档 —— 台账口径对齐（2026-12-18）
 
-- README 版本头与迭代表补齐 R6~R8 三轮 review；`tests/` 目录说明从 2 套改为 7 套。
+- README 版本头与迭代表补齐 R6~R8 三轮 review；`tests/` 目录说明从 2 套改为当前套件数（R9 后 8 套）。
 - `REVIEW-R8` 补计数口径：27 条 = 2 P0 + 6 P1 + 10 P2 + 9 P3（25 条代码/构建 + 2 条文档），
   P3 拆成 #17~#25 逐条编号；提交信息里的"17 项 P2/P3"按代码/构建计（10 + 7）。
 - `REVIEW-R7` 挂账计数改为按表格行计：剩余 16 条 = 15 条未动 + 1 条部分修复（内核 8 / 桥接 5 / UI 3）。
-- `docs/PACKAGING.md` 打包流程里的"6 个单元测试套件"改 7 个；`USER-GUIDE` 便携包示例版本 1.7.1 → 1.7.2。
+- `docs/PACKAGING.md` 打包流程里的"6 个单元测试套件"改 8 个；`USER-GUIDE` 便携包示例版本 1.7.1 → 1.7.2。
 - `PLAN.md` 补 R4~R8 review 轮次索引；CHANGELOG 把 R7 批次 1/批次 2、R90 挂账清偿、R6 拆成独立小节。
 
 ### 修复 —— 第八轮 review（REVIEW-R8，27 条：2 P0 + 6 P1 + 10 P2 + 9 P3）

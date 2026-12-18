@@ -18,7 +18,7 @@
 # 阶段（默认全跑）:
 #   check   环境体检（复用 package.ps1 的依赖清单）
 #   build   configure + 编译
-#   test    7 个单元测试套件
+#   test    8 个单元测试套件
 #   package 打包并校验产物完整性
 #   smoke   便携包多场景冒烟（含 QML 错误日志扫描）
 #
@@ -138,6 +138,17 @@ if ("check" -in $stages) {
     if ($noBom.Count -gt 0) {
         Step-Bad ("{0} 个 .ps1 缺 UTF-8 BOM（PS 5.1 会按本地码页解码）：{1}" -f $noBom.Count, ($noBom -join ", "))
     } else { Step-Ok "脚本编码（全部带 UTF-8 BOM）" }
+
+    # R9：文档台账守卫——链接/版本/最新 REVIEW/测试套件数/编号连续性。
+    # 这些偏差不影响编译，却会让"最新状态"失真（上一轮是人工核出 8 处）。
+    $ledger = Join-Path $root "scripts\check-ledger.ps1"
+    if (-not (Test-Path -LiteralPath $ledger)) {
+        Step-Bad "缺 scripts\check-ledger.ps1（文档台账守卫）"
+    } else {
+        & powershell -NoProfile -ExecutionPolicy Bypass -File $ledger | Out-Host
+        if ($LASTEXITCODE -ne 0) { Step-Bad "文档台账不一致（见上）" }
+        else { Step-Ok "文档台账（链接/版本/REVIEW/套件数/编号）" }
+    }
     if ($script:failed.Count -gt 0) {
         Write-Host ""
         Write-Host "[X] 环境不满足，后续阶段跳过" -ForegroundColor Red
@@ -204,7 +215,8 @@ if ("test" -in $stages) {
     Push-Location $root
     try {
         $tests = @("wp-core-tests","wp-srt-tests","wp-audio-tests",
-                   "wp-packet-tests","wp-ass-tests","wp-danmaku-tests","wp-tempo-tests")
+                   "wp-packet-tests","wp-ass-tests","wp-danmaku-tests","wp-tempo-tests",
+                   "wp-color-tests")
         $log = "$env:TEMP\wp-ci-testbuild.log"
         $prev = $ErrorActionPreference; $ErrorActionPreference = "Continue"
         try {
