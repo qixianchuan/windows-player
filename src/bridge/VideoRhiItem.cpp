@@ -81,7 +81,7 @@ void VideoRhiItem::presentSubtitle(int w, int h, const uint8_t* rgba)
 }
 
 // R29：画面调节——参数存 atomics，渲染线程 render() 每帧读取填 ubuf，
-// 滑杆拖动即生效（视频层每帧整体重绘，uniform 跟着刷新）
+// 滑杆拖动即生效（R11：即使暂停、没有新帧，也靠 uniformDirty_ 单独刷新 48B）
 void VideoRhiItem::setAdjust(float brightness, float contrast, float saturation, float temp)
 {
     adjBrightness_.store(brightness);
@@ -103,10 +103,16 @@ void VideoRhiRenderer::synchronize(QQuickRhiItem* item)
     auto* src = static_cast<VideoRhiItem*>(item);
     active_ = src->active_.load();
     // R29：画面调节参数每帧同步（atomics 读，不持锁）
-    adjB_ = src->adjBrightness_.load();
-    adjC_ = src->adjContrast_.load();
-    adjS_ = src->adjSaturation_.load();
-    adjT_ = src->adjTemp_.load();
+    const float nb = src->adjBrightness_.load();
+    const float nc = src->adjContrast_.load();
+    const float ns = src->adjSaturation_.load();
+    const float nt = src->adjTemp_.load();
+    if (nb != adjB_ || nc != adjC_ || ns != adjS_ || nt != adjT_)
+        uniformDirty_ = true; // R11：暂停态下也要重传 uniform
+    adjB_ = nb;
+    adjC_ = nc;
+    adjS_ = ns;
+    adjT_ = nt;
     QMutexLocker lk(&src->mu_);
     if (src->pending_.valid) {
         frame_ = std::move(src->pending_);
@@ -311,6 +317,10 @@ void VideoRhiRenderer::render(QRhiCommandBuffer* cb)
             batch->uploadTexture(tex_[p], QRhiTextureUploadDescription(
                 { QRhiTextureUploadEntry(0, 0, desc) }));
         }
+    }
+    // uniform 单独一门：新帧要传（色彩矩阵随帧变），暂停时画面调节也要传。
+    // R11：原实现把它锁在 !framesUploaded_ 里，暂停拖亮度/对比度/饱和度/色温全无反应。
+    if (!framesUploaded_ || uniformDirty_) {
         // ---- 色彩矩阵与色域范围 ----------------------------------------
         // 优先用流元数据（colorSpace / colorRange，来自内核 open 时解析的
         // color_space / color_range）。流未标注时才按帧高兜底 —— 那是本项
@@ -338,6 +348,7 @@ void VideoRhiRenderer::render(QRhiCommandBuffer* cb)
                                   adjB_, adjC_, adjS_, adjT_ };
         batch->updateDynamicBuffer(ubuf_, 0, sizeof(range), range);
         framesUploaded_ = true;
+        uniformDirty_ = false;
     }
 
     // R25：字幕位图上传（只在内容/位置变化时才会被调用方喂新数据）

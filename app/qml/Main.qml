@@ -1294,7 +1294,12 @@ Shortcut { sequence: root.hk.seekBack5 !== undefined ? root.hk.seekBack5 : "Left
     Menu {
         id: chapterMenu
         Instantiator {
-            model: controller.chaptersList()
+            // R11：chaptersList() 无 NOTIFY，直接当 model 只求值一次（换片有章节也不出菜单）。
+            // chapterCount 的 NOTIFY 是 tracksChanged，读一次即可把绑定接到换片/换轨。
+            model: {
+                controller.chapterCount
+                return controller.chaptersList()
+            }
             MenuItem {
                 required property var modelData
                 text: resumeTip.fmtTime(modelData.start) + "  " + modelData.title
@@ -1546,7 +1551,11 @@ Shortcut { sequence: root.hk.seekBack5 !== undefined ? root.hk.seekBack5 : "Left
             // R49：播放历史统计（全本地）——Top10 按累计观看时长排序
             Label { text: qsTr("观看统计"); color: Theme.accent; font.bold: true }
             Repeater {
-                model: controller.statsTop(10)
+                // R11：statsTop(10) 无 NOTIFY，心跳/打开新片后榜单不刷新；读版本号重建
+                model: {
+                    controller.statsVersion
+                    return controller.statsTop(10)
+                }
                 delegate: RowLayout {
                     width: parent.width
                     Label {
@@ -1569,7 +1578,10 @@ Shortcut { sequence: root.hk.seekBack5 !== undefined ? root.hk.seekBack5 : "Left
                 }
             }
             Label {
-                visible: controller.statsTop(10).length === 0
+                visible: {
+                    controller.statsVersion
+                    return controller.statsTop(10).length === 0
+                }
                 color: Theme.textDim
                 font.pixelSize: 11
                 text: qsTr("暂无记录（播放即自动统计）")
@@ -1789,7 +1801,11 @@ Shortcut { sequence: root.hk.seekBack5 !== undefined ? root.hk.seekBack5 : "Left
                             id: bandSlider
                             Layout.fillWidth: true
                             from: -12; to: 12; stepSize: 1
-                            value: controller.eqBand(index)
+                            value: {
+                                // R11：eqBand() 无 NOTIFY，换预设后滑杆要跟着走
+                                controller.eqVersion
+                                return controller.eqBand(index)
+                            }
                             onMoved: controller.setEqBand(index, value)
                         }
                         Label { color: Theme.textDim; font.pixelSize: 10; text: bandSlider.value + "dB" }
@@ -2020,6 +2036,9 @@ Shortcut { sequence: root.hk.seekBack5 !== undefined ? root.hk.seekBack5 : "Left
                         Label {
                             color: Theme.accent
                             text: {
+                                // R11（R7 挂账）：hotkeySequence() 无 NOTIFY，设置页这份列表
+                                // 之前没有版本依赖，改键后标签停在旧值。读一次版本号重建绑定。
+                                controller.hotkeyVersion
                                 const s = controller.hotkeySequence(modelData[0])
                                 return s === "" ? qsTr("未设") : s
                             }
@@ -2690,7 +2709,11 @@ Shortcut { sequence: root.hk.seekBack5 !== undefined ? root.hk.seekBack5 : "Left
                             anchors.verticalCenter: parent.verticalCenter
                             width: 28; height: 28
                             flat: true
-                            text: controller.isFavorite(model.p) ? "★" : "☆"
+                            text: {
+                                // R11：isFavorite 无 NOTIFY，收藏/取消后星标要立即变
+                                controller.favoritesVersion
+                                return controller.isFavorite(model.p) ? "★" : "☆"
+                            }
                             font.pixelSize: 14
                             onClicked: controller.toggleFavorite(model.p)
                         }

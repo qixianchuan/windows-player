@@ -111,6 +111,9 @@ private:
     bool active_ = false;
     // R29：画面调节（synchronize 从 item atomics 拷入，render 填 ubuf）
     float adjB_ = 0.f, adjC_ = 1.f, adjS_ = 1.f, adjT_ = 0.f;
+    // R11：画面调节变化时只重传 48B uniform，不依赖"有没有新帧"。
+    // 原实现把 uniform 更新塞在 !framesUploaded_ 里，暂停时拖滑杆画面不动（R7 挂账）。
+    bool uniformDirty_ = true;
 
     QRhi* rhi_ = nullptr;
     std::array<QRhiTexture*, 3> tex_ = {nullptr, nullptr, nullptr};

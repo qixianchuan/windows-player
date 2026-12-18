@@ -149,6 +149,17 @@ if ("check" -in $stages) {
         if ($LASTEXITCODE -ne 0) { Step-Bad "文档台账不一致（见上）" }
         else { Step-Ok "文档台账（链接/版本/REVIEW/套件数/编号）" }
     }
+
+    # R11：package.ps1 纯逻辑回归（DLL 前缀匹配 / iss 占位符 / 版本解析）。
+    # R7 挂账：这份测试一直存在但没 CI 入口，且抄了一份实现——现在跑真实 lib。
+    $pkgTest = Join-Path $root "scripts\tests\package_checks.tests.ps1"
+    if (-not (Test-Path -LiteralPath $pkgTest)) {
+        Step-Bad "缺 scripts\tests\package_checks.tests.ps1（package 纯逻辑回归）"
+    } else {
+        & powershell -NoProfile -ExecutionPolicy Bypass -File $pkgTest | Out-Host
+        if ($LASTEXITCODE -ne 0) { Step-Bad "package 纯逻辑回归失败（见上）" }
+        else { Step-Ok "package 纯逻辑（DLL/iss/版本）" }
+    }
     if ($script:failed.Count -gt 0) {
         Write-Host ""
         Write-Host "[X] 环境不满足，后续阶段跳过" -ForegroundColor Red

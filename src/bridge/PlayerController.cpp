@@ -417,6 +417,8 @@ bool PlayerController::open(const QString& path)
         e.insert("last", (qint64)QDateTime::currentSecsSinceEpoch());
         stats_.insert(key, e);
         saveStats();
+        ++statsVersion_;
+        emit statsChanged(); // R11：统计榜 model 重算
     }
     clearInternalSubs(); // 新文件的内挂字幕缓存从零开始（含 libass 侧）
     danmaku_.matchAndFetch(path); // R19：自动匹配弹幕
@@ -642,6 +644,10 @@ bool PlayerController::toggleFavorite(const QString& path)
             current_ = playlist_.indexOf(playingPath);
         emit playlistChanged();
     }
+    // R11：星标绑定的是 isFavorite(path)（无 NOTIFY）。无论是否触发重排都要通知，
+    // 否则"收藏已在列表里的条目但顺序没变"时星标不亮。
+    ++favoritesVersion_;
+    emit favoritesChanged();
     return nowFav;
 }
 
@@ -1812,6 +1818,11 @@ QString PlayerController::importSettings(const QString& path)
     emit danmakuSettingsChanged();
     emit audioSettingsChanged();
     emit subtitleChanged();
+    // R11：loadState 直接赋值，收藏与 EQ 的 Q_INVOKABLE 绑定源不会自己重算
+    ++favoritesVersion_;
+    emit favoritesChanged();
+    ++eqVersion_;
+    emit eqChanged();
 #ifdef HAVE_LIBASS
     if (assRen_) {
         std::lock_guard<std::mutex> lk(assMu_);
@@ -1854,6 +1865,7 @@ bool PlayerController::loadSubtitle(const QString& path)
         std::lock_guard<std::mutex> lk(subMu_);
         subs_.clear();
         subtitleText_.clear();
+        extSubActive_ = false; // R11：装载失败 = 没有外挂字幕，内挂流可以接管
     }
     emit subtitleTextChanged();
 
@@ -1902,6 +1914,12 @@ bool PlayerController::loadSubtitle(const QString& path)
         assFedInternal_ = false; // 外挂接管 libass（无论装载成功与否）
     }
 #endif
+    {
+        std::lock_guard<std::mutex> lk(subMu_);
+        // R11：外挂是否生效要按"实际装载结果"记，而不是 subs_ 是否为空。
+        // .ass 不进 subs_；解析出 0 条的坏 srt 也不该挡住内挂兜底。
+        extSubActive_ = (srtCount > 0) || assOk;
+    }
 
     const QString name = QFileInfo(path).fileName();
     if (isAssFile) {
@@ -2099,8 +2117,9 @@ void PlayerController::feedInternalSubToAss(double start, double end, const std:
     {
         std::lock_guard<std::mutex> lk(subMu_);
         // 与 updateSubtitle 的"外挂优先、内挂兜底"口径保持一致：
-        // 有外挂字幕时不把内挂塞进 libass，否则两者会在画面上叠字
-        if (!subs_.empty())
+        // 有外挂字幕时不把内挂塞进 libass，否则两者会在画面上叠字。
+        // R11：判据用 extSubActive_（含 .ass 原生路径），不能只看 subs_.empty()
+        if (extSubActive_ || !subs_.empty())
             return;
     }
     std::lock_guard<std::mutex> lk(assMu_);
@@ -2349,6 +2368,9 @@ void PlayerController::statsHeartbeat()
     e.insert("last", (qint64)QDateTime::currentSecsSinceEpoch());
     stats_.insert(key, e);
     saveStats();
+    // R11：心跳每 10s 一次，刷新统计榜（原 model: statsTop(10) 建好后永不更新）
+    ++statsVersion_;
+    emit statsChanged();
 }
 
 void PlayerController::saveStats()

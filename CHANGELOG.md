@@ -5,6 +5,30 @@
 
 ## [Unreleased]
 
+### 修复 —— 桥接 / UI 挂账清偿（R11，2026-12-18）
+
+R7 挂账的最后 8 条（桥接 5 + UI 3）。其中 1 条复核后确认不成立，其余全部落到代码。
+
+- **内外字幕叠画**：外挂 `.ass` 走 libass 原生路径、不进 `subs_`，旧判据 `subs_.empty()`
+  会让内挂流也喂进同一条 track。新增 `extSubActive_`（按实际装载结果置位），
+  `feedInternalSubToAss` 与 `appendEvent` 双重门禁：非流式 track 不允许追加事件。
+- **双语样式立即生效**：`AssRenderer` 记录当前 track 来源（ASS 原文 / srt 条目 / 流式事件）。
+  `setBilingual` 对 srt 与流式 track 立即重建，播放中拖间距/改颜色不再需要重载字幕。
+- **暂停时画面调节**：uniform 更新从 `!framesUploaded_` 里拆出来，新增 `uniformDirty_`；
+  暂停没有新帧时拖亮度/对比度/饱和度/色温也会重传 48B。
+- **退出期 UAF**：`DanmakuClient` 析构先置停机位，再等线程池里的哈希任务计数归零
+  （RAII 收尾覆盖所有提前返回）；任务不再可能在对象释放后读 `generation_`。
+- **损坏媒体库不再静默清空**：`library.json` 解析失败或顶层不是对象/数组时，先改名
+  `.corrupt` 备份，再按空库启动；避免下一次 `save()` 把空库写回去。
+- **绑定源刷新**：章节菜单改读 `chapterCount`（NOTIFY=tracksChanged）；新增 `statsVersion`/
+  `eqVersion`/`favoritesVersion` 与对应信号，统计榜、EQ 滑杆、收藏星标、设置页键位标签
+  在数据变化后立即重算。
+- **打包脚本**：`package.ps1 -Version` 现在真的优先于 CMake 版本（原分支不可达）；
+  版本解析/DLL 匹配/iss 预处理抽到 `scripts/lib/package-lib.ps1`，回归测试直接
+  dot-source 真实实现并接入 `ci-check` —— 不再"测试抄一份逻辑自己绿"。
+- **复核不成立**：解码线程 emit 的 `renderModeChanged` 等信号由 Qt 自动排队到 GUI 线程，
+  QML 绑定不在解码线程执行；getter 读 atomic。保留长跑观察，不算缺陷。
+
 ### 修复 —— 内核挂账清偿（R10，2026-12-18）
 
 把 R7 内核表压着的 8 条"自动化覆盖不到"的问题逐条处理，并把时间轴部分固化成回归网。

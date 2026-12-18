@@ -1,10 +1,12 @@
 #include "MediaLibrary.h"
 
 #include <QDir>
+#include <QDebug>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QJsonParseError>
 #include <QStandardPaths>
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -113,10 +115,36 @@ QVariantList MediaLibrary::entries() const
 
 void MediaLibrary::load()
 {
-    QFile f(dataDir().filePath("library.json"));
+    const QString path = dataDir().filePath("library.json");
+    QFile f(path);
     if (!f.open(QIODevice::ReadOnly))
         return;
-    const auto doc = QJsonDocument::fromJson(f.readAll());
+    QJsonParseError pe{};
+    const auto doc = QJsonDocument::fromJson(f.readAll(), &pe);
+    // R11（R7 挂账）：损坏 JSON 原先被当成"旧格式空数组"，静默得到空库；
+    // 下一次 save() 会把空库写回去，用户的条目就真没了。
+    // 这里先把原文件改名备份（Windows 上 rename 前必须关句柄），再按空库启动。
+    auto backupCorrupt = [&](const QString& why) {
+        f.close();
+        const QString bak = path + QStringLiteral(".corrupt");
+        QFile::remove(bak); // 只保留最近一次损坏现场
+        if (QFile::rename(path, bak))
+            qWarning("[library] library.json 损坏（%s），已备份到 %s，本次按空库启动",
+                     qUtf8Printable(why), qUtf8Printable(bak));
+        else
+            qWarning("[library] library.json 损坏（%s），且备份失败；保留原文件不加载",
+                     qUtf8Printable(why));
+        emit entriesChanged();
+        emit lastDirChanged();
+    };
+    if (doc.isNull()) {
+        backupCorrupt(QStringLiteral("%1 @%2").arg(pe.errorString()).arg(pe.offset));
+        return;
+    }
+    if (!doc.isObject() && !doc.isArray()) { // 合法 JSON 但不是库格式（字符串/数字等）
+        backupCorrupt(QStringLiteral("顶层不是对象/数组"));
+        return;
+    }
     if (doc.isObject()) { // 新格式：{lastDir, entries}
         const auto o = doc.object();
         lastDir_ = o.value("lastDir").toString();

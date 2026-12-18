@@ -7,7 +7,8 @@ Windows 本地视频播放器，**C++20 + Qt(QML) + FFmpeg 自研内核**，学�
 一致性**：倍速切换/大幅 seek 后的画面冻结、损坏文件导致的管线假死、无音频
 设备时视频也打不开、换片后旧弹幕重放、改键绑不上组合键、媒体库抽屉吞按键等
 12 项 P1。最新一轮 R8 修掉 HDR 传递函数 2 个 P0（PQ 全白 / HLG 发灰）；R9 把这两类
-教训做成门禁，R10 清偿了 R7 内核表最后 8 条挂账（片尾丢帧 / `.ts` 时间轴 / seek 打断等）。
+教训做成门禁，R10 清偿了 R7 内核表 8 条挂账（片尾丢帧 / `.ts` 时间轴 / seek 打断等），
+R11 清掉桥接/UI 剩余 8 条（内外字幕叠画 / 双语样式 / 暂停调参 / 绑定刷新 / 打包脚本）。
 功能清单见 [CHANGELOG](CHANGELOG.md)，最新一份 REVIEW 清单见
 [docs/REVIEW-R8.md](docs/REVIEW-R8.md)（R9/R10 为收尾批次，明细见
 [docs/PLAN.md](docs/PLAN.md) 与 REVIEW-R7 批次 3），迭代历史见 [docs/PLAN.md](docs/PLAN.md)
@@ -106,6 +107,7 @@ powershell -ExecutionPolicy Bypass -File scripts\ci-check.ps1
 | 第八轮 review | HDR 传递函数专项：2 项 P0（PQ 全白 / HLG 发灰）+ 6 P1 + 19 项 P2/P3（含 2 条文档），共 27 条 · [清单](docs/REVIEW-R8.md) | ✅ |
 | R9 门禁加固 | 把 R8 的教训变成门禁：HDR 传递函数回归网 `wp-color-tests`（无 GPU 也能跑）+ 文档台账守卫 `check-ledger.ps1` | ✅ |
 | R10 内核挂账清偿 | R7 内核表 8 条：片尾 drain / `.ts` 时间轴归一化 / seek 打断阻塞读 / A-B 与状态字段原子化 / EOF 世代 / 黑帧预扫进程回收 / 音频时钟扣在途延迟；新增 `wp-timeline-tests`（9 项，测试 8→9）· [批次 3](docs/REVIEW-R7.md) | ✅ |
+| R11 桥接/UI 挂账清偿 | R7 桥接 5 + UI 3：内外字幕判据 / 双语样式即时重建 / 暂停调参 uniform / Danmaku 退出期 UAF / 损坏媒体库备份 / 章节·统计·EQ·星标绑定刷新 / 打包 `-Version` 与测试真跑实现 · [批次 4](docs/REVIEW-R7.md) | ✅ |
 
 ## 技术栈
 

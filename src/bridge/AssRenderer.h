@@ -62,7 +62,7 @@ public:
     void setScale(double scale);
     void setOffsetY(int px);
     // R45：双语叠放——次行与主行的间距（PlayRes 像素）与次行颜色（ASS &HAABBGGRR）。
-    // 只影响 loadFromSrt/beginStream 生成的样式；对已装载的 track 下次装载生效
+    // R11：已装载的 track 会立即按新样式重建（R7 挂账：原先只对下次装载生效）
     void setBilingual(int lineGap, const std::string& secondColorAss);
     // 样式头生成（assHeader 自由函数）读取的双语参数
     int bilingualGap() const { return secondGap_; }
@@ -95,9 +95,22 @@ private:
     // 的时间轴变化，换 track / 改样式它无从感知，会一直返回 0
     void invalidate() { forceRedraw_ = true; }
 
+    // R11：记录"当前 track 从哪来"，使 setBilingual 能在播放中重建样式。
+    // 只存来源不存解析产物：源文本/条目已经在下面的字段里。
+    enum class Source { None, AssText, Srt, Stream };
+    bool loadAssRaw(const std::string& content);          // 只建 track，不记来源
+    std::string buildSrtAss(const std::vector<core::SubtitleEntry>& entries) const;
+    bool rebuildForStyle();                               // 按 source_ 重建当前 track
+    void clearTrack();                                    // 只释放 track/帧缓冲，不清来源
+
     ASS_Library* lib_ = nullptr;
     ASS_Renderer* ren_ = nullptr;
     ASS_Track* track_ = nullptr;
+
+    Source source_ = Source::None;
+    std::string assSource_;                              // Source::AssText 的原文
+    std::vector<core::SubtitleEntry> srtSource_;         // Source::Srt 的条目
+    std::vector<core::SubtitleEntry> streamEvents_;      // Source::Stream 已追加的事件
 
     std::string fontsDir_, fontFile_, family_;
     int frameW_ = 0, frameH_ = 0;

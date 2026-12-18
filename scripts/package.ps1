@@ -40,6 +40,9 @@ $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 $releaseDir = Join-Path $root "build\Release"
 $distDir = Join-Path $root "dist"
+# R11：纯逻辑（版本解析/DLL 匹配/iss 预处理）抽到 lib，单测直接 dot-source 同一份，
+# 不再"测试里抄一遍实现"（R7 挂账）。
+. (Join-Path $PSScriptRoot "lib\package-lib.ps1")
 
 # ======================================================================
 function Test-BuildOutput {
@@ -329,26 +332,7 @@ function Test-Dependencies {
 }
 
 # ------------------------------------------------------------ 版本号解析
-function Get-AppVersion {
-    # 单一真值源是 CMakeLists 的 project(... VERSION x.y.z)。
-    # 优先读构建产物里注入的 APP_VERSION（最可靠，与 exe 内嵌版本一致）
-    if (-not $SkipBuild -or $Version -eq "") {
-        $cm = Join-Path $root "CMakeLists.txt"
-        if (Test-Path $cm) {
-            $m = Select-String -Path $cm -Pattern 'project\([^)]*VERSION\s+([0-9]+\.[0-9]+\.[0-9]+)' |
-                 Select-Object -First 1
-            if ($m) { return $m.Matches[0].Groups[1].Value }
-        }
-    }
-    if ($Version -ne "") { return $Version }
-    # 兜底：退回到 CMakeCache
-    $cache = Join-Path $root "build\CMakeCache.txt"
-    if (Test-Path $cache) {
-        $m = Select-String -Path $cache -Pattern 'CMAKE_PROJECT_VERSION:STATIC=([0-9.]+)' | Select-Object -First 1
-        if ($m) { return $m.Matches[0].Groups[1].Value }
-    }
-    return "0.0.0"
-}
+# 实现见 scripts\lib\package-lib.ps1（与单测共用）
 
 Write-Host "=== windows-player 打包 ===" -ForegroundColor Cyan
 
@@ -357,7 +341,7 @@ Write-Host ""
 Write-Host "[1/4] 环境体检" -ForegroundColor Cyan
 Test-Dependencies
 
-$appVersion = Get-AppVersion
+$appVersion = Get-AppVersion -Root $root -SkipBuild:$SkipBuild -Version $Version
 Write-Host "  版本: $appVersion"
 
 if ($CheckOnly) {
@@ -546,11 +530,13 @@ if ($Installer) {
         # 若占位符还在说明正则失配，宁可失败也不要产出错包。
         $iss = Join-Path $root "scripts\installer.iss"
         $issTmp = Join-Path $env:TEMP "windows-player-installer-$appVersion.iss"
-        (Get-Content $iss -Raw -Encoding UTF8) `
-            -replace '(?m)^#define AppVersion\s+"[^"]*"', "#define AppVersion `"$appVersion`"" `
-            -replace '(?m)^#define DistDir\s+"[^"]*"',   "#define DistDir `"$root\dist\windows-player-$appVersion-portable`"" `
-            -replace '(?m)^OutputDir=.*',                 "OutputDir=`"$root\dist`"" `
-            | Set-Content -Path $issTmp -Encoding UTF8
+        # R11：替换逻辑移到 lib（Expand-InstallerIss），单测直接跑真实实现；
+        # 顺带把 R8 的 __APP_VERSION__/__DIST_DIR__ 占位符契约纳入回归。
+        $issText = Expand-InstallerIss -Text (Get-Content $iss -Raw -Encoding UTF8) `
+            -AppVersion $appVersion `
+            -DistDir (Join-Path $distDir "windows-player-$appVersion-portable") `
+            -OutputDir $distDir
+        $issText | Set-Content -Path $issTmp -Encoding UTF8
         # H5r5:临时 .iss 在 %TEMP%，Inno 的相对路径按脚本所在目录解析——
         # DistDir 必须写绝对路径，否则 ISCC 必然找不到源目录
         # R8：占位符未被替换 = 正则失配，此时编出来的安装包版本/源目录都是错的。
@@ -593,8 +579,9 @@ foreach ($f in $checks.Keys) {
 $ffNeed = @("avformat","avcodec","avutil","swscale","swresample")
 $av = Get-ChildItem $out -Filter "*.dll" -EA SilentlyContinue
 # R6：内层 $av | Where-Object 会把 $_ 重绑到 FileInfo，使 "$_*" 变成"该 DLL 自己的全路径+"
-# 永远比不中 → 每个前缀都被判缺失 → 健康包也 exit 2。先在外层把前缀取到 $p 再用
-$avMissing = $ffNeed | Where-Object { $p = $_; -not ($av | Where-Object { $_.Name -like "$p*" }) }
+# 永远比不中 → 每个前缀都被判缺失 → 健康包也 exit 2。
+# R11：这段逻辑移到 package-lib.ps1，单测直接调同一个函数（不再抄实现）。
+$avMissing = @(Get-MissingFFmpegDlls -Names @($av.Name) -Need $ffNeed)
 if ($avMissing.Count -eq 0) {
     Write-Host "  [OK] FFmpeg 运行时 (avformat/avcodec/avutil/swscale/swresample 等 $($av.Count) 个 DLL)"
 } else {

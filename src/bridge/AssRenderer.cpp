@@ -223,21 +223,27 @@ void AssRenderer::setOffsetY(int px)
 }
 
 // R45：双语叠放参数——次行间距（PlayRes 像素）与次行颜色。
-// 只改成员，invalidate 让当前合成重出；样式头在下次 loadFromSrt/beginStream 时再生
+// R11：已装载的 track 立即重建（原实现只对"下次装载"生效，设置页拖完没反应）
 void AssRenderer::setBilingual(int lineGap, const std::string& secondColorAss)
 {
     if (lineGap == secondGap_ && secondColorAss == secondColorAss_)
         return;
     secondGap_ = lineGap;
     secondColorAss_ = secondColorAss;
-    invalidate();
+    // 原生 ASS 自带 [V4+ Styles]，我们生成的 Sub2 头对它无用 → 不必重载；
+    // srt/内挂流是我们拼的样式头，必须重建才能换掉 Sub2 的 MarginV/颜色。
+    if (track_ && (source_ == Source::Srt || source_ == Source::Stream))
+        rebuildForStyle();
+    else
+        invalidate();
 }
 
-bool AssRenderer::loadAss(const std::string& content)
+// 只建 track，不记来源。loadAss/loadFromSrt/rebuild 共用，避免来源字段被中间态覆盖。
+bool AssRenderer::loadAssRaw(const std::string& content)
 {
     if (!lib_)
         return false;
-    clear();
+    clearTrack();
     if (content.empty())
         return false;
     // ass_read_memory 的第 4 个参数是 **codepage**（编码名），不是容器格式名。
@@ -249,17 +255,23 @@ bool AssRenderer::loadAss(const std::string& content)
     return track_ != nullptr;
 }
 
-bool AssRenderer::loadFromSrt(const std::vector<core::SubtitleEntry>& entries)
+bool AssRenderer::loadAss(const std::string& content)
 {
-    if (!lib_)
-        return false;
-    if (entries.empty()) {
-        clear();
-        return false;
+    const bool ok = loadAssRaw(content);
+    if (ok) {
+        source_ = Source::AssText;
+        assSource_ = content;
+        srtSource_.clear();
+        streamEvents_.clear();
     }
-    // 一次性拼完整 ASS 文本再装载。半成品对每条字幕调一次 ass_process_data，
-    // 而该函数每条都会重新解析一遍 [Script Info]/[V4+ Styles] 段 —— 千条 srt
-    // 就是上千次重复解析，实测明显卡顿。
+    return ok;
+}
+
+// 一次性拼完整 ASS 文本。半成品对每条字幕调一次 ass_process_data，
+// 而该函数每条都会重新解析一遍 [Script Info]/[V4+ Styles] 段 —— 千条 srt
+// 就是上千次重复解析，实测明显卡顿。
+std::string AssRenderer::buildSrtAss(const std::vector<core::SubtitleEntry>& entries) const
+{
     std::string ass;
     ass.reserve(entries.size() * 96 + 1024);
     ass += assHeader(*this);
@@ -286,7 +298,25 @@ bool AssRenderer::loadFromSrt(const std::vector<core::SubtitleEntry>& entries)
         // 次行走 Sub2 样式（Layer 0 同层即可：MarginV 已错开，不会重叠）
         ass += dialogueStyled(e.start, e.end, second, "Sub2");
     }
-    return loadAss(ass);
+    return ass;
+}
+
+bool AssRenderer::loadFromSrt(const std::vector<core::SubtitleEntry>& entries)
+{
+    if (!lib_)
+        return false;
+    if (entries.empty()) {
+        clear();
+        return false;
+    }
+    const bool ok = loadAssRaw(buildSrtAss(entries));
+    if (ok) {
+        source_ = Source::Srt;
+        srtSource_ = entries;
+        assSource_.clear();
+        streamEvents_.clear();
+    }
+    return ok;
 }
 
 // R25：内挂字幕流用"初始化空 track + 增量追加事件"两条腿。
@@ -296,28 +326,56 @@ bool AssRenderer::beginStream()
 {
     if (!lib_)
         return false;
-    clear();
+    clearTrack();
     // 只喂头部、不喂事件：得到一个"样式已就绪但内容为空"的 track
     // R45：经 assHeader 生成——双语参数启用时会带上 Sub2 次行样式
     std::string buf = assHeader(*this);
     track_ = ass_read_memory(lib_, buf.data(), (int)buf.size(), nullptr);
+    if (track_) {
+        source_ = Source::Stream;
+        streamEvents_.clear();
+    }
     invalidate();
     return track_ != nullptr;
 }
 
 bool AssRenderer::appendEvent(double start, double end, const std::string& text)
 {
-    if (!track_ || text.empty())
+    // 只往"我们自己的流式 track"里追加。外挂 .ass 已装载时 source_ 不是 Stream，
+    // 此时再追加会把内挂字幕混进外挂 track（R7 叠字/换轨连坐的根因之一）。
+    if (!track_ || text.empty() || source_ != Source::Stream)
         return false;
     const std::string line = dialogueLine(start, end, text);
     // 对已初始化的 track 追加单条事件：ass_process_data 支持"按片段喂"，
     // 每条只解析自己这一行（不是把整份文件重解析一遍）
     ass_process_data(track_, line.c_str(), (int)line.size());
+    streamEvents_.push_back(core::SubtitleEntry{start, end, text}); // 供改双语样式时重建
     invalidate();
     return true;
 }
 
-void AssRenderer::clear()
+// 按当前 source_ 用最新样式重建 track。调用方已持 assMu_（与 render 串行）。
+bool AssRenderer::rebuildForStyle()
+{
+    switch (source_) {
+    case Source::Srt:
+        return loadAssRaw(buildSrtAss(srtSource_));
+    case Source::Stream: {
+        std::string ass = assHeader(*this);
+        ass.reserve(streamEvents_.size() * 64 + 1024);
+        for (const auto& e : streamEvents_)
+            ass += dialogueLine(e.start, e.end, e.text);
+        return loadAssRaw(ass);
+    }
+    case Source::AssText: // 原生 ASS 自带样式，重建无意义
+    case Source::None:
+        invalidate();
+        return true;
+    }
+    return false;
+}
+
+void AssRenderer::clearTrack()
 {
     if (track_) {
         ass_free_track(track_);
@@ -326,6 +384,15 @@ void AssRenderer::clear()
     frame_.reset();
     blocks_.clear();
     invalidate();
+}
+
+void AssRenderer::clear()
+{
+    clearTrack();
+    source_ = Source::None;
+    assSource_.clear();
+    srtSource_.clear();
+    streamEvents_.clear();
 }
 
 const AssFrame* AssRenderer::render(double posSec, int* changed)

@@ -990,7 +990,22 @@
 - [ ] 未实测：K3 需要真实网络阻塞源；K8 未做扬声器→麦克风环录；K2 字幕/章节未用带字幕
       的 `.ts` 单独构造。
 
-### Review 轮次索引（R4~R10）
+### R11 — 桥接 / UI 挂账清偿：R7 最后 8 条（2026-12-18）✅
+
+- [x] B1 内外字幕：新增 `extSubActive_`（按实际装载结果），外挂 `.ass` 也能挡住内挂流；
+      `appendEvent` 只允许写流式 track。
+- [x] B2 双语样式：`AssRenderer` 记录来源，`setBilingual` 对 srt/流式 track 立即重建。
+- [x] B3 暂停调参：uniform 更新拆出 `!framesUploaded_`，新增 `uniformDirty_`。
+- [x] B4 跨线程信号：复核不成立（Qt 自动排队 + getter 读 atomic），转长跑观察。
+- [x] B5 生命周期：`DanmakuClient` 析构等哈希任务归零；`library.json` 损坏先备份 `.corrupt`。
+- [x] U1 绑定刷新：章节用 `chapterCount`；新增 `statsVersion`/`eqVersion`/`favoritesVersion`。
+- [x] U2 设置页键位标签补 `hotkeyVersion` 依赖。
+- [x] U3 打包：`-Version` 最优先；逻辑抽 `scripts/lib/package-lib.ps1`，测试跑真实实现并接入 CI。
+- 验收：`ci-check.ps1 -Fast`（台账 + package 11 项 + 9 套单测）全绿；
+  `package.ps1 -CheckOnly -Version 1.8.0` 输出 1.8.0；`qmllint` 0 语法错误。
+- [ ] 未实测：B1/B2/B3/U1 的最终效果需要 GUI 画面与拖动验收；B5 未用真实损坏文件跑恢复。
+
+### Review 轮次索引（R4~R11）
 
 | 轮次 | 日期 | 规模 | 清单 |
 |---|---|---|---|
@@ -1001,7 +1016,8 @@
 | 第八轮 | 2026-11-07 | 27 条（2 P0 + 6 P1 + 10 P2 + 9 P3） | [REVIEW-R8](REVIEW-R8.md) |
 | R9 门禁加固 | 2026-12-18 | 2 项门禁：`wp-color-tests`（无 GPU 回归网）+ `check-ledger.ps1`；测试 7→8 | 本文件 §R9（无独立 REVIEW） |
 | R10 内核挂账清偿 | 2026-12-18 | R7 内核 8 条（7 条实测清偿 + 1 条补偿待环录）；新增 `wp-timeline-tests` 9 项，测试 8→9 | 本文件 §R10 / [REVIEW-R7](REVIEW-R7.md) 批次 3 |
+| R11 桥接/UI 挂账清偿 | 2026-12-18 | R7 桥接 5 + UI 3（15 条代码清偿 + 1 条复核不成立）；package 纯逻辑 11 项进 CI | 本文件 §R11 / [REVIEW-R7](REVIEW-R7.md) 批次 4 |
 
-> 口径：第四轮为"全量复核"，第五~八轮为增量 review；R9/R10 是 review 收尾批次，不新开
-> REVIEW 文档，明细分别落在本文件与 `REVIEW-R7` 批次 3。"条"按各轮 REVIEW 文档的计数口径，
-> R7 挂账按表格行计（R10 后内核 8 条全部有处置，剩余 8 行 = 桥接 5 + UI 3）。
+> 口径：第四轮为"全量复核"，第五~八轮为增量 review；R9/R10/R11 是 review 收尾批次，不新开
+> REVIEW 文档，明细分别落在本文件与 `REVIEW-R7` 批次 3/4。"条"按各轮 REVIEW 文档的计数口径，
+> R7 挂账按表格行计（R11 后 16 行全部有处置：15 条代码清偿 + 1 条复核不成立，剩余 0 行）。

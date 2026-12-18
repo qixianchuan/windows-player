@@ -65,7 +65,7 @@
   触发不了"设备率变化"分支。需要两台默认率不同的设备（如内置 44.1k + HDMI 48k）。
   代码路径已就位，逻辑为"比较前后 `deviceRate()` + 异步重建"。
 
-## 挂账（批次 1 后 23 条；批次 2 处理 8 条；R10 内核批次 8 条全部有处置：7 条实测清偿 + 1 条建模补偿待环录复核。下表剩余 8 条 = 桥接 5 + UI 3）
+## 挂账（批次 1 后 23 条；批次 2 处理 8 条；R10 内核 8 条；R11 桥接 5 + UI 3 条。R7 挂账至此全部有处置：15 条代码清偿（部分待 GUI/环录复核）+ 1 条复核不成立，剩余 0 行）
 
 ### 内核（8 条）
 
@@ -82,21 +82,21 @@
 
 ### 桥接（5 条）
 
-| 级别 | 问题 |
-|---|---|
-| P2 | `feedInternalSubToAss` 用 `subs_.empty()` 当"无外挂"判据，外挂 `.ass` 挡不住内挂流 → 内外字幕叠画；`assFedInternal_` 又让换轨时 `clear()` 清掉外挂 track |
-| P2 | 双语字幕：启动灌入已修（`setBilingual`），**播放中改了仍需重载字幕才生效**（`setBilingual` 对已装载 track 无效） |
-| P2 | 暂停时拖画面调节滑杆不生效（`ubuf_` 更新被 `framesUploaded_` 门控） | 需 GPU 实测 |
-| P2 | 解码线程 emit 的 `frameSizeChanged/renderModeChanged/subtitleGpuActiveChanged` 直接驱动 QML 改 `QQuickItem` 几何 | 需 GPU + 长跑 |
-| P2 | `DanmakuClient` 哈希任务捕获 `this` 的退出期 UAF；`MediaLibrary::load` 对损坏 JSON 静默空库 | R5 挂账 |
+| 级别 | 问题 | 备注 |
+|---|---|---|
+| P2 | `feedInternalSubToAss` 用 `subs_.empty()` 当"无外挂"判据，外挂 `.ass` 挡不住内挂流 → 内外字幕叠画；`assFedInternal_` 又让换轨时 `clear()` 清掉外挂 track | **R11 已清偿**：新增 `extSubActive_`（按外挂实际装载结果置位，`.ass` 也算），内挂流不再混入；`appendEvent` 只允许写 Stream track |
+| P2 | 双语字幕：启动灌入已修（`setBilingual`），**播放中改了仍需重载字幕才生效**（`setBilingual` 对已装载 track 无效） | **R11 已清偿**：`AssRenderer` 记录来源（ASS 原文/srt 条目/流式事件），`setBilingual` 对 Srt/Stream 立即重建 track |
+| P2 | 暂停时拖画面调节滑杆不生效（`ubuf_` 更新被 `framesUploaded_` 门控） | **R11 已清偿**：uniform 单独 `uniformDirty_` 门，暂停无新帧也重传 48B；GUI 拖动待实测 |
+| P2 | 解码线程 emit 的 `frameSizeChanged/renderModeChanged/subtitleGpuActiveChanged` 直接驱动 QML 改 `QQuickItem` 几何 | **R11 复核不成立**：跨线程信号自动排队，QML 绑定在 GUI 线程求值；`renderMode/subtitleGpuActive` getter 读 atomic。保留长跑观察 |
+| P2 | `DanmakuClient` 哈希任务捕获 `this` 的退出期 UAF；`MediaLibrary::load` 对损坏 JSON 静默空库 | **R11 已清偿**：析构置停机位并等 `tasks_` 归零；`library.json` 解析失败改名 `.corrupt` 备份，不再静默空库覆盖 |
 
 ### UI / 构建（3 条）
 
-| 级别 | 问题 |
-|---|---|
-| P2 | `chaptersList()` / `statsTop(10)` / `eqBand(index)` 当模型/绑定源 → 章节菜单空、统计不刷新、EQ 滑杆不动（热键标签已在批次 2 用 `hotkeyVersion` 修好，这三处仍挂） |
-| P2 | 设置页键位标签直调 `Q_INVOKABLE` 且注册路径不发信号 → 改键后标签不刷新 |
-| P3 | 收藏星标点击不变化（`isFavorite()` 进绑定 + `toggleFavorite` 只在全收藏时发信号）；`package.ps1 -Version` 分支不可达；`package_checks.tests.ps1` 把被测逻辑抄进测试且无 CI 入口 |
+| 级别 | 问题 | 备注 |
+|---|---|---|
+| P2 | `chaptersList()` / `statsTop(10)` / `eqBand(index)` 当模型/绑定源 → 章节菜单空、统计不刷新、EQ 滑杆不动（热键标签已在批次 2 用 `hotkeyVersion` 修好，这三处仍挂） | **R11 已清偿**：章节复用 `chapterCount`（NOTIFY=tracksChanged）；新增 `statsVersion`/`eqVersion`，QML 读版本号重建绑定 |
+| P2 | 设置页键位标签直调 `Q_INVOKABLE` 且注册路径不发信号 → 改键后标签不刷新 | **R11 已清偿**：设置页热键列表的绑定补读 `hotkeyVersion`（F1 卡与全局热键此前已修） |
+| P3 | 收藏星标点击不变化（`isFavorite()` 进绑定 + `toggleFavorite` 只在全收藏时发信号）；`package.ps1 -Version` 分支不可达；`package_checks.tests.ps1` 把被测逻辑抄进测试且无 CI 入口 | **R11 已清偿**：新增 `favoritesVersion`；`Get-AppVersion` 显式 `-Version` 最优先（实测 1.8.0）；逻辑抽 `scripts/lib/package-lib.ps1`，测试 dot-source 真实实现并接入 `ci-check` |
 
 ## 未采信（避免误报）
 
@@ -188,4 +188,39 @@
 - **K8 在途延迟**：46ms 是按 2048 帧回调块算出的模型值，未做扬声器→麦克风环录；若实测仍偏，
   需要把设备本身的额外缓冲（WASAPI 共享模式约 10ms 级）计入。
 - **K2 字幕/章节**：只用 PTS 断言验证了视频轨；内挂字幕与章节依赖带字幕的真实 `.ts`，未单独构造。
+
+---
+
+## 批次 4（R11，2026-12-18）：桥接 5 条 + UI 3 条清偿
+
+### 桥接
+
+| # | 问题 | 修复 | 验证 |
+|---|---|---|---|
+| B1 | 外挂 `.ass` 挡不住内挂流 → 叠字；换轨 `clear()` 连坐外挂 track | 新增 `extSubActive_`（按实际装载结果置位，`.ass`/srt 都算），`feedInternalSubToAss` 与 `appendEvent` 双重门禁：非 Stream track 不允许写事件 | 代码路径 + 编译；需带内挂+外挂 `.ass` 的片源做画面验收 |
+| B2 | 播放中改双语间距/颜色不生效 | `AssRenderer` 记录 `Source`（ASS 原文/srt 条目/流式事件）；`setBilingual` 对 Srt/Stream 立即 `rebuildForStyle()`，ASS 原文不重建（自带样式） | 编译 + 现有 `wp-ass-tests`；视觉待 GUI |
+| B3 | 暂停时拖画面调节无效 | `VideoRhiRenderer` 新增 `uniformDirty_`；`synchronize` 比较 4 个调节值，`render` 把 uniform 更新从 `!framesUploaded_` 里拆出来，暂停无新帧也重传 48B | 编译；需 GPU 拖动实测 |
+| B4 | 解码线程 emit 信号驱动 QML 几何 | **复核不成立**：Qt 跨线程信号自动排队，QML 绑定在 GUI 线程求值；`renderMode()/subtitleGpuActive()` getter 均读 atomic；未发现直接改 `QQuickItem` 几何的路径 | 读码复核，转入长跑观察项 |
+| B5 | `DanmakuClient` 哈希任务退出期 UAF；`MediaLibrary` 损坏 JSON 静默空库 | 析构置 `shuttingDown_` 并等 `tasks_` 归零（RAII 收尾，提前 return 也减计数）；`library.json` 解析失败/顶层非对象数组 → 改名 `.corrupt` 备份后再按空库启动 | 编译 + 代码路径；损坏文件恢复未做真实样本实测 |
+
+### UI / 构建
+
+| # | 问题 | 修复 | 验证 |
+|---|---|---|---|
+| U1 | 章节菜单空、统计不刷新、EQ 滑杆不动 | 章节复用 `chapterCount`（NOTIFY=tracksChanged）建立依赖；新增 `statsVersion`/`eqVersion` 属性与 `statsChanged/eqChanged`，在打开、心跳、改预设、改增益处递增；QML 绑定先读版本号 | QML 语法 `qmllint` 0 error；编译；交互待 GUI |
+| U2 | 设置页键位标签改键后不刷新 | 该列表绑定补读 `controller.hotkeyVersion`（与 F1 卡、全局热键同口径） | 同上 |
+| U3 | 收藏星标不变化；`package.ps1 -Version` 不可达；测试抄实现且无 CI 入口 | 新增 `favoritesVersion` 并在每次 toggle/导入设置后递增；`Get-AppVersion` 改为显式 `-Version` 最优先；DLL 匹配/iss 预处理/版本解析抽到 `scripts/lib/package-lib.ps1`，测试 dot-source 真实实现，并接入 `ci-check` check 阶段 | `package.ps1 -CheckOnly -Version 1.8.0` 输出 1.8.0；`package_checks` 11 项全绿；ci-check 已跑该测试 |
+
+### 验证
+
+- `ci-check.ps1 -Fast`：台账 + package 纯逻辑 11 项 + 编译 + 9 套单测全绿。
+- `package.ps1 -CheckOnly` / `-CheckOnly -Version 1.8.0`：版本解析分别输出 1.7.2 / 1.8.0。
+- `qmllint app\qml\Main.qml`：0 个语法错误。
+
+### 本批次未能实测
+
+- B1/B2 的最终效果要看画面：需要同时带内挂字幕与外挂 `.ass` 的片源，以及播放中拖双语间距/颜色。
+- B3 需要 GPU 环境实际拖亮度/对比度/饱和度/色温滑杆。
+- U1 的章节/统计/EQ 需要 GUI 交互逐项确认。
+- B5 的损坏 JSON 备份路径未用真实损坏文件跑一遍（只覆盖了代码分支与编译）。
 

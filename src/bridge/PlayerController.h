@@ -80,10 +80,28 @@ public:
     void setLoudnormI(int i) { player_.setLoudnormI(i); saveAllState(); emit settingsChanged(); }
     // R46：均衡器——0=关 1=人声 2=音乐 3=电影 4=自定义；eqBand(i) 读段增益
     Q_PROPERTY(int eqPreset READ eqPreset WRITE setEqPreset NOTIFY settingsChanged)
+    // R11：eqBand(i) 是无 NOTIFY 的 Q_INVOKABLE，10 根滑杆绑在它上面；
+    // 换预设/导入设置后不会重算。读一次版本号即可在每次增益变化时刷新。
+    Q_PROPERTY(int eqVersion READ eqVersion NOTIFY eqChanged)
     Q_INVOKABLE int eqBand(int i) const { return player_.eqBand(i); }
-    Q_INVOKABLE void setEqBand(int i, int db) { player_.setEqBand(i, db); saveAllState(); }
+    Q_INVOKABLE void setEqBand(int i, int db)
+    {
+        player_.setEqBand(i, db);
+        ++eqVersion_;
+        emit eqChanged();
+        saveAllState();
+        emit settingsChanged();
+    }
+    int eqVersion() const { return eqVersion_; }
     int eqPreset() const { return player_.eqPreset(); }
-    void setEqPreset(int p) { player_.setEqPreset(p); saveAllState(); emit settingsChanged(); }
+    void setEqPreset(int p)
+    {
+        player_.setEqPreset(p);
+        ++eqVersion_;
+        emit eqChanged();
+        saveAllState();
+        emit settingsChanged();
+    }
     Q_INVOKABLE double audioClock() const { return player_.audio_clock(); } // M3 诊断
     // R20：性能面板多行文本（等宽字体直接展示）
     Q_INVOKABLE QString perfText() const
@@ -164,10 +182,17 @@ public:
     // R32：收藏——置顶分组（QSet 持久化到 settings.json）；返回切换后的收藏状态
     Q_INVOKABLE bool toggleFavorite(const QString& path);
     Q_INVOKABLE bool isFavorite(const QString& path) const { return favorites_.contains(path); }
+    // R11（R7 UI 挂账）：isFavorite(path) 是 Q_INVOKABLE 无 NOTIFY，星标绑在它上面
+    // 建好就不再重算。QML 读一次版本号把绑定接到 favoritesChanged。
+    Q_PROPERTY(int favoritesVersion READ favoritesVersion NOTIFY favoritesChanged)
+    int favoritesVersion() const { return favoritesVersion_; }
     // R32：文件夹模式监视——整目录入列时调用；新视频文件落盘自动追加进列表
     Q_INVOKABLE void watchFolder(const QString& dir);
     // R49：播放历史统计（全本地 stats.json）——TopN 按累计观看秒排序
     Q_INVOKABLE QVariantList statsTop(int n) const;
+    // R11：statsTop(n) 同样是无 NOTIFY 的函数；统计随打开/心跳变化，QML 靠版本号重算
+    Q_PROPERTY(int statsVersion READ statsVersion NOTIFY statsChanged)
+    int statsVersion() const { return statsVersion_; }
     // ---- R35：键位自定义 ----
     Q_INVOKABLE QString hotkeySequence(const QString& action) const
     {
@@ -562,6 +587,10 @@ signals:
     void previewTickChanged(); // R36：一张预览图抽好了（QML 重查 previewTick）
     void animationExported(const QString& msg); // R47：动图导出完成（msg 含结果路径或失败原因）
     void mediaInfoReady(); // R65：一条播放列表媒体信息探测完成（QML 借 playlistModelVersion 重查缓存）
+    // R11：无 NOTIFY 的 Q_INVOKABLE 绑定源专用（收藏星标 / 统计榜 / EQ 滑杆）
+    void favoritesChanged();
+    void statsChanged();
+    void eqChanged();
     void stateChanged();
     void positionChanged();
     void errorOccurred(const QString& message);
@@ -641,6 +670,10 @@ private:
 
     // R3 字幕（subs_ 视频线程读/主线程写，subMu_ 保护）
     std::vector<core::SubtitleEntry> subs_;
+    // R11（R7 桥接挂账）：是否存在**已生效**的外挂字幕。不能再用 subs_.empty() 判断——
+    // 外挂 .ass 走 libass 原生路径、不进 subs_，旧判据会让内挂流同时喂进 libass 造成叠字，
+    // 并把 assFedInternal_ 置真，换轨时 clear() 连外挂 track 一起清掉。
+    bool extSubActive_ = false;
     QString subPath_; // R67：当前外挂字幕源路径（偏移导出用；空=无外挂或内挂）
     QString snapshot_format_ = "png"; // R68：截图格式（png/jpg）
     int snapshot_quality_ = 90;       // R68：JPEG 质量（1~99，PNG 忽略）
@@ -684,6 +717,9 @@ private:
     // R49：播放历史统计（stats.json 全本地，无网络上报）
     QTimer* statsTimer_ = nullptr; // 10s 心跳：播放中累积观看秒
     QJsonObject stats_;            // path -> {count, seconds, maxPos, duration, last, finished}
+    int statsVersion_ = 0;         // R11：statsChanged 代数（QML 重算 statsTop）
+    int favoritesVersion_ = 0;     // R11：收藏变化代数（QML 重算 isFavorite）
+    int eqVersion_ = 0;            // R11：EQ 增益变化代数（QML 重算 eqBand）
     void statsHeartbeat(); // 心跳：播放中累积 10s 观看时长 + 更新位置/完成度
     void saveStats();      // stats.json 原子落盘（readJson/writeJson 同模式）
     // R35：键位表（action→sequence；空 = 用默认）与捕获态

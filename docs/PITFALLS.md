@@ -1432,3 +1432,40 @@ seek 目标必须保持 0 基；回卷用的 `prev_pos` 同理。
 **音频时钟**：SDL 回调一次从环形缓冲拉走 2048 帧，这些样本已离开 `used_` 但还没出声。
 `clock()` 不扣这段会恒定超前 2048 / 设备率（44.1kHz ≈ 46ms）。补偿只在播放时做；
 暂停时设备不再拉数据，环形缓冲里的剩余量就是全部未播，不能扣。
+
+## 20. R11：QML 绑定、测试与"语义容器"的三个坑
+
+**坑 1：无 NOTIFY 的 `Q_INVOKABLE` 不能直接当绑定源。**
+`controller.chaptersList()` / `statsTop(10)` / `eqBand(i)` / `isFavorite(p)` / `hotkeySequence(a)`
+都是函数调用，QML 绑定只在建立时求值一次，之后数据变了也不重算——表现是"菜单空一次、
+统计永不刷新、滑杆拖了回弹、星标点了不亮、改键标签不动"。
+修法不是给函数加信号（QML 绑定不跟踪函数内部），而是配一个**版本号属性**：
+```qml
+value: { controller.eqVersion; return controller.eqBand(index) }
+```
+C++ 侧在数据变化处 `++eqVersion_; emit eqChanged();`。
+排查口径：QML 里凡是 `model:` / `text:` / `value:` 直接写 `controller.xxx()` 的，都要问
+"这个函数什么时候会变？它靠什么 NOTIFY 重算？"。R11 一次性找出 5 处，其中 3 处是
+前几轮修过同类问题后漏掉的。
+
+**坑 2：测试抄实现，改了实现测试还是绿的。**
+`package_checks.tests.ps1` 把 DLL 匹配和 iss 替换抄了一份；R8 把 iss 改成
+`__APP_VERSION__`/`__DIST_DIR__` 占位符后，package.ps1 改了，测试仍在测旧格式且全绿——
+它测的是"测试自己"，不是"要发布的脚本"。
+修法：纯逻辑抽到 `scripts/lib/package-lib.ps1`，package.ps1 与测试都 dot-source 同一份；
+测试必须有 CI 入口（接进 `ci-check.ps1`），否则等于没有。
+顺带抓出 `Get-AppVersion` 的显式 `-Version` 分支不可达（先读 CMake 就 return 了）。
+
+**坑 3：别拿一个容器当另一个语义的判据。**
+`subs_.empty()` 只表示"没有外挂 srt 条目"，不表示"没有外挂字幕"——外挂 `.ass` 走 libass
+原生路径，不进 `subs_`。用它挡内挂流的结果是：`.ass` 用户画面叠两层字，而且
+`assFedInternal_` 被置真，换轨 `clear()` 把外挂 track 一起清掉。
+修法：单独维护 `extSubActive_`，按外挂**实际装载结果**置位（srt 条目数 > 0 或 ass 装载成功）。
+排查口径：每个 `empty()` / `size() == 0` 判断，都问"这个容器真的代表我想表达的那个集合吗？"。
+
+**坑 4：QThreadPool 任务捕获 `this`，析构必须先等计数归零。**
+`DanmakuClient` 的 16MB 哈希任务在全局线程池跑，捕获 `this` 读 `generation_` 并
+`invokeMethod(this)`。对象先析构、任务后跑 = UAF（退出时才触发，平时测不到）。
+修法：析构置 `shuttingDown_`，用 `tasks_` + condition_variable 等已投递任务退出；
+任务体用 RAII 收尾，任何提前 return 都减计数。任务只读文件/局部变量、不依赖 GUI
+事件循环，等待是毫秒级；队列回调随 QObject 析构自动丢弃。

@@ -9,6 +9,9 @@
 #include <QThreadPool>
 #include <QVariantList>
 
+#include <condition_variable>
+#include <mutex>
+
 class DanmakuClient : public QObject {
     Q_OBJECT
     Q_PROPERTY(bool configured READ configured NOTIFY configChanged)
@@ -27,6 +30,7 @@ public:
     };
 
     explicit DanmakuClient(QObject* parent = nullptr);
+    ~DanmakuClient() override; // R11：等哈希任务退出，避免退出期 UAF
 
     bool configured() const { return !appId_.isEmpty() && !appSecret_.isEmpty(); }
     QString appId() const { return appId_; }
@@ -57,6 +61,7 @@ private:
     void matchAsync(const QString& videoPath, const QString& fileName,
                     qint64 fileSize, quint64 gen);
     static QString fileHash16M(const QString& path, QString* err);
+    void taskDone(); // 哈希任务收尾（计数 + 唤醒析构等待）
 
     QNetworkAccessManager nam_;
     QString appId_, appSecret_;
@@ -66,4 +71,11 @@ private:
     // 过期就丢弃——否则连播快进时上一集的弹幕响应会覆盖当前集的 danmaku_，
     // 表现为"播 A 的片子显示 B 的弹幕"
     quint64 generation_ = 0;
+    // R11（R7 挂账）：QThreadPool 任务捕获 this 的退出期 UAF 防护。
+    // 析构置 shuttingDown_ 并等待 tasks_ 归零；任务体不再碰 QObject 成员，
+    // 只把结果排队回 GUI（队列事件随 QObject 析构自动丢弃）。
+    std::mutex taskMu_;
+    std::condition_variable taskCv_;
+    int tasks_ = 0;
+    bool shuttingDown_ = false;
 };

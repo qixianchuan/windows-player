@@ -20,6 +20,30 @@ DanmakuClient::DanmakuClient(QObject* parent)
 {
 }
 
+// R11：哈希任务跑在全局线程池，捕获 this。若客户端先析构、任务后跑，
+// 任务里的 generation_ 读取和 invokeMethod(this) 都是 UAF（R5 挂账）。
+// 析构时先禁新任务，再等已投递任务收尾——任务只读文件/局部变量，
+// 不依赖 GUI 事件循环，等待是毫秒级；队列回调随 QObject 析构自动丢弃。
+DanmakuClient::~DanmakuClient()
+{
+    {
+        std::lock_guard<std::mutex> lk(taskMu_);
+        shuttingDown_ = true;
+    }
+    std::unique_lock<std::mutex> lk(taskMu_);
+    taskCv_.wait(lk, [this] { return tasks_ == 0; });
+}
+
+void DanmakuClient::taskDone()
+{
+    {
+        std::lock_guard<std::mutex> lk(taskMu_);
+        if (tasks_ > 0)
+            --tasks_;
+    }
+    taskCv_.notify_all();
+}
+
 void DanmakuClient::setAppId(const QString& v) { appId_ = v.trimmed(); emit configChanged(); }
 void DanmakuClient::setAppSecret(const QString& v) { appSecret_ = v.trimmed(); emit configChanged(); }
 void DanmakuClient::setBaseUrl(const QString& v) { baseUrl_ = v.trimmed(); emit configChanged(); }
@@ -127,7 +151,18 @@ void DanmakuClient::matchAsync(const QString& videoPath, const QString& fileName
 {
     // 哈希计算放到线程池：同步读 16MB 阻塞 GUI 线程（本地 SSD ~30ms，
     // 机械盘/网络盘可达数百 ms），表现为打开文件瞬间的界面卡顿
+    {
+        std::lock_guard<std::mutex> lk(taskMu_);
+        if (shuttingDown_)
+            return; // 析构已开始，不再投递新任务
+        ++tasks_;
+    }
     auto* task = QRunnable::create([this, videoPath, fileName, fileSize, gen] {
+        // 无论从哪个提前返回口退出都要减计数，析构才不会永久等待
+        struct TaskDone {
+            DanmakuClient* c;
+            ~TaskDone() { c->taskDone(); }
+        } done{this};
         QString err;
         const QString hash = fileHash16M(videoPath, &err);
         if (hash.isEmpty()) {
