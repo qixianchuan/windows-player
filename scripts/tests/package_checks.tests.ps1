@@ -1,9 +1,9 @@
 ﻿#Requires -Version 5.1
-# package-lib.ps1 的回归测试（R6 建，R11 改为直接测真实实现）——
+# package-lib.ps1 的回归测试（第六轮 review 建，R93 改为直接测真实实现）——
 # 不依赖打包/Inno，独立可跑，也已接入 ci-check.ps1 的 check 阶段：
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\tests\package_checks.tests.ps1
 #
-# R7 挂账：旧版把 package.ps1 的 DLL 匹配 / iss 替换"抄"进测试，R8 把 iss 改成
+# 第七轮 review 挂账：旧版把 package.ps1 的 DLL 匹配 / iss 替换"抄"进测试，第八轮 review 把 iss 改成
 # __APP_VERSION__/__DIST_DIR__ 占位符后，测试仍在测旧格式而且一直是绿的。
 # 现在统一 dot-source scripts\lib\package-lib.ps1，package.ps1 与测试跑同一份函数。
 #
@@ -11,7 +11,7 @@
 #  1) Get-MissingFFmpegDlls：5 个前缀齐全 = 无缺失；缺 swresample = 恰好报它。
 #  2) Expand-InstallerIss：真实 scripts\installer.iss 的占位符被替换、OutputDir 绝对化、
 #     不再残留 __ 占位符或相对 OutputDir。
-#  3) Get-AppVersion：显式 -Version 优先（R7 挂账的不可达分支）、CMake 真值源、
+#  3) Get-AppVersion：显式 -Version 优先（第七轮 review 挂账的不可达分支）、CMake 真值源、
 #     -SkipBuild 时退 CMakeCache、全无时 0.0.0。
 
 $ErrorActionPreference = 'Stop'
@@ -59,7 +59,7 @@ New-Item -ItemType Directory -Force (Join-Path $vroot "build") | Out-Null
 "CMAKE_PROJECT_VERSION:STATIC=8.8.8" |
     Set-Content -Path (Join-Path $vroot "build\CMakeCache.txt") -Encoding UTF8
 Assert ((Get-AppVersion -Root $vroot) -eq "9.9.9") "默认读 CMakeLists 单一真值源"
-# R7 挂账：旧实现先读 CMake，-Version 不配 -SkipBuild 时被静默盖掉（分支不可达）
+# 第七轮 review 挂账：旧实现先读 CMake，-Version 不配 -SkipBuild 时被静默盖掉（分支不可达）
 Assert ((Get-AppVersion -Root $vroot -Version "1.8.0") -eq "1.8.0") "显式 -Version 优先于 CMake（不带 -SkipBuild）"
 Assert ((Get-AppVersion -Root $vroot -SkipBuild) -eq "8.8.8") "-SkipBuild 且无显式版本 → 退 CMakeCache"
 $empty = Join-Path $root "empty"

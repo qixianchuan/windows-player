@@ -104,7 +104,7 @@ if(Qt6_FOUND AND HAVE_FFMPEG)
     )
     target_include_directories(player-app PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
     # R5：QRhi（rhi/qrhi.h）位于 QtGui 的版本化头目录。
-    # R8：原写法拼出的实际是 ".../msvc2022_64/QtGui/6.8.3/QtGui"——**少一层 include/**，
+    # 第八轮 review：原写法拼出的实际是 ".../msvc2022_64/QtGui/6.8.3/QtGui"——**少一层 include/**，
     # 该路径不存在（实测；Qt6::Gui 自己已带正确路径，所以这个错一直没暴露）。
     # 改成真实存在的那条，并加 EXISTS 守卫，避免"看起来在补依赖、实际什么都没加"。
     get_filename_component(QT_INSTALL_INCLUDE "${Qt6_DIR}/../../.." ABSOLUTE)
@@ -114,7 +114,7 @@ if(Qt6_FOUND AND HAVE_FFMPEG)
     endif()
     # 生成的 qmltyperegistrations.cpp 无 #include 却引用 QQuickRhiItem/VideoRhiItem，
     # 用 /FI 强制注入声明。
-    # R8：原写法 "/FI\"...\"" 在 Ninja 生成器下被原样传给 cl → 带引号的文件名 →
+    # 第八轮 review：原写法 "/FI\"...\"" 在 Ninja 生成器下被原样传给 cl → 带引号的文件名 →
     # C1083（实测 -G Ninja 全仓编不过，VS 生成器正常）。拆成两个参数即可两边都对。
     target_compile_options(player-app PRIVATE /FI
         "${CMAKE_CURRENT_SOURCE_DIR}/src/qmlreg_force_include.h")
@@ -226,7 +226,7 @@ if(Qt6_FOUND AND HAVE_FFMPEG)
     # 缺它就漏掉 QtQuick.Controls/Dialogs/Layouts 与 Fusion 样式插件
     #（我们用了 QQuickStyle::setStyle("Fusion")，样式插件是必需的）。
     # --no-translations：本项目不用 Qt Linguist（见 Lang 的字典方案），省下几百 KB
-    # R8：本工程没有 install() 规则（全文件 0 条），`cmake --install` 会 exit 0 但产出
+    # 第八轮 review：本工程没有 install() 规则（全文件 0 条），`cmake --install` 会 exit 0 但产出
     # 0 个文件（实测）——要分发请用 scripts\package.ps1，别照旧注释做"静默空部署"。
     get_target_property(_qmake_exe Qt6::qmake IMPORTED_LOCATION)
     get_filename_component(_qt_bin_dir "${_qmake_exe}" DIRECTORY)
@@ -268,7 +268,7 @@ if(TARGET SDL2::SDL2)
     target_link_libraries(wp-core-tests PRIVATE SDL2::SDL2)
 endif()
 
-# ---------- wp-timeline-tests：容器起点归一化 + EOF drain（R10） ----------
+# ---------- wp-timeline-tests：容器起点归一化 + EOF drain（R92） ----------
 # 用 third_party/testmedia/t_ts_offset.ts（start_time=1.44s）验证：
 #   1) 对外 position/duration/seek 全部归零到文件内时间
 #   2) 视频解码器 EOF send nullptr 后尾帧全部上屏（原先每个文件丢 thread_count 帧）
@@ -308,7 +308,7 @@ target_include_directories(wp-packet-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/
 target_compile_options(wp-packet-tests PRIVATE /utf-8)
 target_link_libraries(wp-packet-tests PRIVATE ffmpeg::ffmpeg)
 
-# ---------- wp-tempo-tests：AudioTempo 公开 API 输入域单测（R6）——仅 FFmpeg 头/库 ----------
+# ---------- wp-tempo-tests：AudioTempo 公开 API 输入域单测（第六轮 review）——仅 FFmpeg 头/库 ----------
 # 被测的是 init() 对 tempo<=0 的防御（tempo=0 会让 tempo_chain 的 while(s<0.5) 死循环）。
 # 该断言在 init 入口、任何 FFmpeg 运行时调用之前返回，故测试不依赖声卡/滤镜图。
 # 运行时需 FFmpeg DLL 在 PATH（import 库链接期需要），与 wp-packet-tests 同口径
@@ -350,8 +350,8 @@ add_executable(wp-danmaku-tests EXCLUDE_FROM_ALL
 target_include_directories(wp-danmaku-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_compile_options(wp-danmaku-tests PRIVATE /utf-8)
 
-# ---------- wp-color-tests：HDR 传递函数与 yuv.frag 源码守卫（R9）——零依赖 ----------
-# 由来：R8 的 2 个 P0（PQ 全白 / HLG 发灰）在仓库里活了二十轮——CI 无 GPU、无 HDR
+# ---------- wp-color-tests：HDR 传递函数与 yuv.frag 源码守卫（R91）——零依赖 ----------
+# 由来：第八轮 review 的 2 个 P0（PQ 全白 / HLG 发灰）在仓库里活了二十轮——CI 无 GPU、无 HDR
 # 素材，shader 数学没有任何自动化覆盖。本套件用 ST 2084 / ARIB STD-B67 的公开锚点
 # 验证参考实现，并直读 app/shaders/yuv.frag（剥注释后）校验公式与常量：公式一旦被
 # 改回 c3*(c1-p) 或一次函数分段，不需要 GPU 也会立刻变红。

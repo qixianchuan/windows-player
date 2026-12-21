@@ -1,7 +1,7 @@
-# 第八轮 Code Review（2026-11-07，1.7.2 → R8）
+# 第八轮 Code Review（2026-11-07，1.7.2 之后）
 
 本轮以**实测为准**：先跑通构建、7 套单测与完整门禁（`ci-check.ps1` 含 smoke）作为基线，
-再用自制片源与逐像素取样验证图形路径。所有结论都带 file:line 与可复现证据；与 R5~R7
+再用自制片源与逐像素取样验证图形路径。所有结论都带 file:line 与可复现证据；与第五~七轮 review
 已修/已挂账条目重复的一律不重复计数。
 
 **计数口径**：本轮共 **27 条** = P0 2 + P1 6 + P2 10 + P3 9（25 条代码/构建 + 2 条文档）。
@@ -47,7 +47,7 @@
 
 | # | 问题 | 证据 | 修复 |
 |---|---|---|---|
-| 1 | **CI 的 gate 阶段退出码恒 0** | `-Command "…; exit $LASTEXITCODE"` 用**双引号**，外层 PowerShell 先展开 → 子进程拿到无参 `exit`。实测：双引号 exit=0、单引号 exit=3（同一份会 `exit 3` 的脚本） | 改单引号；R7 #10 修了 `-File` 分词，引号又开了第二个洞 |
+| 1 | **CI 的 gate 阶段退出码恒 0** | `-Command "…; exit $LASTEXITCODE"` 用**双引号**，外层 PowerShell 先展开 → 子进程拿到无参 `exit`。实测：双引号 exit=0、单引号 exit=3（同一份会 `exit 3` 的脚本） | 改单引号；第七轮 #10 修了 `-File` 分词，引号又开了第二个洞 |
 | 2 | **ci-check build 阶段不校验产物** | `Select-String "player-app.vcxproj ->"` 只打印、不当判据。实测 `-DCMAKE_DISABLE_FIND_PACKAGE_Qt6=TRUE` → configure 0 / build 0 / **无 player-app.exe**，而 pre-commit（-Fast 不含 smoke）照样绿 | 硬判 `Test-Path build\Release\player-app.exe` + 判"是本次构建产出" |
 | 3 | **「关闭内挂字幕」关不掉** | QML 传 `subPref=-1`，而 `av_find_best_stream` 的 `wanted_stream_nb=-1` 语义是"自动挑最佳"。实测 t3sub.mkv：`-1 → 2`（仍选中）、`-2 → -1`（真关闭） | 新增 `VideoPlayer::kSubtitleOff = -2` 哨兵；桥接把 QML 的 -1 映射成它 |
 | 4 | **播放列表"时长·分辨率"列恒空** | `ffprobe -of csv=p=0` 对 `format=duration:stream=width,height` 输出**两行**（`640,360` / `30.023`），`split(',')` 只有 2 段而判据要 `>=3`。实测 5 个文件全部 parts=2 | 改为按行解析：含逗号行=宽高，纯数字行=时长 |
@@ -65,7 +65,7 @@
 | 11 | **`MediaLibrary::find()` 返回内部指针**，`entries_` 扩容即悬垂 | 改 `findIndex()` + `at(idx)`，不跨修改点持有 |
 | 12 | **依赖脚本在干净机器上建不出依赖却打印 [OK]** | `New-Item` 建目标目录；判原生工具退出码；解压后重排顶层目录（Expand-Archive 保留 zip 顶层，实测）；`fetch-libass-runtime` 补 `param([string]$DestDir)`（原先 `-DestDir` 被静默丢弃）并创建 `{lib,bin,include\ass}` |
 | 13 | **`crashinfo.ps1` 无 BOM + 中文正则** → PS 5.1 按 936 解码、永不命中（实测 NOMATCH / 带 BOM 时 MATCH） | 改写为带 BOM + `\u` 转义 |
-| 14 | **`subSecondColorAss()` 裸 `std::stoi`**（R6 挂账）：手改/导入坏 settings 即 abort | 改 `QString::toInt(&ok,16)`，非法按整色无效回默认 |
+| 14 | **`subSecondColorAss()` 裸 `std::stoi`**（第六轮挂账）：手改/导入坏 settings 即 abort | 改 `QString::toInt(&ok,16)`，非法按整色无效回默认 |
 | 15 | **测试空断言**：`nanSafe` 全称量化（整条丢弃时恒 true）、`CHECK(true, …)` | 先固定"必须入库"，`test_ass` 改等值断言 |
 | 16 | **`VideoPlayer.h` 用 `std::clamp` 却未 include `<algorithm>`**（单独 include 该头的 TU 编不过，实测 C2039） | 补 include |
 
@@ -86,10 +86,10 @@
 ## 本轮亲踩并固化
 
 **`edit` 工具会丢掉 `.ps1` 的 UTF-8 BOM**。我改完 6 个脚本后，`ci-check.ps1` 直接变成
-PS 5.1 解析失败（`Unexpected token`），与 R7 #11 是同一个坑的第三次复发。处置：
+PS 5.1 解析失败（`Unexpected token`），与第七轮 #11 是同一个坑的第三次复发。处置：
 ① 全部补回 BOM；② 在 `ci-check.ps1` 的 check 阶段新增**字节级**守卫——含非 ASCII 的
 `.ps1` 必须带 BOM。语法检查（`ParseInput`）挡不住这条，因为**用错编码解出的乱码也能解析通过**
-（R7 那次"全 0 错误"的体检就是这么漏的）。
+（第七轮 review 那次"全 0 错误"的体检就是这么漏的）。
 
 ## 验证
 

@@ -1,4 +1,4 @@
-// test_color_transfer.cpp — HDR 传递函数与 yuv.frag 源码守卫（R9）
+// test_color_transfer.cpp — HDR 传递函数与 yuv.frag 源码守卫（R91）
 //
 // 由来：REVIEW-R8 的两个 P0（PQ 全白、HLG 发灰）都出在 shader 的传递函数上，
 // 而此前二十轮没有任何自动化覆盖——CI 无 GPU、无 HDR 素材，只能靠人眼逐像素看。

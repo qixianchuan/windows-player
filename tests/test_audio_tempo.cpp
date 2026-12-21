@@ -1,4 +1,4 @@
-// tests/test_audio_tempo.cpp - R6：AudioTempo::init 公开 API 输入域单测
+// tests/test_audio_tempo.cpp - 第六轮 review：AudioTempo::init 公开 API 输入域单测
 //
 // 守卫被测：init() 对 tempo<=0 的防御。tempo==0 时 tempo_chain 的
 //   while (s < 0.5f) { s *= 2.0f; }  因 0*2==0 永不收敛 → 死循环（卡死音频线程）。

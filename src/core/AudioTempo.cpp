@@ -49,7 +49,7 @@ bool AudioTempo::init(int in_rate, int out_rate, const AVChannelLayout& ch_layou
     };
 
     if (tempo <= 0.0f)
-        return fail("tempo 必须 > 0"); // R6：tempo=0 会让 tempo_chain 的 while(s<0.5) 死循环
+        return fail("tempo 必须 > 0"); // 第六轮 review：tempo=0 会让 tempo_chain 的 while(s<0.5) 死循环
     tempo_ = tempo;
     if (out_rate <= 0)
         out_rate = in_rate;

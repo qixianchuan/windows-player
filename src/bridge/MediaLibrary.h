@@ -39,7 +39,7 @@ private:
     void onProcFinished();                 // 子进程完成（状态机推进）
     void startOne(const QString& path);
     QString toolPath(const char* exe) const;
-    // R8：返回**下标**而不是内部 QVariantMap 指针。entries_ 是 QList，append/移除都会
+    // 第八轮 review：返回**下标**而不是内部 QVariantMap 指针。entries_ 是 QList，append/移除都会
     // 搬移元素，裸指针在 scan() 之后即可能悬垂（埋雷，触发面取决于扩容时机）。
     // 返回 -1 表示未找到；调用方拿到下标后立刻取用、不跨修改点持有。
     int findIndex(const QString& path) const;

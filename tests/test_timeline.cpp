@@ -1,4 +1,4 @@
-// tests/test_timeline.cpp — R10：容器起点归一化 + 解码器 EOF drain 回归
+// tests/test_timeline.cpp — R92：容器起点归一化 + 解码器 EOF drain 回归
 //
 // 两条都是"没有 GPU/没有人眼就发现不了"的缺陷：
 //   1) MPEG-TS 的 start_time 常见 1.44s。旧实现直接用原始 PTS，

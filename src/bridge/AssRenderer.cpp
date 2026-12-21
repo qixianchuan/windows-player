@@ -223,7 +223,7 @@ void AssRenderer::setOffsetY(int px)
 }
 
 // R45：双语叠放参数——次行间距（PlayRes 像素）与次行颜色。
-// R11：已装载的 track 立即重建（原实现只对"下次装载"生效，设置页拖完没反应）
+// R93：已装载的 track 立即重建（原实现只对"下次装载"生效，设置页拖完没反应）
 void AssRenderer::setBilingual(int lineGap, const std::string& secondColorAss)
 {
     if (lineGap == secondGap_ && secondColorAss == secondColorAss_)
@@ -342,7 +342,7 @@ bool AssRenderer::beginStream()
 bool AssRenderer::appendEvent(double start, double end, const std::string& text)
 {
     // 只往"我们自己的流式 track"里追加。外挂 .ass 已装载时 source_ 不是 Stream，
-    // 此时再追加会把内挂字幕混进外挂 track（R7 叠字/换轨连坐的根因之一）。
+    // 此时再追加会把内挂字幕混进外挂 track（第七轮 review 叠字/换轨连坐的根因之一）。
     if (!track_ || text.empty() || source_ != Source::Stream)
         return false;
     const std::string line = dialogueLine(start, end, text);

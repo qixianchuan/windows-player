@@ -52,8 +52,8 @@ bool VideoPlayer::open(const std::string& path, std::string* err,
                        int audioPref, int subPref)
 {
     stop(); // 可复用：先清掉上一次的解码资源
-    // R10：世代号在 stop() 之后自增——stop 期间旧解码线程可能已经排了一条 EOF
-    // 通知，它带的是旧号；本次 open 完成后桥接层比对即可丢弃（R7 挂账竞态）
+    // R92：世代号在 stop() 之后自增——stop 期间旧解码线程可能已经排了一条 EOF
+    // 通知，它带的是旧号；本次 open 完成后桥接层比对即可丢弃（第七轮 review 挂账竞态）
     generation_.fetch_add(1);
     io_abort_.store(false); // 复位停机中断标志，允许本次 open/读包阻塞推进
     io_wake_.store(false);  // 复位上一次 seek 可能遗留的打断标志
@@ -92,7 +92,7 @@ bool VideoPlayer::open(const std::string& path, std::string* err,
 
     // 探测期间读掉的包（默认 max_analyze_duration≈5s）在 seekable 输入下不回放，
     // 从头重读补回，否则文件开头几秒的字幕/数据流包会永久丢失。
-    // R10 实测：av_seek_frame/avformat_seek_file 在 stream_index=-1 时用的是
+    // R92 实测：av_seek_frame/avformat_seek_file 在 stream_index=-1 时用的是
     // **0 基**时间轴（内部自己加 start_time）。这里传 start_time 会多跳一个偏移
     // （t_ts_offset.ts 传 1.44 直接吞掉开头 1s），所以回卷与 seek 都必须传 0 基。
     if (av_seek_frame(fmt_, -1, 0, AVSEEK_FLAG_BACKWARD) < 0)
@@ -264,7 +264,7 @@ bool VideoPlayer::open(const std::string& path, std::string* err,
 
     // ---- 音频流（可选：没有也能无声播）；audioPref 指定流号用于换轨 ----
     audio_stream_ = av_find_best_stream(fmt_, AVMEDIA_TYPE_AUDIO, audioPref, -1, nullptr, 0);
-    // R7：失败时 av_find_best_stream 返回的是 AVERROR（如 -1381258232），不是 -1。
+    // 第七轮 review：失败时 av_find_best_stream 返回的是 AVERROR（如 -1381258232），不是 -1。
     // 全仓判据都用 >= 0 所以不影响分支，但 audioStream() 会把这个错误码暴露给 UI
     if (audio_stream_ < 0)
         audio_stream_ = -1;
@@ -333,13 +333,13 @@ bool VideoPlayer::open(const std::string& path, std::string* err,
     is_open_ = true;
 
     // ---- 内挂字幕流（可选，R4）：demux 线程直接解码，不占 packet 队列 ----
-    // R8：subPref == kSubtitleOff 时**不做**自动选择。原实现把"关闭"也译成 -1 传进来，
+    // 第八轮 review：subPref == kSubtitleOff 时**不做**自动选择。原实现把"关闭"也译成 -1 传进来，
     // 而 -1 在 av_find_best_stream 里正是"自动挑最佳"→ 点"关闭"重开后字幕依旧挂着，
     // 且 QML 的 `currentSubtitleTrack === -1` 判断永远不亮（实测 t3sub.mkv 始终 sub=2）。
     sub_stream_ = (subPref == kSubtitleOff)
         ? -1
         : av_find_best_stream(fmt_, AVMEDIA_TYPE_SUBTITLE, subPref, -1, nullptr, 0);
-    // R7：同 audio_stream_——失败返回 AVERROR，而 QML 用 `currentSubtitleTrack === -1`
+    // 第七轮 review：同 audio_stream_——失败返回 AVERROR，而 QML 用 `currentSubtitleTrack === -1`
     // 判断"关闭"项是否勾选，错误码会让该判断永远为假
     if (sub_stream_ < 0)
         sub_stream_ = -1;
@@ -348,7 +348,7 @@ bool VideoPlayer::open(const std::string& path, std::string* err,
         const AVCodec* scodec = avcodec_find_decoder(sst->codecpar->codec_id);
         if (scodec) {
             subcodec_ = avcodec_alloc_context3(scodec);
-            // R7：必须把 codecpar 搬进解码器上下文（与视频 107 行、音频 261 行同口径）。
+            // 第七轮 review：必须把 codecpar 搬进解码器上下文（与视频 107 行、音频 261 行同口径）。
             // 漏了这一步，dvdsub 的调色板（extradata）等参数全丢 → 字幕颜色错/解码器 init 失败
             if (!subcodec_ || avcodec_parameters_to_context(subcodec_, sst->codecpar) < 0
                 || avcodec_open2(subcodec_, scodec, nullptr) < 0) {
@@ -365,7 +365,7 @@ bool VideoPlayer::open(const std::string& path, std::string* err,
     if (sub_stream_ >= 0)
         fmt_->streams[sub_stream_]->discard = AVDISCARD_DEFAULT; // 确保 demuxer 输出该流
     // open 前请求的倍速（如 WP_SPEED 启动钩子）现在才能真正应用。
-    // R6：loudnorm / 均衡器是持久化成员、跨片不重置——若在 1x 开新片，旧判据
+    // 第六轮 review：loudnorm / 均衡器是持久化成员、跨片不重置——若在 1x 开新片，旧判据
     // (pending_speed_ != 1.0f) 不成立就跳过建图，本片的 loudnorm/EQ 会静默失效
     //（前一片的 ln_req_/eq_req_ 一次性标志已被音频线程消费）。故只要任一音频滤镜开着
     // 就建图（apply_tempo 对 1x+滤镜 会建 atempo=1.0 占位图，见 R46）
@@ -450,7 +450,7 @@ void VideoPlayer::demux_loop()
 
         const int rret = av_read_frame(fmt_, pkt);
         if (rret < 0) {
-            // R10：seek 打断——io_wake_ 是"自己人"标记，不能当断流记 io_error_，
+            // R92：seek 打断——io_wake_ 是"自己人"标记，不能当断流记 io_error_，
             // 回循环头消费 seek_req_ 才是正确出口（AVERROR_EXIT 也可能是 stop 所致，
             // 那种情况 running_ 已为 false，落到下面的通用错误分支后随循环退出）
             if (rret == AVERROR_EXIT && running_ && io_wake_.exchange(false)) {
@@ -513,7 +513,7 @@ void VideoPlayer::audio_loop()
         }
         if (!running_) break;
 
-        // R7：设备率变更（热切换换了台默认采样率不同的设备）→ 按新率重建 swr/滤镜图。
+        // 第七轮 review：设备率变更（热切换换了台默认采样率不同的设备）→ 按新率重建 swr/滤镜图。
         // 与倍速请求同样在循环头消费：重建要持 speed_mu_，此处必然不在 write() 背压里
         if (const int newRate = swr_rate_req_.exchange(0); newRate > 0)
             rebuild_audio_for_rate(newRate);
@@ -576,7 +576,7 @@ void VideoPlayer::audio_loop()
     }
 }
 
-// R7：EOF 通知的唯一出口。抽出来的原因：原实现只在 audio_loop 尾部发通知，
+// 第七轮 review：EOF 通知的唯一出口。抽出来的原因：原实现只在 audio_loop 尾部发通知，
 // 而无音轨文件（以及"音频设备打不开 → 降级无声"）时 audio_loop **根本不会启动**
 // → 自动连播 / 列表循环 / 看完关机全部静默失效（实测 v_only.avi 播到结尾无任何 EOF 日志）。
 // "等缓冲播空"的语义留在 audio_loop 里，本函数只负责防重与派发
@@ -648,11 +648,11 @@ void VideoPlayer::handle_audio_frame(AVFrame* aframe)
     maybeLoopBack();
 }
 
-// R7：A-B 回跳门卫。原实现内联在 handle_audio_frame 里，而无音轨文件根本不走那条路径
+// 第七轮 review：A-B 回跳门卫。原实现内联在 handle_audio_frame 里，而无音轨文件根本不走那条路径
 //（video_loop 按帧时长自行定速）→ A-B 循环在无音轨素材上完全失效，UI 却照常显示"循环中"
 void VideoPlayer::maybeLoopBack()
 {
-    // R10：区间由 GUI 线程写、两个解码线程读，先各取一次快照再比较——
+    // R92：区间由 GUI 线程写、两个解码线程读，先各取一次快照再比较——
     // 逐字段读原子量会让 a/b 来自两个不同世代（改区间瞬间可能误触发）
     const double a = loop_a_.load();
     const double b = loop_b_.load();
@@ -710,7 +710,7 @@ void VideoPlayer::rebuild_video_buffers()
     rgb_buf_ = (uint8_t*)av_malloc((size_t)width_.load() * (size_t)height_.load() * 3u);
     if (!rgb_buf_) {
         fprintf(stderr, "[video] %dx%d RGB 缓冲分配失败，本次重建放弃\n", width_.load(), height_.load());
-        // R7：必须让 rgb_frame_ 的 data 失效。原实现只跳过"重新绑定"，rgb_frame_->data
+        // 第七轮 review：必须让 rgb_frame_ 的 data 失效。原实现只跳过"重新绑定"，rgb_frame_->data
         // 仍指向刚 free 的旧缓冲 → 下方若重建了 sws_，下一帧 sws_scale 会把新尺寸画面
         // 写进已释放内存（堆破坏 0xC0000374），frame_cb_ 还会收到 nullptr
         if (rgb_frame_)
@@ -723,7 +723,7 @@ void VideoPlayer::rebuild_video_buffers()
     }
     // sws_ 必须与新尺寸一起重建：RGB 回退路径（下方 sws_scale(sws_,…)）在尺寸变化后
     // 仍会走，若只释放不重建就是空指针解引用。源格式沿用 open() 的口径（vcodec_->pix_fmt）
-    // R7：rgb_buf_ 分配失败时不建链——否则 RGB 分支会拿空 rgb_frame_->data 去写
+    // 第七轮 review：rgb_buf_ 分配失败时不建链——否则 RGB 分支会拿空 rgb_frame_->data 去写
     if (sws_) { sws_freeContext(sws_); sws_ = nullptr; }
     if (vcodec_ && rgb_buf_)
         sws_ = sws_getContext(width_, height_, vcodec_->pix_fmt,
@@ -743,7 +743,7 @@ void VideoPlayer::video_loop()
     const double frame_dur = 1.0 / fps_.load();
     // 同步阈值（ffplay 同款思路）：落后超过 kDropThreshold 才丢帧，超前则等待
     constexpr double kDropThreshold = 0.10; // 100ms ≈ 25fps 下 2.5 帧，容忍轻微抖动
-    // R10：EOF 冲刷态。队列出现 EOF 哨兵后不再退出线程，而是 send_packet(nullptr)
+    // R92：EOF 冲刷态。队列出现 EOF 哨兵后不再退出线程，而是 send_packet(nullptr)
     // 让解码器吐出多线程/重排缓存里的尾帧；这些帧跳过时钟等待与"落后就丢"，
     // 否则音频时钟已经走到片尾，尾帧会被整批丢掉（等于没 drain）
     bool draining = false;
@@ -765,7 +765,7 @@ void VideoPlayer::video_loop()
         if (!draining) {
             pkt = vq_.pop();
             if (!pkt) {
-                // R10：EOF 不再直接 break。每个文件结尾丢 thread_count 帧的根因是
+                // R92：EOF 不再直接 break。每个文件结尾丢 thread_count 帧的根因是
                 // 解码器（尤其多线程软解）还缓存着未吐出的帧，必须 send nullptr 冲刷。
                 avcodec_send_packet(vcodec_, nullptr);
                 draining = true;
@@ -784,7 +784,7 @@ void VideoPlayer::video_loop()
             int ret = avcodec_receive_frame(vcodec_, vframe_);
             if (ret == AVERROR(EAGAIN) || ret == AVERROR_EOF) {
                 if (draining) {
-                    // R7：无音频轨时 EOF 通知没有别的出口（audio_loop 不会启动）——
+                    // 第七轮 review：无音频轨时 EOF 通知没有别的出口（audio_loop 不会启动）——
                     // 有音轨时必须由 audio_loop 在缓冲播空后通知，这里不能抢先
                     if (audio_stream_ < 0)
                         notifyEofOnce("video-only");
@@ -810,7 +810,7 @@ void VideoPlayer::video_loop()
             }
 
             const AVStream* st = fmt_->streams[video_stream_];
-            // R10：减去容器起点——.ts 的 PTS 从 1.44s 起，不归零会让进度条从 1.44 开始、
+            // R92：减去容器起点——.ts 的 PTS 从 1.44s 起，不归零会让进度条从 1.44 开始、
             // 首帧被误判"已播 1.4s"而在 seek/续播时整体偏
             const double pts = vframe_->pts == AV_NOPTS_VALUE
                 ? position_sec_.load()
@@ -818,7 +818,7 @@ void VideoPlayer::video_loop()
             // 有音轨时 position 由音频主时钟推进；drain 尾帧不能把进度条提前拽到片尾
             if (audio_stream_ < 0 || !draining)
                 position_sec_.store(pts);
-            // R7：无音轨时没有音频时钟推进点，A-B 回跳必须在这里判（有音轨时由
+            // 第七轮 review：无音轨时没有音频时钟推进点，A-B 回跳必须在这里判（有音轨时由
             // handle_audio_frame 统一判，避免两处重复触发 seek）
             if (!draining && audio_stream_ < 0)
                 maybeLoopBack();
@@ -912,9 +912,9 @@ void VideoPlayer::video_loop()
                 }
             } else if (yuv_cb_ && vframe_->format == hw_pix_fmt_ && hw_pix_fmt_ != AV_PIX_FMT_NONE) {
                 // R7：D3D11VA 帧 → 下载到系统内存 → sws 归一化 YUV420P → 同一 GPU 渲染路径
-                // R6：hw_sw_frame_ 是下载目标——av_hwframe_transfer_data 契约要求 dst 已按
+                // 第六轮 review：hw_sw_frame_ 是下载目标——av_hwframe_transfer_data 契约要求 dst 已按
                 // 格式/尺寸分配且与 src 相等（见 hwcontext.h），open() 只 alloc 了结构体
-                // R7：格式**不能写死 NV12**。D3D11VA 的软件格式随位深变化（8bit=NV12、
+                // 第七轮 review：格式**不能写死 NV12**。D3D11VA 的软件格式随位深变化（8bit=NV12、
                 // 10bit=P010/P016），而 transfer 要求 dst.format 在可传输格式列表里：
                 // 写死 NV12 会让 10bit 硬解每帧传输失败（画面黑、声音正常），且 P010 按
                 // NV12 尺寸分配只有一半大小，某些 FFmpeg 版本会越界写
@@ -1001,7 +1001,7 @@ void VideoPlayer::video_loop()
             }
         }
 
-        // R10：drain 态从 receive 循环出来（解码器报错或线程被停）时收口
+        // R92：drain 态从 receive 循环出来（解码器报错或线程被停）时收口
         if (draining) {
             if (running_ && audio_stream_ < 0)
                 notifyEofOnce("video-only");
@@ -1034,7 +1034,7 @@ bool VideoPlayer::apply_tempo(float speed)
     return apply_tempo_locked(speed);
 }
 
-// R7：不取锁版本——设备率变更时 rebuild_audio_for_rate 已持 speed_mu_，
+// 第七轮 review：不取锁版本——设备率变更时 rebuild_audio_for_rate 已持 speed_mu_，
 // 直接调它（再取一次就是 std::mutex 自锁）
 bool VideoPlayer::apply_tempo_locked(float speed)
 {
@@ -1079,7 +1079,7 @@ bool VideoPlayer::apply_tempo_locked(float speed)
     return true;
 }
 
-// R7：设备实际输出率变了（热切换换了台默认采样率不同的设备）→ swr 与 atempo 图必须按新率重建。
+// 第七轮 review：设备实际输出率变了（热切换换了台默认采样率不同的设备）→ swr 与 atempo 图必须按新率重建。
 // 否则 swr 仍按旧率产出样本、设备按新率播放：音调与速度整体偏移（44.1k→48k 快 8.8%），
 // clock() 每设备秒少算同样比例 → 视频持续落后并周期性丢帧。
 // 必须在 audio_loop 里执行（重建要持 speed_mu_，GUI 线程抢锁会与 write 背压互等，见 H2）
@@ -1193,7 +1193,7 @@ bool VideoPlayer::switch_audio_device(const std::string& name, std::string* err)
     if (!audio_.switchDevice(name, err))
         return false;
     const int after = audio_.deviceRate();
-    // R7：设备实际率变了（如 44.1k 内置声卡 → 48k HDMI）→ swr/atempo 图仍是旧率。
+    // 第七轮 review：设备实际率变了（如 44.1k 内置声卡 → 48k HDMI）→ swr/atempo 图仍是旧率。
     // AudioOutput 只清了缓冲（存量字节按新 bps 解释的问题解决了），但**增量样本**
     // 仍按旧率产出 → 音调/速度整体偏移且 clock() 同步漂移。重建请求投给 audio_loop
     if (after > 0 && after != before && swr_)
@@ -1290,10 +1290,10 @@ bool VideoPlayer::seek(double sec)
     // 主动 flush 会 bump 世代号唤醒生产者丢弃旧包、回到循环头消费 seek_req_，否则 seek 静默失效
     vq_.flush();
     aq_.flush();
-    // R10：先登记目标再立中断标志——读包线程被 AVERROR_EXIT 唤醒后会先回循环头
+    // R92：先登记目标再立中断标志——读包线程被 AVERROR_EXIT 唤醒后会先回循环头
     // 消费 seek_req_；顺序反了会有一个"标志已清、请求还没到"的窗口，白等下一轮
     seek_req_.store(sec);
-    // R7 挂账：原来 io_interrupt 只看 io_abort_，网络卡顿/慢盘时 av_read_frame
+    // 第七轮 review 挂账：原来 io_interrupt 只看 io_abort_，网络卡顿/慢盘时 av_read_frame
     // 最长阻塞 rw_timeout（15s），拖动在此期间完全无响应。这里置 io_wake_ 让阻塞
     // 立即返回 AVERROR_EXIT；读包循环识别为"自己人要 seek"而不是断流
     io_wake_.store(true);
@@ -1313,7 +1313,7 @@ void VideoPlayer::do_seek(double sec)
     // 2) 容器定位：目标时刻之前最近的关键帧（seek 前必须先清队列，
     //    否则旧 packet 会先于新位置的数据到达解码线程）
     //    max_ts 必须给 target（0 会把允许范围锁死在 ts<=0，seek 必然失败）
-    // R10：avformat_seek_file 的 -1 通道是 0 基时间轴（内部加容器起点）。
+    // R92：avformat_seek_file 的 -1 通道是 0 基时间轴（内部加容器起点）。
     // 对外 API 已经归零到文件内时间，这里**不能**再补 start_time_——
     // 实测补了会把 4.0s 的拖动送到容器 6.88s（越过 6s 片尾，seek 直接失败）
     const int64_t target = (int64_t)(sec * AV_TIME_BASE);
@@ -1371,7 +1371,7 @@ void VideoPlayer::decodeSubtitle(AVPacket* pkt)
         return;
     }
     if (pkt->pts != AV_NOPTS_VALUE && sub.num_rects > 0) {
-        // R10：字幕 PTS 与音视频同轴，同样减去容器起点（.ts 内挂字幕否则整体晚 1.4s）
+        // R92：字幕 PTS 与音视频同轴，同样减去容器起点（.ts 内挂字幕否则整体晚 1.4s）
         const double pts = av_q2d(st->time_base) * pkt->pts - start_time_sec_.load();
         const double start = pts + sub.start_display_time / 1000.0;
         // mkv 的 srt 包时长在 BlockDuration（pkt->duration），decoder 不知道时长
@@ -1436,7 +1436,7 @@ std::vector<VideoPlayer::TrackInfo> VideoPlayer::chapters() const
     for (unsigned i = 0; i < fmt_->nb_chapters; ++i) {
         const AVChapter* ch = fmt_->chapters[i];
         const AVDictionaryEntry* title = av_dict_get(ch->metadata, "title", nullptr, 0);
-        // R10：章节时间同样归零到文件内时间（QML 直接用这个秒数 seek）
+        // R92：章节时间同样归零到文件内时间（QML 直接用这个秒数 seek）
         const double start = ch->start * av_q2d(ch->time_base) - start_time_sec_.load();
         TrackInfo t;
         t.index = (int)i;
@@ -1457,7 +1457,7 @@ void VideoPlayer::close()
     is_live_ = false; // R34：换片重置直播态
     loop_a_.store(-1.0); // R37：换片重置 A-B 循环
     loop_b_.store(-1.0);
-    start_time_sec_.store(0.0); // R10：换片重置容器起点（否则下一部无偏移片源会整体提前）
+    start_time_sec_.store(0.0); // R92：换片重置容器起点（否则下一部无偏移片源会整体提前）
     if (sws_) { sws_freeContext(sws_); sws_ = nullptr; }
     if (vframe_) { av_frame_free(&vframe_); }
     if (rgb_frame_) { av_frame_free(&rgb_frame_); }

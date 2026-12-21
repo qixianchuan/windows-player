@@ -20,8 +20,8 @@ DanmakuClient::DanmakuClient(QObject* parent)
 {
 }
 
-// R11：哈希任务跑在全局线程池，捕获 this。若客户端先析构、任务后跑，
-// 任务里的 generation_ 读取和 invokeMethod(this) 都是 UAF（R5 挂账）。
+// R93：哈希任务跑在全局线程池，捕获 this。若客户端先析构、任务后跑，
+// 任务里的 generation_ 读取和 invokeMethod(this) 都是 UAF（第五轮 review 挂账）。
 // 析构时先禁新任务，再等已投递任务收尾——任务只读文件/局部变量，
 // 不依赖 GUI 事件循环，等待是毫秒级；队列回调随 QObject 析构自动丢弃。
 DanmakuClient::~DanmakuClient()
@@ -196,7 +196,7 @@ void DanmakuClient::matchAndFetch(const QString& videoPath)
 {
     // 换片即作废旧链路的在途请求（世代号自增）；同时清空旧片弹幕——
     // 否则新片匹配失败（无网络/匹配不到）时，时间轴推进器会把旧片弹幕
-    // 从 t=0 整轴重放到新片上（H5 批次2 发现）
+    // 从 t=0 整轴重放到新片上（第五轮 review 发现）
     ++generation_;
     danmaku_.clear();
     emit danmakuReady(0);

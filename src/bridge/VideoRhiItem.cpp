@@ -81,7 +81,7 @@ void VideoRhiItem::presentSubtitle(int w, int h, const uint8_t* rgba)
 }
 
 // R29：画面调节——参数存 atomics，渲染线程 render() 每帧读取填 ubuf，
-// 滑杆拖动即生效（R11：即使暂停、没有新帧，也靠 uniformDirty_ 单独刷新 48B）
+// 滑杆拖动即生效（R93：即使暂停、没有新帧，也靠 uniformDirty_ 单独刷新 48B）
 void VideoRhiItem::setAdjust(float brightness, float contrast, float saturation, float temp)
 {
     adjBrightness_.store(brightness);
@@ -108,7 +108,7 @@ void VideoRhiRenderer::synchronize(QQuickRhiItem* item)
     const float ns = src->adjSaturation_.load();
     const float nt = src->adjTemp_.load();
     if (nb != adjB_ || nc != adjC_ || ns != adjS_ || nt != adjT_)
-        uniformDirty_ = true; // R11：暂停态下也要重传 uniform
+        uniformDirty_ = true; // R93：暂停态下也要重传 uniform
     adjB_ = nb;
     adjC_ = nc;
     adjS_ = ns;
@@ -319,7 +319,7 @@ void VideoRhiRenderer::render(QRhiCommandBuffer* cb)
         }
     }
     // uniform 单独一门：新帧要传（色彩矩阵随帧变），暂停时画面调节也要传。
-    // R11：原实现把它锁在 !framesUploaded_ 里，暂停拖亮度/对比度/饱和度/色温全无反应。
+    // R93：原实现把它锁在 !framesUploaded_ 里，暂停拖亮度/对比度/饱和度/色温全无反应。
     if (!framesUploaded_ || uniformDirty_) {
         // ---- 色彩矩阵与色域范围 ----------------------------------------
         // 优先用流元数据（colorSpace / colorRange，来自内核 open 时解析的

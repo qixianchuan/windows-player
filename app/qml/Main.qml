@@ -198,7 +198,7 @@ ApplicationWindow {
                 }
                 const files = controller.lsDir(paths[0], exts)
                 if (files.length > 0) { // 拖入的是文件夹
-                    // R8：整目录入列后**立刻播第一集**。原实现只 addToPlaylist，
+                    // 第八轮 review：整目录入列后**立刻播第一集**。原实现只 addToPlaylist，
                     // 而 C++ 侧的"自动播第 0 项"判据是 `current_ < 0 && currentPath_.isEmpty()`——
                     // 已经有片在播时两者都不成立，于是拖文件夹进来什么都不发生。
                     // 顺带补上 R32 的文件夹监视（此前只有 FolderDialog 分支调 watchFolder）。
@@ -211,7 +211,7 @@ ApplicationWindow {
                 }
                 controller.open(paths[0])
             } else if (paths.length > 1) {
-                // R8：多选走"首个 open + 其余入列"，与单实例转发的口径一致。
+                // 第八轮 review：多选走"首个 open + 其余入列"，与单实例转发的口径一致。
                 // 原实现 clearPlaylist + addToPlaylist，C++ 侧因 current_ 已为 -1 且
                 // currentPath_ 非空而拒绝自动播放 → 多选打开"什么都不播"。
                 controller.clearPlaylist()
@@ -455,7 +455,7 @@ ApplicationWindow {
                 font.pixelSize: 11
                 text: ""
             }
-            // R8：删掉原来的"自赋值 Timer"（`perfText.text = perfText.text`，自引用绑定环，
+            // 第八轮 review：删掉原来的"自赋值 Timer"（`perfText.text = perfText.text`，自引用绑定环，
             // 既取不到新值又让 QML 反复重算）。只留这根真正取数的定时器；
             // 打开面板时立即填一次，不必等第一个 500ms 窗口（那时候是空框）。
             Connections {
@@ -872,7 +872,7 @@ ApplicationWindow {
                     onHoverFracChanged: {
                         // currentFilePath 是 Q_INVOKABLE 方法不是属性：漏括号拿到的是函数对象，
                         // 守卫永真且传参变空串，预览静默失效
-                        // R7：原条件多一个 playlist.length > 0 —— 双击/拖入/Ctrl+O 单开文件时
+                        // 第七轮 review：原条件多一个 playlist.length > 0 —— 双击/拖入/Ctrl+O 单开文件时
                         // playlist 为空，缩略图永远不出现（requestPreview 只需要路径与时间）
                         if (hoverFrac >= 0 && controller.currentFilePath() !== "")
                             previewImage.source = controller.requestPreview(controller.currentFilePath(), hoverFrac * controller.duration) || ""
@@ -1294,7 +1294,7 @@ Shortcut { sequence: root.hk.seekBack5 !== undefined ? root.hk.seekBack5 : "Left
     Menu {
         id: chapterMenu
         Instantiator {
-            // R11：chaptersList() 无 NOTIFY，直接当 model 只求值一次（换片有章节也不出菜单）。
+            // R93：chaptersList() 无 NOTIFY，直接当 model 只求值一次（换片有章节也不出菜单）。
             // chapterCount 的 NOTIFY 是 tracksChanged，读一次即可把绑定接到换片/换轨。
             model: {
                 controller.chapterCount
@@ -1518,7 +1518,7 @@ Shortcut { sequence: root.hk.seekBack5 !== undefined ? root.hk.seekBack5 : "Left
         id: settingsDialog
         title: qsTr("设置")
         standardButtons: Dialog.Close
-        // R6：点"改"进入捕获态后若直接关窗（未按键），清掉捕获态——否则 keysBlocked
+        // 第六轮 review：点"改"进入捕获态后若直接关窗（未按键），清掉捕获态——否则 keysBlocked
         // 已随关窗变假，下一次视频键会被误当成改键静默生效
         onClosed: controller.cancelHotkeyCapture()
         anchors.centerIn: parent
@@ -1551,7 +1551,7 @@ Shortcut { sequence: root.hk.seekBack5 !== undefined ? root.hk.seekBack5 : "Left
             // R49：播放历史统计（全本地）——Top10 按累计观看时长排序
             Label { text: qsTr("观看统计"); color: Theme.accent; font.bold: true }
             Repeater {
-                // R11：statsTop(10) 无 NOTIFY，心跳/打开新片后榜单不刷新；读版本号重建
+                // R93：statsTop(10) 无 NOTIFY，心跳/打开新片后榜单不刷新；读版本号重建
                 model: {
                     controller.statsVersion
                     return controller.statsTop(10)
@@ -1802,7 +1802,7 @@ Shortcut { sequence: root.hk.seekBack5 !== undefined ? root.hk.seekBack5 : "Left
                             Layout.fillWidth: true
                             from: -12; to: 12; stepSize: 1
                             value: {
-                                // R11：eqBand() 无 NOTIFY，换预设后滑杆要跟着走
+                                // R93：eqBand() 无 NOTIFY，换预设后滑杆要跟着走
                                 controller.eqVersion
                                 return controller.eqBand(index)
                             }
@@ -2036,7 +2036,7 @@ Shortcut { sequence: root.hk.seekBack5 !== undefined ? root.hk.seekBack5 : "Left
                         Label {
                             color: Theme.accent
                             text: {
-                                // R11（R7 挂账）：hotkeySequence() 无 NOTIFY，设置页这份列表
+                                // R93（第七轮 review 挂账）：hotkeySequence() 无 NOTIFY，设置页这份列表
                                 // 之前没有版本依赖，改键后标签停在旧值。读一次版本号重建绑定。
                                 controller.hotkeyVersion
                                 const s = controller.hotkeySequence(modelData[0])
@@ -2079,7 +2079,7 @@ Shortcut { sequence: root.hk.seekBack5 !== undefined ? root.hk.seekBack5 : "Left
                         Label { text: modelData[1]; color: Theme.text; Layout.preferredWidth: 110 }
                         Label {
                             color: Theme.accent
-                            // R7：globalHotkey() 是 Q_INVOKABLE 无 NOTIFY，绑定建好后不会重算
+                            // 第七轮 review：globalHotkey() 是 Q_INVOKABLE 无 NOTIFY，绑定建好后不会重算
                             // → 注册/改键后标签停在旧值。读一次版本号把绑定接到 hotkeyChanged
                             text: {
                                 const _v = controller.hotkeyVersion
@@ -2452,7 +2452,7 @@ Shortcut { sequence: root.hk.seekBack5 !== undefined ? root.hk.seekBack5 : "Left
 
                         Rectangle {
                             anchors.fill: parent
-                            // R8：跟随下方 MouseArea 的 id（原为 ma，与字幕搜索 delegate 撞名）
+                            // 第八轮 review：跟随下方 MouseArea 的 id（原为 ma，与字幕搜索 delegate 撞名）
                             color: libTileMouse.containsMouse ? Theme.surfaceHi : Theme.surface2
                             radius: 4
 
@@ -2501,7 +2501,7 @@ Shortcut { sequence: root.hk.seekBack5 !== undefined ? root.hk.seekBack5 : "Left
                                 elide: Text.ElideMiddle
                             }
                             MouseArea {
-                                // R8：改掉重复 id。原为 ma，与字幕搜索 delegate 的 `color: ma.containsMouse`
+                                // 第八轮 review：改掉重复 id。原为 ma，与字幕搜索 delegate 的 `color: ma.containsMouse`
                                 // 撞名（同一文件里两个 id: ma）——Qt 只告警不报错，绑定可能解到错的那个。
                                 id: libTileMouse
                                 anchors.fill: parent
@@ -2596,7 +2596,7 @@ Shortcut { sequence: root.hk.seekBack5 !== undefined ? root.hk.seekBack5 : "Left
                         width: subSearchList.width
                         height: 40
                         radius: 4
-                        // R8：id 由 ma 改名（同一文件另一处也有 id: ma，虽在不同作用域但同名易误读）
+                        // 第八轮 review：id 由 ma 改名（同一文件另一处也有 id: ma，虽在不同作用域但同名易误读）
                         color: subHitMouse.containsMouse ? Theme.surfaceHi : Theme.surface2
                         MouseArea {
                             id: subHitMouse
@@ -2695,7 +2695,7 @@ Shortcut { sequence: root.hk.seekBack5 !== undefined ? root.hk.seekBack5 : "Left
                             color: Theme.textDim
                             font.pixelSize: 10
                             visible: text !== ""
-                            // R7：mediaInfoCached 是 Q_INVOKABLE 无 NOTIFY，必须读一次探测代数
+                            // 第七轮 review：mediaInfoCached 是 Q_INVOKABLE 无 NOTIFY，必须读一次探测代数
                             //（C++ 侧早就在 mediaInfoReady 里 +1，QML 这端一直没接）
                             text: {
                                 const _v = controller.playlistModelVersion
@@ -2710,7 +2710,7 @@ Shortcut { sequence: root.hk.seekBack5 !== undefined ? root.hk.seekBack5 : "Left
                             width: 28; height: 28
                             flat: true
                             text: {
-                                // R11：isFavorite 无 NOTIFY，收藏/取消后星标要立即变
+                                // R93：isFavorite 无 NOTIFY，收藏/取消后星标要立即变
                                 controller.favoritesVersion
                                 return controller.isFavorite(model.p) ? "★" : "☆"
                             }

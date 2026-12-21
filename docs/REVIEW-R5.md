@@ -1,6 +1,7 @@
 # 第五轮 Code Review（2026-10-05，1.7.1 → 1.7.2）
 
-三批并行深读（内核 9 文件 / 桥接 8 文件 / QML+构建），合计发现 **13 P1 + 31 P2**。
+三批并行深读（内核 9 文件 / 桥接 8 文件 / QML+构建），合计 **30 条 = 13 P1 + 17 P2**
+（条数按下方表格行计：当轮修 17 条，13 条进挂账）。
 本轮主轴：前四轮聚焦"绿灯路径"，本轮专攻**失败路径与时钟一致性**。
 
 ## 已修复（本轮 commit）
@@ -38,20 +39,20 @@
 - 构建/QML 编译全绿；wp-core-tests 4/4、wp-srt-tests ALL、wp-packet-tests ALL
 - 压力回归：stress 100 次提交 → 98 次真实 seek，零断言零崩溃；demux 统计日志复活
 
-## 未修挂账（P2，按价值排序）
+## 挂账（13 条 P2，按价值排序）
 
-> **R90（2026-10-14）清偿进度：第 2 项已修，第 1 项已实测校准到边界后仍挂账。**
+> **状态以 [OPEN-ITEMS](OPEN-ITEMS.md) 为准。** 下面保留 2026-10-05 的原始描述，只在每条前面
+> 标注去向（2026-12-21 对齐）：已关闭 5 条、已修·待实测 1 条、部分 3 条、未动 4 条。
 
-1. **[已实测校准，仍挂账] `AudioOutput::clock` 未扣设备在途延迟**（~40-50ms 恒定超前，
-   恰在 BT.1359 阈值边缘）。
-   R90 实测结论（探针按 1s 采样，非推断）：**SDL 2.30.10 的 `SDL_GetQueuedAudioSize(dev)`
-   在 WASAPI 与 dummy 两个后端都恒返回 0** → "把 SDL 在途量减掉"是个**空操作**。
+1. **[已修·待实测 → O-29]** `AudioOutput::clock` 未扣设备在途延迟（~40-50ms 恒定超前，
+   恰在 BT.1359 阈值边缘）。R90 实测结论（探针按 1s 采样，非推断）：**SDL 2.30.10 的
+   `SDL_GetQueuedAudioSize(dev)` 在 WASAPI 与 dummy 两个后端都恒返回 0** → "把 SDL 在途量减掉"是个**空操作**。
    在途量实际在 WASAPI 设备渲染缓冲里，量级由设备周期决定
    （`kSdlLatencySamples = 2048` 样本，44100Hz 下 = **46.4ms**，与估计吻合）。
-   精确校准需**环录**（放脉冲 + 录系统输出比对时戳），本机无法自动完成；
+   R92 起按一个回调块建模扣减；精确校准需**环录**（放脉冲 + 录系统输出比对时戳），
    且用户可感知的偏差是 `L（音频在途）− V（视频呈现管线延迟）`，V 同样测不到。
    详见 [PITFALLS](PITFALLS.md) §15.3。
-2. **[R90 已修] `switchDevice` 失败路径污染 `device_name_` / `bps_` 等无锁写**。
+2. **[已关闭 → R90]** `switchDevice` 失败路径污染 `device_name_` / `bps_` 等无锁写。
    原实现先写 `device_name_` 再做规格校验，失败后留下"名字指向新设备、句柄指向旧设备"
    的矛盾状态（UI 说谎 / 重试同一设备被"同名即已在该设备"判成成功=静默空操作 /
    热插拔按错名字查列表）。且 `bps_/dev_/device_rate_` 由主线程无锁写、而
@@ -60,17 +61,20 @@
    （校验通过后与缓冲处理同一临界区提交）；规格校验抽成纯函数 `checkDeviceSpec()`。
    覆盖：`wp-audio-tests` 16 条（校验逻辑）+ `wp-core-tests` 6 条（失败不改变状态
    的不变量，走"不存在的设备名"这条可复现失败路径）；**5/5 变异变红**。
-3. loop_a_/loop_b_ 裸 double（应 atomic<double>，对齐 audio_delay_）
-4. EOF 回调排队 onEof 与"EOF 后 seek 重开"竞态（代次防护）
-5. DanmakuClient 哈希任务捕获 this 的退出期 UAF（shutdown waitForDone）
-6. 黑帧预扫进程不随换片终止（连按 PgDown 堆积全量解码进程）
-7. globalHotkeys_ 未持久化（注释承诺与实现脱节）
-8. setHotkey 冲突检测不含固定序列（Ctrl+L/B/P、F1/F4、Alt+方向）
-9. ClipExporter：IO 错误/seek 失败静默降级仍报成功；GUI 线程同步导出
-10. AudioTempo init 对 tempo≤0 无防御（公开 API 输入域）；channel_layout 描述截断
-11. writeJson 的 remove+rename 窗口（MoveFileExW 真原子）
-12. CMake：wp-packet-tests 未包进 HAVE_FFMPEG 条件；windeployqt 硬编码 --release
-13. QML：重复 id ma；性能面板死 Timer；抽屉双标题；开始菜单双快捷方式
+3. **[已关闭 → R92 K4]** `loop_a_/loop_b_` 裸 double（已改 `atomic<double>`，对齐 `audio_delay_`）
+4. **[已关闭 → R92 K6]** EOF 回调排队 onEof 与"EOF 后 seek 重开"竞态（世代号随 `open()` 递增）
+5. **[已关闭 → R93 B5]** DanmakuClient 哈希任务捕获 this 的退出期 UAF（析构等任务计数归零）
+6. **[已关闭 → R92 K7]** 黑帧预扫进程不随换片终止（`stopBlackScan()` 断连接 + kill + 回收）
+7. **[未动 → O-01]** globalHotkeys_ 未持久化（注释承诺与实现脱节）
+8. **[未动 → O-02]** setHotkey 冲突检测不含固定序列（Ctrl+L/B/P、F1/F4、Alt+方向）
+9. **[部分 → O-10]** ClipExporter：IO 错误/seek 失败静默降级仍报成功；GUI 线程同步导出
+   （IO 部分此前已由第四轮批次 1 修掉；seek 失败与 GUI 线程两点仍在）
+10. **[部分 → O-11]** AudioTempo init 对 tempo≤0 无防御（公开 API 输入域，第六轮 #3 已修）；
+    channel_layout 描述截断（未动）
+11. **[未动 → O-03]** writeJson 的 remove+rename 窗口（MoveFileExW 真原子）
+12. **[未动 → O-04]** CMake：wp-packet-tests 未包进 HAVE_FFMPEG 条件；windeployqt 硬编码 --release
+13. **[未动 / 待复现 → O-05 / O-42]** QML：重复 id ma（第八轮 #22 已修）；性能面板死 Timer
+    （第八轮 #23 已修）；抽屉双标题（对齐时未能定位）；开始菜单双快捷方式
 
 ## 方法论（本轮新教训）
 - **统计恶化先确认"是否还在播"**（R16 空转假象的推广）：红灯路径（FailedToStart/匹配失败/seek 失败）是四轮 review 的系统性盲区

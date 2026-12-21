@@ -12,7 +12,7 @@ extern "C" {
 #include <libswscale/swscale.h>
 }
 
-#include <algorithm> // R8：set_audio_delay 用了 std::clamp，本头必须自带（否则单独 include 它的 TU 编不过）
+#include <algorithm> // 第八轮 review：set_audio_delay 用了 std::clamp，本头必须自带（否则单独 include 它的 TU 编不过）
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
@@ -71,8 +71,8 @@ public:
     bool is_paused() const { return paused_; }
     // R8：播放是否已自然结束（解码线程已退出；此后 seek 需重开文件）
     bool finished() const { return demux_done_.load(); }
-    // R10：打开世代号——每次 open() 自增。EOF 回调排队到 GUI 后若用户已经
-    // seek/换片，桥接层用这个号丢弃过期通知（R7 挂账：EOF 与 seek 重开竞态）
+    // R92：打开世代号——每次 open() 自增。EOF 回调排队到 GUI 后若用户已经
+    // seek/换片，桥接层用这个号丢弃过期通知（第七轮 review 挂账：EOF 与 seek 重开竞态）
     uint64_t openGeneration() const { return generation_.load(); }
     double duration() const { return duration_sec_.load(); }
     // R34：直播流（HLS live 等）——无时长且输入不可 seek；UI 据此禁拖动，EOF 不触发连播
@@ -193,14 +193,14 @@ private:
     void do_seek(double sec); // 在 demux 线程内执行 seek（FormatContext 只允许该线程碰）
     void decodeSubtitle(AVPacket* pkt); // R4：demux 线程内解码内挂字幕（decode_subtitle2）
     bool apply_tempo(float speed); // 建/销毁 atempo 滤镜链（持 speed_mu_）；1x 时销毁回 swr 直通
-    // R7：apply_tempo 的"不取锁"版本（调用方已持 speed_mu_，用于设备率变更后的重建）
+    // 第七轮 review：apply_tempo 的"不取锁"版本（调用方已持 speed_mu_，用于设备率变更后的重建）
     bool apply_tempo_locked(float speed);
-    // R7：设备实际输出率变化后，按新率重建 swr 与 atempo 图（在 audio_loop 内调用）
+    // 第七轮 review：设备实际输出率变化后，按新率重建 swr 与 atempo 图（在 audio_loop 内调用）
     void rebuild_audio_for_rate(int rate);
-    // R7：EOF 通知的唯一出口（eof_fired_ 防重）。有音轨时须先等环形缓冲播空再调，
+    // 第七轮 review：EOF 通知的唯一出口（eof_fired_ 防重）。有音轨时须先等环形缓冲播空再调，
     // 无音轨时没有 audio_loop 可依赖，由 video_loop 直接调（否则连播/循环/关机全失效）
     void notifyEofOnce(const char* why);
-    // R7：A-B 循环回跳门卫。原先只在 handle_audio_frame 里判断，
+    // 第七轮 review：A-B 循环回跳门卫。原先只在 handle_audio_frame 里判断，
     // 而无音轨文件根本不走那条路径 → A-B 循环静默失效
     void maybeLoopBack();
     // R12：冲刷 atempo 内部缓冲到 AudioOutput（EOF/切速前调用，需持 speed_mu_；
@@ -228,7 +228,7 @@ private:
     AVPixelFormat hw_pix_fmt_ = AV_PIX_FMT_NONE;
     bool hw_decode_ = true; // R18：默认自动尝试硬解
     AVFrame* hw_sw_frame_ = nullptr;   // 下载目标（格式取 hw_frames_ctx->sw_format）
-    // R7：下载目标/解交错链的源格式。不能写死 NV12——D3D11VA 的 sw_format 随位深变化
+    // 第七轮 review：下载目标/解交错链的源格式。不能写死 NV12——D3D11VA 的 sw_format 随位深变化
     //（8bit=NV12、10bit=P010），写死会让 10bit 硬解每帧传输失败（黑屏）或按错误尺寸写
     AVPixelFormat hw_sw_fmt_ = AV_PIX_FMT_NONE;
     SwsContext* hw_sws_ = nullptr;     // sw_format → YUV420P（UV 解交错 + 降位深，开销很小）
@@ -241,7 +241,7 @@ private:
     SwsContext* sws_ = nullptr;
     SwrContext* swr_ = nullptr; // 1x 直通的格式转换 + 重采样（目标率 = 设备实际率）
     AudioTempo tempo_;          // M4：atempo 变速不变调（speed≠1 时启用）
-    // R7：设备率变更请求（0 = 无）。由 switch_audio_device 在 GUI 线程投递、
+    // 第七轮 review：设备率变更请求（0 = 无）。由 switch_audio_device 在 GUI 线程投递、
     // audio_loop 循环头消费——重建 swr 需持 speed_mu_，在 GUI 线程抢锁会与 write 背压死锁
     std::atomic<int> swr_rate_req_{0};
     int video_stream_ = -1;
@@ -262,12 +262,12 @@ private:
     std::atomic<int> eqPreset_{0};
     std::atomic<int> eqGains_[10] = {}; // {} 值初始化：atomic<int> 全部置 0（C++17 起合法）
     std::atomic<bool> eq_req_{false};
-    // R10：这些字段 GUI 读、解码/读包线程写。原为裸 int/double（R6 挂账"形式竞争"），
+    // R92：这些字段 GUI 读、解码/读包线程写。原为裸 int/double（第六轮 review 挂账"形式竞争"），
     // 分辨率切换时 GUI 可能读到半新值（宽新高低 → 控件按错误宽高比布局）。
     std::atomic<int> width_{0}, height_{0};
     std::atomic<double> fps_{25.0};
     std::atomic<double> duration_sec_{0.0};
-    // R10：容器起点（秒）。.ts/MPEG-PS 等 start_time>0 的片源，所有 PTS 都带这个偏移；
+    // R92：容器起点（秒）。.ts/MPEG-PS 等 start_time>0 的片源，所有 PTS 都带这个偏移；
     // 对外一律用"文件内时间"（= 原始 pts - start_time_），否则进度/时长/字幕/拖动整体偏移
     std::atomic<double> start_time_sec_{0.0};
 
@@ -304,9 +304,9 @@ private:
     std::atomic<float> speed_req_{0.f};
     // H3：IO 中断标志，open() 起始置 false、stop() 起始置 true，供 interrupt_callback 读取
     std::atomic<bool> io_abort_{false};
-    // R10：seek 打断标志——seek() 置位后，阻塞在 av_read_frame 的读包线程会收到
+    // R92：seek 打断标志——seek() 置位后，阻塞在 av_read_frame 的读包线程会收到
     // AVERROR_EXIT；读包循环识别"这是自己人要 seek"而非断流，回循环头消费请求。
-    // 没有它，网络卡顿/慢盘时拖动最长要等 rw_timeout（15s）才生效（R7 挂账 P3）
+    // 没有它，网络卡顿/慢盘时拖动最长要等 rw_timeout（15s）才生效（第七轮 review 挂账 P3）
     std::atomic<bool> io_wake_{false};
     // 读流错误（非 EOF）标志：demux 重试耗尽后置位，连播前上层可查，避免网络抖动误跳下一集
     std::atomic<bool> io_error_{false};
@@ -318,8 +318,8 @@ private:
     // EOF 只通知一次（audio_loop 尾部的缓冲播空等待期间可能被重复检查）；
     // 复用同一实例换片时必须在 open() 里重新武装，否则第二集之后再也不会触发连播
     std::atomic<bool> eof_fired_{false};
-    // R10：打开世代号（每次 open 自增）。EOF 回调把当前号一起排队，GUI 执行前
-    // 比对；用户已 seek/换片则丢弃（R7 挂账：EOF 排队与 seek 重开竞态）
+    // R92：打开世代号（每次 open 自增）。EOF 回调把当前号一起排队，GUI 执行前
+    // 比对；用户已 seek/换片则丢弃（第七轮 review 挂账：EOF 排队与 seek 重开竞态）
     std::atomic<uint64_t> generation_{0};
     std::mutex pause_mu_;
     std::condition_variable pause_cv_;

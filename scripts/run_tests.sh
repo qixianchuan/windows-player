@@ -2,7 +2,7 @@
 # R41：一键回归——构建全部测试目标并逐个运行，汇总 PASS/FAIL。
 # 用法：bash scripts/run_tests.sh
 #
-# R7 修掉三处"假绿"（原实现换台机器会输出 ALL PASS（0 个目标）并 exit 0）：
+# 第七轮 review 修掉三处"假绿"（原实现换台机器会输出 ALL PASS（0 个目标）并 exit 0）：
 #   1) MSBUILD 曾写死 BuildTools 绝对路径、PATH 写死作者机器的仓库位置
 #      → 任何非作者机器每个 target 都落到 else 分支，一个都没编译
 #   2) 构建失败只记 SKIP、不计入退出码 → 测试代码编译不过也照样绿

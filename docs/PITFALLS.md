@@ -390,6 +390,34 @@ diag: dlg=420 avail=388 ci=388 col=388 colImp=360
 不依赖事件里的 `which`（默认设备场景下语义绕）。真实拔设备需要物理条件，
 本机用注入事件压的是"假阳性"那一侧：注入后仍用系统默认、未误切（实测通过）。
 
+## 9. 稳定性专项轮次索引
+
+完整的每轮任务与验收标准见 [PLAN.md](PLAN.md) 第 4 节；踩坑密集的几轮：
+
+| 轮次 | 主题 | 根因/结论 |
+|---|---|---|
+| M3 | 音画同步 | 音频主时钟 + 有界队列背压；`drift ≤ 0.054s` |
+| M4 | seek / 倍速 | seek 三件套 + demux 单线程约束；atempo 变速不变调 |
+| R8 | 稳定性 | 坏文件/seek 压力；EOF-seek 修复；ASan 定位 `async_lock` 断言 |
+| R11 | `async_lock` 断言 | `flush` 语义/线程归属（见 ARCHITECTURE R11 节） |
+| R16 | soak 漂移 | **`onEof` 缺 `loopPlaylist` 分支** → soak 其实从未真正循环过；补分支后 drift 闭环 |
+| R22 | 长跑崩溃 | `recentChanged` lambda **悬垂引用捕获** |
+| R23 | 1h soak + 体检 | 解码线程直接 `update()` → 跨线程崩溃；修完警告归零（[SOAK-R23.md](SOAK-R23.md)） |
+| R24 | 1.0 发布 | 更新检查 + 打包收官（[USER-GUIDE.md](USER-GUIDE.md) §2） |
+| R25 | libass 特效字幕 | 接手半成品（AssRenderer 全仓零引用）；颜色转置 / alpha 反向 / codepage / 字体顺序 / DLL 名不匹配等 10 条（见上方 §6） |
+| R26 | 弹幕体验 | 模式字段被丢弃 / 轨道池中段交叉 / 固定时长导致宽弹幕追尾 / CJK 宽度低估（见上方 §7） |
+| R27 | 音频输出 | **soxr 在同率链路静默失效**（探针实测 5 档）/ 设备切换死锁与静音窗口 294→44ms / 重采样内部延迟与 EOF 冲刷 / Q_PROPERTY 缺通知 / QML 宽度排查方法论（见上方 §8） |
+| 三轮评审 | 加固 | 遗留中危（do_seek 失败态/EOF 区分/帧尺寸重建）+ R70~R89 增量（ClipExporter time_base/switchDevice 竞争/黑帧时序/ffprobe 路径/HICON 时序/QML percent 解码与方法调用），详见 §11 |
+| 第四轮 | 全量 code review（内核/桥接/应用） | **应用在本环境启动即不可用**（`Frame.color` 使 QML 模块加载失败 + `setPosition` 未定义 + 单例属性 undefined 致 70+ 处配色失效 + native 样式不支持 background 定制）+ 退出期堆损坏 0xc0000374（带锁的类被 `addImageProvider` 值复制）+ 分辨率切换 `sws_` 崩溃 + 1x 下均衡器静默失效 + 内核越界用 `QString` + 配置非原子写 + `previewPending_` 泄漏 + RHI 资源泄漏， + `Keys` 挂非 Item 致录制失效（守卫首日抓到），**29 条**（缺陷修复 26 + 工程新增 3；§11 + §12 + §13） |
+| 第五轮 review | 失败路径与音频时钟一致性 | 时钟三消费者协议 / 解码错误不杀线程 / `FailedToStart` 不发 `finished`（§14） |
+| 第六轮 review | 资源生命周期与跨片残留 | 硬解下载缓冲 / 1x 下 loudnorm·EQ 失效 / 打包门禁假红（§16） |
+| 第七轮 review | 执行路径盲区与门禁假绿 | 无音轨 EOF 双出口 / 10bit 硬解格式 / CI 从未真跑（§17）；挂账由 R92 / R93 清偿（§19 / §20） |
+| 第八轮 review | HDR 传递函数专项 | PQ 全白 / HLG 发灰两个 P0——数学代码需要不依赖 GPU 的 oracle（§18） |
+| R90 | 设备状态提交 | "打开 + 校验"与"提交"拆开；`xxxLocked` 持锁约定（§15） |
+| R91~R93 | 门禁加固 + 挂账清偿 | `wp-color-tests` / `check-ledger.ps1`；时间轴 0 基与 drain；QML 绑定的版本号属性（§18~§20） |
+
+> review 轮的规模、清偿轮的去向与仍未关闭的条目，以 [PLAN.md](PLAN.md) §7 与 [OPEN-ITEMS.md](OPEN-ITEMS.md) 为准；本表只索引"哪一轮踩了什么坑"。
+
 ## 10. R28~R37 深水区批次（2026-09-23 补录）
 
 > R28~R37 八轮的坑当时只在 PLAN 打卡里带过一句，本节统一落账。
@@ -1053,26 +1081,6 @@ LONG WINAPI vehHandler(EXCEPTION_POINTERS* ep) {
 
 ---
 
-## 9. 稳定性专项轮次索引
-
-完整的每轮任务与验收标准见 [PLAN.md](PLAN.md) 第 4 节；踩坑密集的几轮：
-
-| 轮次 | 主题 | 根因/结论 |
-|---|---|---|
-| M3 | 音画同步 | 音频主时钟 + 有界队列背压；`drift ≤ 0.054s` |
-| M4 | seek / 倍速 | seek 三件套 + demux 单线程约束；atempo 变速不变调 |
-| R8 | 稳定性 | 坏文件/seek 压力；EOF-seek 修复；ASan 定位 `async_lock` 断言 |
-| R11 | `async_lock` 断言 | `flush` 语义/线程归属（见 ARCHITECTURE R11 节） |
-| R16 | soak 漂移 | **`onEof` 缺 `loopPlaylist` 分支** → soak 其实从未真正循环过；补分支后 drift 闭环 |
-| R22 | 长跑崩溃 | `recentChanged` lambda **悬垂引用捕获** |
-| R23 | 1h soak + 体检 | 解码线程直接 `update()` → 跨线程崩溃；修完警告归零（[SOAK-R23.md](SOAK-R23.md)） |
-| R24 | 1.0 发布 | 更新检查 + 打包收官（[USER-GUIDE.md](USER-GUIDE.md) §2） |
-| R25 | libass 特效字幕 | 接手半成品（AssRenderer 全仓零引用）；颜色转置 / alpha 反向 / codepage / 字体顺序 / DLL 名不匹配等 10 条（见上方 §6） |
-| R26 | 弹幕体验 | 模式字段被丢弃 / 轨道池中段交叉 / 固定时长导致宽弹幕追尾 / CJK 宽度低估（见上方 §7） |
-| R27 | 音频输出 | **soxr 在同率链路静默失效**（探针实测 5 档）/ 设备切换死锁与静音窗口 294→44ms / 重采样内部延迟与 EOF 冲刷 / Q_PROPERTY 缺通知 / QML 宽度排查方法论（见上方 §8） |
-| 三轮评审 | 加固 | 遗留中危（do_seek 失败态/EOF 区分/帧尺寸重建）+ R70~R89 增量（ClipExporter time_base/switchDevice 竞争/黑帧时序/ffprobe 路径/HICON 时序/QML percent 解码与方法调用），详见 §11 |
-| 第四轮 | 全量 code review（内核/桥接/应用） | **应用在本环境启动即不可用**（`Frame.color` 使 QML 模块加载失败 + `setPosition` 未定义 + 单例属性 undefined 致 70+ 处配色失效 + native 样式不支持 background 定制）+ 退出期堆损坏 0xc0000374（带锁的类被 `addImageProvider` 值复制）+ 分辨率切换 `sws_` 崩溃 + 1x 下均衡器静默失效 + 内核越界用 `QString` + 配置非原子写 + `previewPending_` 泄漏 + RHI 资源泄漏， + `Keys` 挂非 Item 致录制失效（守卫首日抓到）， **29 项**（§11 + §12 + §13） |
-
 ## 14. 第五轮 review：失败路径与时钟一致性（2026-10-05）
 
 前四轮的系统性盲区是**红灯路径**——`FailedToStart`/匹配失败/seek 失败这类
@@ -1088,13 +1096,13 @@ LONG WINAPI vehHandler(EXCEPTION_POINTERS* ep) {
 1. **seek 清缓冲挡不住背压旧写**：write 线程常年卡在环形缓冲满上（这是设计——
    节拍器），手里捏着旧 pts 的帧。do_seek 的 clear 唤醒它 → 旧帧写入刚清空的
    缓冲并覆写 last_end_pts_ → 时钟基准被拉回旧位置 → 前跳后视频 diff≈+90s 冻结。
-   修：定位成功后**二次 clear**（H5 内核 5）。
+   修：定位成功后**二次 clear**（第五轮 review #5）。
 2. **切速重解释存量**：缓冲约 5.5 设备秒，全部按旧速产出；只改 speed_ 会让
    clock() 用新速解释存量 → 时钟瞬跳 ±5s。修：**setSpeed 持锁重锚定**
-   last_end_pts_ 保持播放头连续（H5 内核 4）。
+   last_end_pts_ 保持播放头连续（第五轮 review #4）。
 3. **等待端一次睡满**：上述任何时钟跳变都会让 video_loop 的 sleep_for(diff)
    一次睡满几秒~几十秒，不可中断。修：**分片等待**，每 ≤20ms 重读时钟
-   （H5 内核 1）。ffplay 同款。
+   （第五轮 review #1）。ffplay 同款。
 
 > 教训：时钟类 bug 排查时把三个消费者画在一张图上核对协议，比逐个看函数有效。
 
@@ -1109,7 +1117,7 @@ LONG WINAPI vehHandler(EXCEPTION_POINTERS* ep) {
 
 只连 `finished` 的子进程状态机在"可执行文件不存在"时**永久卡死**：
 `scanning_` 常真、`pending_` 不排空、缓存占位永空。必须补接 `errorOccurred`。
-全项目有 6 处子进程使用点，本轮修了 MediaLibrary 并把其余标进挂账。
+当时写的是"把其余标进挂账"，但一直没登记；2026-12-21 对齐时补为 [OPEN-ITEMS](OPEN-ITEMS.md) O-07——`PlayerController` 里 9 处异步 `QProcess` 至今只接 `finished`。
 
 ### 14.4 修饰键 KeyPress 先于主键到达
 
@@ -1313,7 +1321,7 @@ powershell -Command "& .\scripts\ci-check.ps1 -Only check,build,test,smoke; exit
 遍历 `scripts\*.ps1`，`$errs.Count -gt 0` 即红（把"编码 → 语法"变成可自动发现的项；
 本轮体检后全部 0 错误）。
 
-#### 17.5.1 R8 复发：**编辑动作本身**会抹掉 BOM（第三次踩）
+#### 17.5.1 第八轮 review 复发：**编辑动作本身**会抹掉 BOM（第三次踩）
 
 第八轮 review 里用结构化编辑工具改 `ci-check.ps1` / `fetch-deps.ps1` / `package.ps1` 等 6 份脚本，
 改完 BOM **全部消失**（实测：`HEAD` 首三字节 `EF BB BF`，工作区变成 `35 2C 63`）。后果立即可见——
@@ -1329,7 +1337,7 @@ At scripts\ci-check.ps1:273 char:39
 
 1. **改 `.ps1` 之后必须复查首三字节**，不能假设编辑工具保留了原编码；
 2. **语法检查挡不住这一类**：`ParseFile` 对"用错编码解出来的乱码文件"可能**解析通过**——
-   R7 就是这么报出"全部 0 错误"的。真正的判据是**字节级**：含非 ASCII 却无 BOM 即红；
+   第七轮 review 就是这么报出"全部 0 错误"的。真正的判据是**字节级**：含非 ASCII 却无 BOM 即红；
 3. 门禁 `check` 阶段已加这条守卫（`ci-check.ps1` 里读 `[System.IO.File]::ReadAllBytes`，
    判 `EF BB BF`）。它比 `ParseFile` 更早、更准，且与 PS 版本无关。
 
@@ -1385,14 +1393,14 @@ text: { const _v = controller.???Version; return controller.someInvokable(...) }
 没有可通知来源时，加一个整型代数属性（递增 + NOTIFY），让绑定读一次即可。
 本轮按此新增 `hotkeyVersion`，并复用既有的 `playlistModelVersion`。
 
-## 18. R8/R9：数学代码需要"不依赖 GPU 的 oracle"
+## 18. 第八轮 / R91：数学代码需要"不依赖 GPU 的 oracle"
 
 **症状**：`yuv.frag` 的 PQ/HLG 传递函数从 R28 起就是错的（PQ 分母写成 `c3*(c1-p)`，
-HLG 两段全错），直到 R8 用自制 HDR 片源逐像素取样才发现——中间跨越 R28~R8 的
+HLG 两段全错），直到第八轮 review 用自制 HDR 片源逐像素取样才发现——中间从 R28 到第八轮 review 之间的
 二十余轮迭代、当时的单测与完整门禁全绿。原因不是"没人看"，而是**没有任何判据能在
 没有人眼、没有 GPU 时区分对错**。
 
-**修法（R9 固化）**：给数学代码配两层不需要 GPU 的 oracle：
+**修法（R91 固化）**：给数学代码配两层不需要 GPU 的 oracle：
 
 1. **公开锚点**：用标准里的已知点断言数值，而不是用同一份实现自证。
    - PQ：0.5081 ≈ 100 nits（0.01）、0.7518 ≈ 1000 nits（0.10）、1.0 = 10000 nits；
@@ -1407,7 +1415,7 @@ FAIL）；只跑一遍绿色不算数，能对已知坏实现变红才算门禁�
 **边界**：源码守卫只能防"公式被改回去"，不能证明 GPU 上的实际像素正确；HDR 片源 +
 `WP_SHOT` 逐像素取样仍是最终验收，二者是"快速回归"与"端到端确认"的分工。
 
-## 19. R10：FFmpeg `-1` 通道是 0 基，补 `start_time` 会二次偏移
+## 19. R92：FFmpeg `-1` 通道是 0 基，补 `start_time` 会二次偏移
 
 **症状**：给 `.ts` 做 `start_time` 归一化后，`open()` 把音视频 PTS 都减了容器起点，
 `seek()` 为"保持同轴"又把目标加了 `start_time_`。结果 `t_ts_offset.ts`
@@ -1433,7 +1441,7 @@ seek 目标必须保持 0 基；回卷用的 `prev_pos` 同理。
 `clock()` 不扣这段会恒定超前 2048 / 设备率（44.1kHz ≈ 46ms）。补偿只在播放时做；
 暂停时设备不再拉数据，环形缓冲里的剩余量就是全部未播，不能扣。
 
-## 20. R11：QML 绑定、测试与"语义容器"的三个坑
+## 20. R93：QML 绑定、测试与"语义容器"的三个坑
 
 **坑 1：无 NOTIFY 的 `Q_INVOKABLE` 不能直接当绑定源。**
 `controller.chaptersList()` / `statsTop(10)` / `eqBand(i)` / `isFavorite(p)` / `hotkeySequence(a)`
@@ -1445,11 +1453,11 @@ value: { controller.eqVersion; return controller.eqBand(index) }
 ```
 C++ 侧在数据变化处 `++eqVersion_; emit eqChanged();`。
 排查口径：QML 里凡是 `model:` / `text:` / `value:` 直接写 `controller.xxx()` 的，都要问
-"这个函数什么时候会变？它靠什么 NOTIFY 重算？"。R11 一次性找出 5 处，其中 3 处是
+"这个函数什么时候会变？它靠什么 NOTIFY 重算？"。R93 一次性找出 5 处，其中 3 处是
 前几轮修过同类问题后漏掉的。
 
 **坑 2：测试抄实现，改了实现测试还是绿的。**
-`package_checks.tests.ps1` 把 DLL 匹配和 iss 替换抄了一份；R8 把 iss 改成
+`package_checks.tests.ps1` 把 DLL 匹配和 iss 替换抄了一份；第八轮把 iss 改成
 `__APP_VERSION__`/`__DIST_DIR__` 占位符后，package.ps1 改了，测试仍在测旧格式且全绿——
 它测的是"测试自己"，不是"要发布的脚本"。
 修法：纯逻辑抽到 `scripts/lib/package-lib.ps1`，package.ps1 与测试都 dot-source 同一份；
@@ -1469,3 +1477,24 @@ C++ 侧在数据变化处 `++eqVersion_; emit eqChanged();`。
 修法：析构置 `shuttingDown_`，用 `tasks_` + condition_variable 等已投递任务退出；
 任务体用 RAII 收尾，任何提前 return 都减计数。任务只读文件/局部变量、不依赖 GUI
 事件循环，等待是毫秒级；队列回调随 QObject 析构自动丢弃。
+
+## 21. 台账颗粒度：一个 `R` 被三套粒度共用（2026-12-21 对齐）
+
+**症状**：拉取对表时，同一条缺陷在四份 REVIEW 里各有一行、状态各写各的；同一轮的"规模"
+在不同文档里有三个答案；`R11` 既是路线图的 async_lock 根因轮，又是 2026-12-18 的桥接清偿轮。
+根因不是哪一次写错，而是**没有约定"一个 R 指多大的一件事"**——功能轮（R25 = 一个功能）、
+review 轮（R8 = 一次全量审查）、清偿轮（R11 = 8 条挂账）共用一个前缀和一套编号。
+
+**口径**（全文见 [PLAN.md](PLAN.md) §7）：`R#` 只用于工作轮，全局单一序列、不复用；
+review 轮写"第 N 轮 review"；审查批次 ≠ 规划批次；**条数与级别按表格行计**。
+
+**教训**：
+
+1. **汇总数必须能由条目行加总得出。** 第五轮表头"13 P1 + 31 P2"对不上表格的 13 + 17；
+   第七轮批次 1 的"9 P1 + 4 P2"对不上原作者的逐条标签 8 + 5。写汇总之前先数行。
+2. **一条缺陷只在一个地方有状态。** 挂账散在各轮文档里时，后一轮清偿了没人回去改前一轮
+   ——第六轮的"仍开 12 条"里有 6 条早已清偿。所以挂账只看 [OPEN-ITEMS.md](OPEN-ITEMS.md)。
+3. **"承诺入账"要当场入账。** §14.3 写"其余使用点标进挂账"却没登记，9 处 `QProcess`
+   裸奔了六轮才在对齐时被找回。
+4. **能机检的口径交给守卫。** `check-ledger.ps1` 现在校验工作轮标题不撞号、OPEN-ITEMS 的
+   编号 / 状态词 / 条数——人定口径，脚本兜底。

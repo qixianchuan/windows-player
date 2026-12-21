@@ -62,7 +62,7 @@ public:
     void setScale(double scale);
     void setOffsetY(int px);
     // R45：双语叠放——次行与主行的间距（PlayRes 像素）与次行颜色（ASS &HAABBGGRR）。
-    // R11：已装载的 track 会立即按新样式重建（R7 挂账：原先只对下次装载生效）
+    // R93：已装载的 track 会立即按新样式重建（第七轮 review 挂账：原先只对下次装载生效）
     void setBilingual(int lineGap, const std::string& secondColorAss);
     // 样式头生成（assHeader 自由函数）读取的双语参数
     int bilingualGap() const { return secondGap_; }
@@ -95,7 +95,7 @@ private:
     // 的时间轴变化，换 track / 改样式它无从感知，会一直返回 0
     void invalidate() { forceRedraw_ = true; }
 
-    // R11：记录"当前 track 从哪来"，使 setBilingual 能在播放中重建样式。
+    // R93：记录"当前 track 从哪来"，使 setBilingual 能在播放中重建样式。
     // 只存来源不存解析产物：源文本/条目已经在下面的字段里。
     enum class Source { None, AssText, Srt, Stream };
     bool loadAssRaw(const std::string& content);          // 只建 track，不记来源

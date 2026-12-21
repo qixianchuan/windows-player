@@ -57,7 +57,7 @@ MediaLibrary::MediaLibrary(QObject* parent)
     proc_->setProcessChannelMode(QProcess::MergedChannels);
     connect(proc_, &QProcess::finished, this, &MediaLibrary::onProcFinished);
     // FailedToStart（ffmpeg 被杀软隔离/缺失）不发 finished——不接这个信号
-    // 状态机会永久卡死（scanning_ 常真、pending_ 永不排空）（H5 批次2 发现）
+    // 状态机会永久卡死（scanning_ 常真、pending_ 永不排空）（第五轮 review 发现）
     connect(proc_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError e) {
         if (e != QProcess::FailedToStart)
             return; // Crashed/Timeout 等仍会伴随 finished
@@ -121,7 +121,7 @@ void MediaLibrary::load()
         return;
     QJsonParseError pe{};
     const auto doc = QJsonDocument::fromJson(f.readAll(), &pe);
-    // R11（R7 挂账）：损坏 JSON 原先被当成"旧格式空数组"，静默得到空库；
+    // R93（第七轮 review 挂账）：损坏 JSON 原先被当成"旧格式空数组"，静默得到空库；
     // 下一次 save() 会把空库写回去，用户的条目就真没了。
     // 这里先把原文件改名备份（Windows 上 rename 前必须关句柄），再按空库启动。
     auto backupCorrupt = [&](const QString& why) {

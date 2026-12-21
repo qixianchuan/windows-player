@@ -183,7 +183,7 @@ bool AudioOutput::open(int freq, int channels, std::string* err, const std::stri
     fprintf(stderr, "[audio] 设备已打开: 请求 %dHz %dch S16，实际 %dHz %dch%s\n", freq, channels,
             device_rate_, device_channels_,
             device_name_.empty() ? " [系统默认]" : (" [" + device_name_ + "]").c_str());
-    // R10：把补偿量打出来，方便现场核 A/V 同步（每帧回调拉走一整块，块内样本尚未出声）
+    // R92：把补偿量打出来，方便现场核 A/V 同步（每帧回调拉走一整块，块内样本尚未出声）
     fprintf(stderr, "[audio] 在途延迟补偿: %.1f ms（%d 帧 @ %dHz），播放时从主时钟扣除\n",
             outputLatency() * 1000.0, kSdlLatencySamples, device_rate_);
     return true;
@@ -212,7 +212,7 @@ bool AudioOutput::switchDevice(const std::string& device, std::string* err)
     //   改成先开新，旧设备一直输出到关闭那一刻，静音窗口只剩"关旧 + 启动新"的几十毫秒。
     // 安全性：SDL_OpenAudioDevice 成功后新设备处于暂停态（要 PauseAudioDevice(id,0) 才开始拉数据），
     //   所以开新设备期间不会有第二个回调来抢环形缓冲里的数据
-    // R7：开新设备期间**不**置 switching_ —— 旧设备继续正常出声，这才是"不断播"。
+    // 第七轮 review：开新设备期间**不**置 switching_ —— 旧设备继续正常出声，这才是"不断播"。
     // 原实现一进函数就置位，旧设备立刻静音返回（不输出也不消费），但静音计时却从
     // "新设备开好"才开始算 → 上报的静音窗口系统性少算整段开新设备时间（73~286ms），
     // 让 200ms 验收口径永远看起来达标。
@@ -368,7 +368,7 @@ double AudioOutput::clock() const
     // 缓冲字节按设备率计：设备秒 = used/bps；atempo tempo=s 时
     // 这些样本横跨的内容秒 = 设备秒 × s
     double c = last_end_pts_ - (double)used_ / (double)bps_ * (double)speed_.load();
-    // R10：SDL 回调一次拉走 kSdlLatencySamples 帧，它们已离开环形缓冲但还没出声。
+    // R92：SDL 回调一次拉走 kSdlLatencySamples 帧，它们已离开环形缓冲但还没出声。
     // 不扣这段，音频主时钟恒定超前约 46ms（2048/44100），视频按它对齐会整体偏早。
     // 暂停时设备不拉数据，环形缓冲里剩下的才是"真正没播"的全部，故不扣。
     if (!paused_.load())
@@ -382,7 +382,7 @@ void AudioOutput::setSpeed(float s)
     std::lock_guard<std::mutex> lk(mu_);
     // 保持播放头不变地换算缓冲末尾基准（见头文件注释）
     if (open_flag_ && bps_ > 0 && used_ > 0) {
-        // R10：clock() 现在会扣"设备在途"（随倍速缩放），换基准时必须把它一起带上，
+        // R92：clock() 现在会扣"设备在途"（随倍速缩放），换基准时必须把它一起带上，
         // 否则切倍速瞬间播放头会跳 46ms×(s1−s2)
         const double lat = paused_.load() ? 0.0 : outputLatency();
         const double now = last_end_pts_

@@ -71,7 +71,7 @@ if (-not $p.HasExited) { $p.Kill(); $exit = 'killed_at_deadline' } else { $exit 
 "DONE $exit" | Out-File -Encoding ascii $done
 Write-Host "[soak] 结束: $exit  (log=$log csv=$csv)"
 
-# R8：原实现全文没有 exit 语句——被测 exe 秒崩（缺 DLL / QML 插件缺失 / 0xC0000374）
+# 第八轮 review：原实现全文没有 exit 语句——被测 exe 秒崩（缺 DLL / QML 插件缺失 / 0xC0000374）
 # 也只打一行 "结束: exited=..." 然后 exit 0，CSV 只有表头，看起来"跑完了、没增长"。
 # 判据补两条：① 进程非正常退出 → 失败；② 采样点数 < 2 → 失败（没活到能对比的长度）。
 $samples = 0

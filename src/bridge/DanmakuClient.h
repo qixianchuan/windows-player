@@ -30,7 +30,7 @@ public:
     };
 
     explicit DanmakuClient(QObject* parent = nullptr);
-    ~DanmakuClient() override; // R11：等哈希任务退出，避免退出期 UAF
+    ~DanmakuClient() override; // R93：等哈希任务退出，避免退出期 UAF
 
     bool configured() const { return !appId_.isEmpty() && !appSecret_.isEmpty(); }
     QString appId() const { return appId_; }
@@ -71,7 +71,7 @@ private:
     // 过期就丢弃——否则连播快进时上一集的弹幕响应会覆盖当前集的 danmaku_，
     // 表现为"播 A 的片子显示 B 的弹幕"
     quint64 generation_ = 0;
-    // R11（R7 挂账）：QThreadPool 任务捕获 this 的退出期 UAF 防护。
+    // R93（第七轮 review 挂账）：QThreadPool 任务捕获 this 的退出期 UAF 防护。
     // 析构置 shuttingDown_ 并等待 tasks_ 归零；任务体不再碰 QObject 成员，
     // 只把结果排队回 GUI（队列事件随 QObject 析构自动丢弃）。
     std::mutex taskMu_;

@@ -20,7 +20,7 @@
 
 [CmdletBinding()]
 param(
-    # R8：补 param 块。fetch-deps.ps1 一直在传 -DestDir，而本脚本原先没有 param，
+    # 第八轮 review：补 param 块。fetch-deps.ps1 一直在传 -DestDir，而本脚本原先没有 param，
     # PowerShell 对无 param 脚本的 -XXX 参数是**静默丢弃**（实测 exit 0 但参数无效）。
     [string]$DestDir = ''
 )
@@ -32,7 +32,7 @@ $Root    = Split-Path -Parent $PSScriptRoot          # 仓库根
 $Libass  = if ($DestDir) { $DestDir } else { Join-Path $Root 'third_party\libass' }
 $Stage   = Join-Path $Root 'build\libass-stage'
 
-# R8：最终安装目录必须先建。原实现只建了 $Stage 下的三个目录，而
+# 第八轮 review：最终安装目录必须先建。原实现只建了 $Stage 下的三个目录，而
 #   · "$Libass\lib\ass.def"（python 写）
 #   · lib.exe /out:"$Libass\lib\ass.lib"
 #   · Copy-Item "...\*.dll" "$Libass\bin\"

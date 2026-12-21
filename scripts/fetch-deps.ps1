@@ -135,7 +135,7 @@ foreach ($d in $deps) {
 
     Info "解压到 $target …"
     $unpackRc = 1
-    # R8：解压目标目录必须自己建。原实现直接 -C / -o 指向一个不存在的目录：
+    # 第八轮 review：解压目标目录必须自己建。原实现直接 -C / -o 指向一个不存在的目录：
     #   · bsdtar: "could not chdir to ..."  exit=1（实测）
     #   · 7z -o<dir> 同样不建目录
     # 而下面从不检查原生工具的 $LASTEXITCODE，失败照样打印 "[OK] 解压完成"。
@@ -160,9 +160,9 @@ foreach ($d in $deps) {
             Expand-Archive -Path $archive -DestinationPath $target -Force
             $unpackRc = 0
         }
-        # R8：原生工具的退出码不进 try/catch，必须显式检查——否则解压失败仍报 [OK]。
+        # 第八轮 review：原生工具的退出码不进 try/catch，必须显式检查——否则解压失败仍报 [OK]。
         if ($unpackRc -ne 0) { throw "解压工具返回 $unpackRc" }
-        # R8：Expand-Archive / tar 都保留压缩包内的**顶层目录**（实测 BtbN 的 ffmpeg zip
+        # 第八轮 review：Expand-Archive / tar 都保留压缩包内的**顶层目录**（实测 BtbN 的 ffmpeg zip
         # 解出 third_party/ffmpeg/ffmpeg-master-latest-win64-lgpl-shared/lib），而 CMake 找的是
         # third_party/ffmpeg/lib。上面的 notes 早就写了"解压后需重排"，代码里一直没有。
         # 判据：目标目录下只有一个子目录、且没有直接需要的 bin/include/lib → 把该子目录内容上移。

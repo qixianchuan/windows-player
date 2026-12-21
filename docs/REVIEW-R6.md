@@ -1,4 +1,4 @@
-# 第六轮 Code Review（2026-10-16，1.7.2 → R6）
+# 第六轮 Code Review（2026-10-16，1.7.2 之后）
 
 三批并行深读（内核 9 文件 / 桥接 8 文件 / QML+构建），子代理报告经人工逐条读码核实后，
 合计确认 **8 项新问题**（5 P1 + 3 P2）并已全部修复。
@@ -26,7 +26,7 @@
 | # | 级别 | 问题 | 修复 |
 |---|---|---|---|
 | 7 | P1 | `package.ps1` FFmpeg DLL 完整性检查的内层 `$av \| Where-Object` 把 `$_` 重绑成 FileInfo → `"$_*"` 变成"该 DLL 自己的全路径+"，永远比不中 → **每个前缀都被判缺失 → 健康包也 `exit 2`（打包门禁红灯）** | 外层先把前缀取到 `$p` 再在内层用 |
-| 8 | P1 | `installer.iss` 的 `OutputDir=..\dist` 是相对路径 + 临时 `.iss` 在 `%TEMP%` → Inno 按脚本所在目录解析 → **setup.exe 落到 `%TEMP%\..\dist` 而非仓库 dist**；`Test-Path` 失败又静默跳过 → 绿退但安装包缺失（R5 修了 `DistDir` 漏了 `OutputDir`） | 预处理加一条 `OutputDir` 绝对化替换 |
+| 8 | P1 | `installer.iss` 的 `OutputDir=..\dist` 是相对路径 + 临时 `.iss` 在 `%TEMP%` → Inno 按脚本所在目录解析 → **setup.exe 落到 `%TEMP%\..\dist` 而非仓库 dist**；`Test-Path` 失败又静默跳过 → 绿退但安装包缺失（第五轮修了 `DistDir` 漏了 `OutputDir`） | 预处理加一条 `OutputDir` 绝对化替换 |
 
 ## 验证
 - **构建**：`player-app` 全绿（仅 2 条既有环境警告：translations / VCINSTALLDIR，与本轮无关）
@@ -36,29 +36,35 @@
   用 dummy 音频且无 GPU，结构性覆盖不到这两条（这正是它们漏过前五轮的原因）。本轮以**读码 +
   FFmpeg 契约**确认缺陷成立，但硬件端到端验证留待有 GPU / 音频的机器。
 
-## 未修挂账（按价值排序）
+## 挂账（2026-10-16 登记）
 
-> 本轮只动了上面 8 项；以下为"确认仍开"的 R5 挂账 + 本轮新发现但本轮不修的低优先级 / 需实测项。
+> **状态以 [OPEN-ITEMS](OPEN-ITEMS.md) 为准。** 下面是当时的登记；2026-12-21 对齐后的去向标在
+> 每条前面。原文把第五轮的 12 条挂账抄成一份"仍开"清单，其中 6 条此后已被 R92 / R93 清偿，
+> 这里不再逐条重抄原文，只留去向。
 
-### 仍开的 R5 挂账
-1. **[仍挂] `AudioOutput::clock` 未扣设备在途延迟**（~46ms 恒定超前，BT.1359 阈值边缘）——精确校准需环录，本机无法自动完成（见 PITFALLS §15.3）。
-2. **[仍挂] `loop_a_` / `loop_b_` 裸 double**（应 `atomic<double>`，对齐 `audio_delay_`）——跨线程数据竞争，TSan 级。
-3. **[仍挂 / 需实测] EOF 回调排队 `onEof` 与"EOF 后 seek 重开"竞态**——内核侧确认无代次防护，行为取决于桥接侧 `onEof` 处理（本轮未追到底）。
-4. **[仍挂] `DanmakuClient` 哈希任务捕获 `this` 的退出期 UAF**（`QThreadPool` 无 `waitForDone`）。
-5. **[仍挂] 黑帧预扫进程不随换片终止**（连按 PgDown 堆积全量解码进程）。
-6. **[仍挂] `globalHotkeys_` 未持久化**（且启动不重注册 `RegisterHotKey`）。
-7. **[仍挂] `setHotkey` 冲突检测不含固定序列**（Ctrl+L/B/P、F1/F4、Alt+方向）。
-8. **[仍挂] `ClipExporter`：IO / seek 失败静默降级仍报成功；GUI 线程同步导出**（内核半 + 桥接半都在）。
-9. **[仍挂] `writeJson` remove+rename 窗口**（应 `MoveFileExW` 真原子；同模式见 `writeBookmarks` / `MediaLibrary::save`）。
-10. **[仍挂] CMake：`wp-packet-tests`（及本轮新增的 `wp-tempo-tests`）未包进 `HAVE_FFMPEG` 条件；`windeployqt` 硬编码 `--release`**——无 FFmpeg 环境配置期会失败。
-11. **[仍挂 / 已定位根因] 开始菜单双快捷方式**——根因：`installer.iss` 的开始菜单快捷方式未写 `AppUserModel.ID`，首次启动 `ensureShortcut()` 判 AppID 不符 → 删建一次。修法：给安装器快捷方式写 AppID。
-12. **[部分清偿] QML：重复 `id: ma`、性能面板死 `Timer`（`perfText.text = perfText.text` 自赋值）已由 R8 P3 清掉；『播放列表抽屉双标题』无修复记录，仍挂**。
+### 第五轮挂账在本轮复核时仍开（去向）
 
-### 本轮新发现（本轮未修，低优先级 / 需实测）
-- **[P2 · 内核 · 需 TSan] `is_open_` / `width_` / `height_` / `duration_sec_` / `fps_` 非原子**，GUI 线程读、解码线程写（流内分辨率变化时）——形式数据竞争，x86 实际良性，TSan 才会报。
-- **[P3 · 桥接 · 需恶意输入] `subSecondColorAss()` 对持久化色值裸 `std::stoi`**：`settings.json` / 导入的 `#GG0000` 非十六进制会抛 `std::invalid_argument`（未捕获 → abort）。正常色选器不产生，触发面 = 手改 / 导入坏 settings。
-- **[P2 · 构建 · 需实测] 单实例转发按 Qt 窗口类"族"匹配**（`Qt<digits>QWindowIcon` 是任何带图标的 Qt 窗口的类名后缀）→ 可能转发到**另一个 Qt 应用**并静默丢文件；另有"首实例窗口尚未创建时二实例放弃转发"的启动竞态。修法：转发前校验候选窗口的 `AppUserModel.ID == kAppId`。
-- **[需实测] `MediaLibrary` 对 ffmpeg 外部崩溃（`crashed` 不发 `finished`）的状态机假设**——若 Qt 6.8 确实在 `crashed` 后不发 `finished`，pump 会卡死；与 R5 已测模型相矛盾，留待用故意崩溃的 ffmpeg 做一次 soak 定论。
+- 音频时钟在途延迟 → O-29（R92 已补偿，待环录）
+- `loop_a_` / `loop_b_` 裸 double → 已关闭（R92 K4）
+- EOF 回调排队 `onEof` 与"EOF 后 seek 重开"竞态 → 已关闭（R92 K6；实测缺口见 O-27）
+- `DanmakuClient` 哈希任务捕获 `this` 的退出期 UAF → 已关闭（R93 B5）
+- 黑帧预扫进程不随换片终止 → 已关闭（R92 K7；实测缺口见 O-28）
+- `globalHotkeys_` 未持久化（且启动不重注册 `RegisterHotKey`）→ O-01
+- `setHotkey` 冲突检测不含固定序列（Ctrl+L/B/P、F1/F4、Alt+方向）→ O-02
+- `ClipExporter`：IO / seek 失败静默降级仍报成功、GUI 线程同步导出 → O-10
+- `writeJson` remove+rename 窗口（同模式见 `writeBookmarks` / `MediaLibrary::save`）→ O-03
+- CMake 测试目标未包进 `HAVE_FFMPEG` 条件、`windeployqt` 硬编码 `--release` → O-04
+- 开始菜单双快捷方式（根因：`installer.iss` 的开始菜单快捷方式未写 `AppUserModel.ID`）→ O-05
+- QML：重复 `id: ma`、性能面板死 `Timer` 已由第八轮 P3 清掉；『播放列表抽屉双标题』→ O-42
+
+### 本轮新发现（4 条）
+
+| 去向 | 内容 |
+|---|---|
+| 已关闭（R92 K5） | `is_open_` / `width_` / `height_` / `duration_sec_` / `fps_` 非原子，GUI 线程读、解码线程写（流内分辨率变化时）——形式数据竞争，x86 实际良性，TSan 才会报 |
+| 已关闭（第八轮 #14） | `subSecondColorAss()` 对持久化色值裸 `std::stoi`：`settings.json` / 导入的 `#GG0000` 非十六进制会抛 `std::invalid_argument`（未捕获 → abort）。正常色选器不产生，触发面 = 手改 / 导入坏 settings |
+| O-06 | **[P2 · 构建 · 需实测]** 单实例转发按 Qt 窗口类"族"匹配（`Qt<digits>QWindowIcon` 是任何带图标的 Qt 窗口的类名后缀）→ 可能转发到**另一个 Qt 应用**并静默丢文件；另有"首实例窗口尚未创建时二实例放弃转发"的启动竞态。修法：转发前校验候选窗口的 `AppUserModel.ID == kAppId` |
+| O-41 | **[需实测]** `MediaLibrary` 对 ffmpeg 外部崩溃（`crashed` 不发 `finished`）的状态机假设——若 Qt 6.8 确实在 `crashed` 后不发 `finished`，pump 会卡死；与第五轮已测模型相矛盾，留待用故意崩溃的 ffmpeg 做一次 soak 定论 |
 
 ### 子代理误报（本轮核实后剔除 / 校正）
 - `package.ps1:580` 在 UI+构建批报告里被先判"误报"、再改判"真 bug"——人工核实为**真 bug**（已修复 #7），以读码 + 契约为准。
@@ -75,7 +81,7 @@
 - **PowerShell 嵌套 pipeline 的 `$_` 重绑**（#7）：`$x | Where-Object { ... $y | Where-Object { $_ ... } }`
   里内层 `$_` 是内层管道的对象，不是外层那个——凡是内层还要用外层 `$_` 的，先在外层 `$_`
   落到一个具名变量。
-- **Inno 相对路径按"脚本所在目录"解析**（#8）：R5 修了 `DistDir` 却漏了 `OutputDir`，同一脚本里
+- **Inno 相对路径按"脚本所在目录"解析**（#8）：第五轮修了 `DistDir` 却漏了 `OutputDir`，同一脚本里
   两处相对路径是同一类坑；预处理替换时要把脚本里**所有**会被 Inno 当路径解析的字段都绝对化，
   不能只修被报出来的那一处。
 - **新建 `.ps1` 必须 UTF-8 with BOM**（本轮亲踩）：无 BOM 的 `.ps1` 被 PS5.1 按 936 解析，

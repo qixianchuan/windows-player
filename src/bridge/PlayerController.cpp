@@ -88,7 +88,7 @@ PlayerController::PlayerController(QObject* parent)
     player_.set_eof_callback([this] {
         // 本回调跑在音频解码线程上，必须排队切回主线程再换片（变异验证 M3：
         // 直接换片会让音频线程 join 自己 → std::system_error，进程 abort）
-        // R10：把"当前打开世代"一起带进队列。EOF 通知与用户 seek/换片存在竞态：
+        // R92：把"当前打开世代"一起带进队列。EOF 通知与用户 seek/换片存在竞态：
         // EOF 排队的瞬间用户拖了进度条，PlayerController::seek 会 open() 重开文件，
         // 队列里的旧 onEof 随后执行会把刚打开的新片当成"播完"跳下一集。
         const uint64_t gen = player_.openGeneration();
@@ -111,7 +111,7 @@ PlayerController::PlayerController(QObject* parent)
             {
                 std::lock_guard<std::mutex> lk(subMu_);
                 internalSubs_.push_back({s, e, QString::fromStdString(t)});
-                // R8：原来是"只留最近 60 条"。60 条对白≈2 分钟，长片往回拖/倍速回看时
+                // 第八轮 review：原来是"只留最近 60 条"。60 条对白≈2 分钟，长片往回拖/倍速回看时
                 // 更早的字幕已被挤出缓存 → 内挂字幕整段消失，而 UI 仍显示"已载入"。
                 // 改成按**时间窗**裁剪：只丢比当前位置早 120s 以上的条目（回看 2 分钟够用），
                 // 条数上限放到 2000 兜底（防御异常片源刷爆内存）。
@@ -147,7 +147,7 @@ PlayerController::PlayerController(QObject* parent)
             return;
         const auto& list = danmaku_.danmaku();
         const double pos = player_.position();
-        // R7：回退重扫不能受 dmIdx_ < size 限制——播到超过最后一条后 dmIdx_ 已等于 size，
+        // 第七轮 review：回退重扫不能受 dmIdx_ < size 限制——播到超过最后一条后 dmIdx_ 已等于 size，
         // 之后往回拖就永远进不了这个分支，整片再无弹幕（而状态栏仍显示"已加载 N 条"）。
         // 条件本身也不需要"下一条还没到"这层优化：while 的判据已足够
         while (dmIdx_ > 0 && list[dmIdx_ - 1].t > pos)
@@ -223,7 +223,7 @@ PlayerController::PlayerController(QObject* parent)
     if (assRen_->ready()) {
         assRen_->setFonts("C:\\Windows\\Fonts", std::string(), std::string());
         assRen_->setScale(subScale_);
-        // R7：双语字幕的间距/次行颜色也是 loadState 读回来的持久化项，这里必须灌进渲染器——
+        // 第七轮 review：双语字幕的间距/次行颜色也是 loadState 读回来的持久化项，这里必须灌进渲染器——
         // 否则重启后"存了双语间距 20px"对 libass 完全不生效（assHeader 不生成 Sub2 样式）
         assRen_->setBilingual(subBilingualGap_, subSecondColorAss());
         // 偏移不在这里设：它的量纲要按视频显示区高度换算，而此时 attachRhiItem 还没发生
@@ -371,7 +371,7 @@ void PlayerController::loadState()
 bool PlayerController::open(const QString& path)
 {
     stashPosition(); // R2：换片前记住上一个文件的位置
-    // R10：旧片的黑帧预扫必须在这里就停——player_.open() 内部会 stop() 旧管线，
+    // R92：旧片的黑帧预扫必须在这里就停——player_.open() 内部会 stop() 旧管线，
     // 但 ffmpeg 预扫是独立进程，不随内核停；不杀就会在换片后继续抢磁盘扫旧文件
     stopBlackScan();
     std::string err;
@@ -384,18 +384,18 @@ bool PlayerController::open(const QString& path)
     player_.start();
     currentPath_ = path;
     // 不变量：current_ 永远指向正在播的条目。单开列表外文件时置 -1，
-    // 否则该片 EOF 会拿陈旧 current_ 去连播旧列表的"下一集"（H5 批次2 发现）
-    // R7：改用 indexOf 统一赋值——原写法只在"不在列表"时置 -1；若打开的是列表内
+    // 否则该片 EOF 会拿陈旧 current_ 去连播旧列表的"下一集"（第五轮 review 发现）
+    // 第七轮 review：改用 indexOf 统一赋值——原写法只在"不在列表"时置 -1；若打开的是列表内
     // 但非当前项的条目，current_ 会停在旧值，EOF 时连播到错误的下一条
     current_ = playlist_.indexOf(path);
-    // R8：流偏好是"按片"状态，换片必须回到"自动"。原实现 audioPref_/subPref_ 只在
+    // 第八轮 review：流偏好是"按片"状态，换片必须回到"自动"。原实现 audioPref_/subPref_ 只在
     // switchAudioTrack/switchSubtitleTrack 里写、从不清零 → 上一部选了流 2 或关掉内挂字幕后，
     // 下一部（哪怕只有一条音轨）仍按旧流号开，命中 AVERROR 直接把音频/字幕判成"无"。
     audioPref_ = -1;
     subPref_ = -1;
     cancelShutdownCountdown(); // R59：用户开了新片 = 反悔了，撤掉倒数
     chapter_marks_.clear(); // R75：章节标记是会话级，换片即清空（头文件注释的承诺）
-    // R7：A-B 循环与片段起止点也是"按片状态"。内核 close() 会重置自己那份
+    // 第七轮 review：A-B 循环与片段起止点也是"按片状态"。内核 close() 会重置自己那份
     //（VideoPlayer::close 里 loop_a_/loop_b_ = -1），桥接侧不重置就与内核分叉：
     // 换片后 Ctrl+L 第一次按走的是"清除"分支（loopB_ 还是旧片的值），
     // Ctrl+E 会拿旧片的时间戳去截新片 —— 导出成功、内容是错的
@@ -418,7 +418,7 @@ bool PlayerController::open(const QString& path)
         stats_.insert(key, e);
         saveStats();
         ++statsVersion_;
-        emit statsChanged(); // R11：统计榜 model 重算
+        emit statsChanged(); // R93：统计榜 model 重算
     }
     clearInternalSubs(); // 新文件的内挂字幕缓存从零开始（含 libass 侧）
     danmaku_.matchAndFetch(path); // R19：自动匹配弹幕
@@ -515,7 +515,7 @@ void PlayerController::seek(double sec)
 
 void PlayerController::play()
 {
-    // R8：EOF 后解码线程已退出（finished()），setPaused(false) 只是解一个没人等的谓词，
+    // 第八轮 review：EOF 后解码线程已退出（finished()），setPaused(false) 只是解一个没人等的谓词，
     // 画面不会回来。这里复用 seek() 的"重开文件后跳到当前位置"路径（0.1s 内由此处补跳）。
     if (player_.finished() && !currentPath_.isEmpty()) {
         seek(player_.position());
@@ -594,7 +594,7 @@ void PlayerController::addToPlaylist(const QStringList& paths)
     }
     emit playlistChanged();
     // 尚未在播：列表来文件就直接开第一集。
-    // R7：current_ < 0 有两种含义（"单开列表外文件" / "还没开播"），必须用 currentPath_
+    // 第七轮 review：current_ < 0 有两种含义（"单开列表外文件" / "还没开播"），必须用 currentPath_
     // 区分——正在单开一个列表外文件时把文件加进列表，不该抢播列表第 0 项。
     // 资源管理器多选打开正是这条路径：open(第1个) 后 addToPlaylist(其余)
     if (current_ < 0 && currentPath_.isEmpty() && !playlist_.isEmpty())
@@ -644,7 +644,7 @@ bool PlayerController::toggleFavorite(const QString& path)
             current_ = playlist_.indexOf(playingPath);
         emit playlistChanged();
     }
-    // R11：星标绑定的是 isFavorite(path)（无 NOTIFY）。无论是否触发重排都要通知，
+    // R93：星标绑定的是 isFavorite(path)（无 NOTIFY）。无论是否触发重排都要通知，
     // 否则"收藏已在列表里的条目但顺序没变"时星标不亮。
     ++favoritesVersion_;
     emit favoritesChanged();
@@ -661,7 +661,7 @@ void PlayerController::watchFolder(const QString& dir)
                 [this](const QString& d) {
                     const auto files = lsDir(d,
                         { ".mp4", ".mkv", ".avi", ".mov", ".webm", ".flv", ".ts" });
-                    // R8：原来是"只追加、不删除"——目录里删掉/重命名的文件仍留在列表里，
+                    // 第八轮 review：原来是"只追加、不删除"——目录里删掉/重命名的文件仍留在列表里，
                     // 连播到它时 open 直接失败停在原地。改成对**当前目录来源**的条目做全量 diff：
                     // 新增的追加，已消失的移除（只动本目录下的条目，不动用户从别处拖进来的）。
                     const QString dirNorm = QDir::toNativeSeparators(d);
@@ -1270,7 +1270,7 @@ void PlayerController::mediaInfoBrief(const QString& path)
                 proc->deleteLater();
                 QString brief;
                 if (code == 0) {
-                    // R8：ffprobe -of csv=p=0 对 "format=duration:stream=width,height" 输出的是
+                    // 第八轮 review：ffprobe -of csv=p=0 对 "format=duration:stream=width,height" 输出的是
                     // **两行**——先是流维度 "640,360"，再是 "30.023000"（format 行）。原实现
                     // 直接 split(',') 只拿到 2 段，`parts.size() >= 3` 恒假 → 整列恒空
                     // （实测 t1/t3/v_only/uhd4k/t3sub 全部 parts=2）。
@@ -1515,7 +1515,7 @@ void PlayerController::stopBlackScan()
         return;
     QProcess* p = blackProc_;
     blackProc_ = nullptr;
-    // R10：先断连接再杀。QProcess::kill() 同样会发 finished，若不断开，链式 lambda
+    // R92：先断连接再杀。QProcess::kill() 同样会发 finished，若不断开，链式 lambda
     // 会在换片时又起一个"尾窗口"进程去扫旧文件（正是挂账里进程堆积的来源）
     p->disconnect(this);
     if (p->state() != QProcess::NotRunning) {
@@ -1527,9 +1527,9 @@ void PlayerController::stopBlackScan()
 
 void PlayerController::startBlackScan(const QString& path)
 {
-    // R10：预扫是"按片"任务——先收掉上一片的进程（头/尾都算），再决定是否开新的。
+    // R92：预扫是"按片"任务——先收掉上一片的进程（头/尾都算），再决定是否开新的。
     // 原来只在成功启动时覆盖 blackProc_，且尾窗口进程从未记账：连按 PgDown 会
-    // 同时跑多个 ffmpeg，换片后旧扫描仍在后台解码（R5 挂账）
+    // 同时跑多个 ffmpeg，换片后旧扫描仍在后台解码（第五轮 review 挂账）
     stopBlackScan();
     if (!skip_intro_outro_ || path.isEmpty() || path.startsWith("http")) return; // 网络流不预扫（IO/时效）
     introEnd_ = outroStart_ = -1.0;
@@ -1573,7 +1573,7 @@ void PlayerController::startBlackScan(const QString& path)
         introEnd_ = parseBlackLine(QString::fromUtf8(headProc->readAll()), true, 0.0);
 
         auto* tailProc = new QProcess(this);
-        blackProc_ = tailProc; // R10：尾窗口也要记账，否则换片时无从 kill
+        blackProc_ = tailProc; // R92：尾窗口也要记账，否则换片时无从 kill
         tailProc->setProcessChannelMode(QProcess::MergedChannels);
         connect(tailProc, &QProcess::finished, this,
                 [this, tailProc, path, tailFrom](int) {
@@ -1810,7 +1810,7 @@ QString PlayerController::importSettings(const QString& path)
     writeJson("settings.json", o);
     loadState(); // 热应用：成员赋值 + 音频配置同步/设备刷新都在里面
     emit settingsChanged(); // QML 绑定重读
-    // R7：loadState 直接写成员、绕过所有 setter 的副作用，只发 settingsChanged 会让
+    // 第七轮 review：loadState 直接写成员、绕过所有 setter 的副作用，只发 settingsChanged 会让
     // 主题 / 语言 / 弹幕 / 音频 / 字幕样式"存了但不生效"，而提示却写"已导入并应用"。
     // 这里按 loadState 会改动的维度逐一补发（顺序无关，都是让 QML 重读 + 下游重下发）
     emit themeChanged();
@@ -1818,7 +1818,7 @@ QString PlayerController::importSettings(const QString& path)
     emit danmakuSettingsChanged();
     emit audioSettingsChanged();
     emit subtitleChanged();
-    // R11：loadState 直接赋值，收藏与 EQ 的 Q_INVOKABLE 绑定源不会自己重算
+    // R93：loadState 直接赋值，收藏与 EQ 的 Q_INVOKABLE 绑定源不会自己重算
     ++favoritesVersion_;
     emit favoritesChanged();
     ++eqVersion_;
@@ -1859,13 +1859,13 @@ bool PlayerController::loadSubtitle(const QString& path)
     subPath_ = (path.endsWith(".srt", Qt::CaseInsensitive) && QFile(path).exists())
         ? path : QString();
     {
-        // R7：subtitleText_ 必须与 subs_ 在同一把锁内清空。视频线程的 updateSubtitle
+        // 第七轮 review：subtitleText_ 必须与 subs_ 在同一把锁内清空。视频线程的 updateSubtitle
         // 持 subMu_ 写它（注释里已写明"写入必须在 subMu_ 内完成"），主线程这里裸 clear()
         // 会与另一侧 operator= 并发释放/改写同一 QArrayData → 偶发堆损坏
         std::lock_guard<std::mutex> lk(subMu_);
         subs_.clear();
         subtitleText_.clear();
-        extSubActive_ = false; // R11：装载失败 = 没有外挂字幕，内挂流可以接管
+        extSubActive_ = false; // R93：装载失败 = 没有外挂字幕，内挂流可以接管
     }
     emit subtitleTextChanged();
 
@@ -1916,7 +1916,7 @@ bool PlayerController::loadSubtitle(const QString& path)
 #endif
     {
         std::lock_guard<std::mutex> lk(subMu_);
-        // R11：外挂是否生效要按"实际装载结果"记，而不是 subs_ 是否为空。
+        // R93：外挂是否生效要按"实际装载结果"记，而不是 subs_ 是否为空。
         // .ass 不进 subs_；解析出 0 条的坏 srt 也不该挡住内挂兜底。
         extSubActive_ = (srtCount > 0) || assOk;
     }
@@ -1940,7 +1940,7 @@ void PlayerController::setSubtitleEnabled(bool on)
         return;
     subEnabled_ = on;
     {
-        // R7：同 loadSubtitle —— 与视频线程的持锁写互斥，不能裸 clear
+        // 第七轮 review：同 loadSubtitle —— 与视频线程的持锁写互斥，不能裸 clear
         std::lock_guard<std::mutex> lk(subMu_);
         subtitleText_.clear();
     }
@@ -1976,7 +1976,7 @@ std::string PlayerController::subSecondColorAss() const
 {
     if (subSecondColor_.size() != 7 || subSecondColor_.at(0) != '#')
         return std::string(); // 空/非法 → AssRenderer 用默认浅灰
-    // R8（R6 挂账清偿）：原实现裸 std::stoi("#GG0000", 16) 会抛 std::invalid_argument，
+    // 第八轮 review（第六轮 review 挂账清偿）：原实现裸 std::stoi("#GG0000", 16) 会抛 std::invalid_argument，
     // 而它被 loadState / importSettings / setter 三条路径调用且无捕获 → abort。
     // 触发面是手改 settings.json 或导入坏设置文件（都不是"正常色选器"能产生，但代价是进程直接死）。
     // 改用 QString::toInt(&ok, 16)：不抛异常，失败按"整色非法"回默认浅灰。
@@ -2118,7 +2118,7 @@ void PlayerController::feedInternalSubToAss(double start, double end, const std:
         std::lock_guard<std::mutex> lk(subMu_);
         // 与 updateSubtitle 的"外挂优先、内挂兜底"口径保持一致：
         // 有外挂字幕时不把内挂塞进 libass，否则两者会在画面上叠字。
-        // R11：判据用 extSubActive_（含 .ass 原生路径），不能只看 subs_.empty()
+        // R93：判据用 extSubActive_（含 .ass 原生路径），不能只看 subs_.empty()
         if (extSubActive_ || !subs_.empty())
             return;
     }
@@ -2155,7 +2155,7 @@ void PlayerController::updateSubtitle(double pos)
     {
         std::lock_guard<std::mutex> lk(subMu_);
         if (!subEnabled_) {
-            // R6：关闭字幕时不能因 subtitleText_ 已空就 return——那会跳过下方 updateAssSubtitle
+            // 第六轮 review：关闭字幕时不能因 subtitleText_ 已空就 return——那会跳过下方 updateAssSubtitle
             // 的 suppress()，GPU(libass) 层的上一帧字幕无人擦除，会一直冻在画面上（直到换片）。
             // 仅当文本层与 GPU 层都无事可做时才走快速 return
             if (subtitleText_.isEmpty() && !subtitleGpuActive_.load()) return;
@@ -2243,7 +2243,7 @@ void PlayerController::switchSubtitleTrack(int streamIndex)
 {
     if (currentPath_.isEmpty() || streamIndex == player_.subtitleStream())
         return;
-    // R8：-1 是 QML 的"关闭"语义，但 FFmpeg 的 wanted_stream_nb=-1 是"自动选最佳"，
+    // 第八轮 review：-1 是 QML 的"关闭"语义，但 FFmpeg 的 wanted_stream_nb=-1 是"自动选最佳"，
     // 直接透传会让"关闭"重开后字幕照样出现。转成内核的显式哨兵。
     subPref_ = (streamIndex < 0) ? core::VideoPlayer::kSubtitleOff : streamIndex;
     reopenAt(player_.position(), audioPref_, subPref_);
@@ -2368,7 +2368,7 @@ void PlayerController::statsHeartbeat()
     e.insert("last", (qint64)QDateTime::currentSecsSinceEpoch());
     stats_.insert(key, e);
     saveStats();
-    // R11：心跳每 10s 一次，刷新统计榜（原 model: statsTop(10) 建好后永不更新）
+    // R93：心跳每 10s 一次，刷新统计榜（原 model: statsTop(10) 建好后永不更新）
     ++statsVersion_;
     emit statsChanged();
 }
@@ -2553,7 +2553,7 @@ QString PlayerController::setHotkey(const QString& action, const QString& sequen
         hotkeys_.insert(action, sequence);
     saveAllState(); // 键位表随 settings.json 落盘
     emit settingsChanged(); // QML 重新绑定 Shortcut 序列
-    bumpHotkeyVersion();    // R7：设置页的键位标签是 Q_INVOKABLE 绑定，靠版本号重算
+    bumpHotkeyVersion();    // 第七轮 review：设置页的键位标签是 Q_INVOKABLE 绑定，靠版本号重算
     return QString();
 }
 
@@ -2562,10 +2562,10 @@ void PlayerController::resetHotkeys()
     hotkeys_.clear();
     saveAllState();
     emit settingsChanged();
-    bumpHotkeyVersion(); // R7
+    bumpHotkeyVersion(); // 第七轮 review
 }
 
-// R7：键位/全局热键变更代数递增。QML 里 `hotkeySequence()` / `globalHotkey()` 都是
+// 第七轮 review：键位/全局热键变更代数递增。QML 里 `hotkeySequence()` / `globalHotkey()` 都是
 // Q_INVOKABLE 无 NOTIFY，绑定在 delegate 建好后不会重算 → 改键/注册后标签停在旧值
 void PlayerController::bumpHotkeyVersion()
 {
@@ -2626,7 +2626,7 @@ QString PlayerController::registerGlobalHotkey(const QString& action, const QStr
     UINT mods = 0, vk = 0;
     if (!parseHotkey(key, mods, vk))
         return QStringLiteral("无法识别的按键：%1").arg(key);
-    // R7：同一 id 重复注册会失败，所以必须先注销旧的；但**注册失败时要把旧键恢复回去**。
+    // 第七轮 review：同一 id 重复注册会失败，所以必须先注销旧的；但**注册失败时要把旧键恢复回去**。
     // 原实现先注销、失败直接 return —— 旧热键静默失效，而设置页仍显示旧键（用户无从察觉）
     const QString oldKey = globalHotkeys_.value(action);
     UnregisterHotKey(hotkeyHwnd_, id);
@@ -2664,7 +2664,7 @@ void PlayerController::onGlobalHotkey(int id)
         togglePause();
     else if (id == 1 && !playlist_.isEmpty() && current_ >= 0)
         playAt((current_ + 1) % playlist_.size());
-    // R6：current_==-1（单开列表外文件）时不推进——旧式 (-1+1)%n==0 会静默跳到列表第 0 项、
+    // 第六轮 review：current_==-1（单开列表外文件）时不推进——旧式 (-1+1)%n==0 会静默跳到列表第 0 项、
     // 丢弃当前单开的文件；只在确实在列表内（current_>=0）才"下一集"
 }
 
@@ -2796,13 +2796,13 @@ void PlayerController::captureHotkey(const QString& action)
     captureAction_ = action; // 置捕获态；QML 的 onKeyPressed 转发给 hotkeyCaptured
 }
 
-// R6：设置页点"改"后直接关窗（未按键）会把捕获态留在 captureAction_。此时对话框已关、
+// 第六轮 review：设置页点"改"后直接关窗（未按键）会把捕获态留在 captureAction_。此时对话框已关、
 // keysBlocked 为假，下一次视频键（如空格）会被当成"给该 action 改键"静默生效。
 // QML 在对话框 onClosed 调它清掉，让未完成的改键作废
 void PlayerController::cancelHotkeyCapture()
 {
     captureAction_.clear();
-    bumpHotkeyVersion(); // R7：QML 侧"捕获中"提示据此复位
+    bumpHotkeyVersion(); // 第七轮 review：QML 侧"捕获中"提示据此复位
 }
 
 // R35：QML 键事件 → 序列字符串（与 QKeySequence::toString 口径一致的最小实现）
@@ -2812,7 +2812,7 @@ bool PlayerController::hotkeyKeyEvent(int key, bool ctrl, bool shift, bool alt)
     if (captureAction_.isEmpty())
         return false;
     // 修饰键本身不作为主键——且不能清捕获态：组合键的修饰键 KeyPress
-    // 先于主键到达，先清会让任何 Ctrl/Alt/Shift 组合都绑不上（H5 批次2 发现）
+    // 先于主键到达，先清会让任何 Ctrl/Alt/Shift 组合都绑不上（第五轮 review 发现）
     if (key == Qt::Key_Control || key == Qt::Key_Shift || key == Qt::Key_Alt)
         return false;
     const QString act = captureAction_;
@@ -3113,7 +3113,7 @@ void PlayerController::onEof()
         fprintf(stderr, "[playlist] EOF（直播流）——忽略\n");
         return;
     }
-    // R7：current_ == -1 表示"在播的文件不在列表里"，此时没有"下一集"可言——
+    // 第七轮 review：current_ == -1 表示"在播的文件不在列表里"，此时没有"下一集"可言——
     // 原判据 ((-1)+1)=0 < size 会跳到列表第 0 项，把正在播的片子莫名换掉
     if (current_ >= 0 && current_ + 1 < playlist_.size()) {
         fprintf(stderr, "[playlist] EOF -> 下一集 %d/%d\n",
@@ -3130,7 +3130,7 @@ void PlayerController::onEof()
         // R16：停在末尾并暂停设备——否则 SDL 回调持续空转 underrun
         //（实测 70s 空转累计 2500+ 次），且时钟停在音频尾造成 sync 日志漂移假象
         player_.setPaused(true);
-        // R8：**保留 currentPath_**。上面两支清空它是给"紧接着就换片"用的（不必再记位置）；
+        // 第八轮 review：**保留 currentPath_**。上面两支清空它是给"紧接着就换片"用的（不必再记位置）；
         // 但本支留在原地，清空后 PlayerController::seek 的"EOF 后重开文件"判据
         // (`player_.finished() && !currentPath_.isEmpty()`) 恒假 → 落到无害的
         // player_.seek()，而解码线程已 join、seek_req_ 无人消费 → 拖进度条静默无效；

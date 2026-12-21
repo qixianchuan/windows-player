@@ -80,7 +80,7 @@ public:
     void setLoudnormI(int i) { player_.setLoudnormI(i); saveAllState(); emit settingsChanged(); }
     // R46：均衡器——0=关 1=人声 2=音乐 3=电影 4=自定义；eqBand(i) 读段增益
     Q_PROPERTY(int eqPreset READ eqPreset WRITE setEqPreset NOTIFY settingsChanged)
-    // R11：eqBand(i) 是无 NOTIFY 的 Q_INVOKABLE，10 根滑杆绑在它上面；
+    // R93：eqBand(i) 是无 NOTIFY 的 Q_INVOKABLE，10 根滑杆绑在它上面；
     // 换预设/导入设置后不会重算。读一次版本号即可在每次增益变化时刷新。
     Q_PROPERTY(int eqVersion READ eqVersion NOTIFY eqChanged)
     Q_INVOKABLE int eqBand(int i) const { return player_.eqBand(i); }
@@ -177,12 +177,12 @@ public:
     Q_INVOKABLE void clearPlaylist();
     // R32：列表内拖拽排序——把 from 位置的条目移到 to；返回是否成功
     Q_INVOKABLE bool moveInPlaylist(int from, int to);
-    // R8：目录监视用——把已从磁盘消失的条目从列表移除（内部辅助，不暴露给 QML）
+    // 第八轮 review：目录监视用——把已从磁盘消失的条目从列表移除（内部辅助，不暴露给 QML）
     void removeFromPlaylist(const QString& path);
     // R32：收藏——置顶分组（QSet 持久化到 settings.json）；返回切换后的收藏状态
     Q_INVOKABLE bool toggleFavorite(const QString& path);
     Q_INVOKABLE bool isFavorite(const QString& path) const { return favorites_.contains(path); }
-    // R11（R7 UI 挂账）：isFavorite(path) 是 Q_INVOKABLE 无 NOTIFY，星标绑在它上面
+    // R93（第七轮 review UI 挂账）：isFavorite(path) 是 Q_INVOKABLE 无 NOTIFY，星标绑在它上面
     // 建好就不再重算。QML 读一次版本号把绑定接到 favoritesChanged。
     Q_PROPERTY(int favoritesVersion READ favoritesVersion NOTIFY favoritesChanged)
     int favoritesVersion() const { return favoritesVersion_; }
@@ -190,7 +190,7 @@ public:
     Q_INVOKABLE void watchFolder(const QString& dir);
     // R49：播放历史统计（全本地 stats.json）——TopN 按累计观看秒排序
     Q_INVOKABLE QVariantList statsTop(int n) const;
-    // R11：statsTop(n) 同样是无 NOTIFY 的函数；统计随打开/心跳变化，QML 靠版本号重算
+    // R93：statsTop(n) 同样是无 NOTIFY 的函数；统计随打开/心跳变化，QML 靠版本号重算
     Q_PROPERTY(int statsVersion READ statsVersion NOTIFY statsChanged)
     int statsVersion() const { return statsVersion_; }
     // ---- R35：键位自定义 ----
@@ -201,14 +201,14 @@ public:
     // 返回空串表示改键成功；否则返回冲突的 action 名（冲突检测）
     Q_INVOKABLE QString setHotkey(const QString& action, const QString& sequence);
     Q_INVOKABLE void resetHotkeys();
-    // R7：键位 / 全局热键的变更代数。QML 侧 `hotkeySequence(x)` / `globalHotkey(x)` 都是
+    // 第七轮 review：键位 / 全局热键的变更代数。QML 侧 `hotkeySequence(x)` / `globalHotkey(x)` 都是
     // Q_INVOKABLE 且没有 NOTIFY，绑定在 delegate 建好后不会重算 → 改键/注册后标签仍是旧值。
     // 让绑定读一次这个版本号即可接上通知
     Q_PROPERTY(int hotkeyVersion READ hotkeyVersion NOTIFY hotkeyChanged)
     int hotkeyVersion() const { return hotkeyVersion_; }
     void bumpHotkeyVersion(); // 递增并发 hotkeyChanged
     Q_INVOKABLE void captureHotkey(const QString& action); // 下一次按键捕获给 action（QML 侧 KeyEvent 转发）
-    Q_INVOKABLE void cancelHotkeyCapture(); // R6：关窗未完成改键时清捕获态（QML settingsDialog onClosed 调）
+    Q_INVOKABLE void cancelHotkeyCapture(); // 第六轮 review：关窗未完成改键时清捕获态（QML settingsDialog onClosed 调）
     Q_INVOKABLE QString hotkeyDefault(const QString& action) const;
     // R35：QML Keys.onPressed 转发；返回 true=捕获态已消费。完成后发 hotkeyCaptured
     Q_INVOKABLE bool hotkeyKeyEvent(int key, bool ctrl, bool shift, bool alt);
@@ -587,7 +587,7 @@ signals:
     void previewTickChanged(); // R36：一张预览图抽好了（QML 重查 previewTick）
     void animationExported(const QString& msg); // R47：动图导出完成（msg 含结果路径或失败原因）
     void mediaInfoReady(); // R65：一条播放列表媒体信息探测完成（QML 借 playlistModelVersion 重查缓存）
-    // R11：无 NOTIFY 的 Q_INVOKABLE 绑定源专用（收藏星标 / 统计榜 / EQ 滑杆）
+    // R93：无 NOTIFY 的 Q_INVOKABLE 绑定源专用（收藏星标 / 统计榜 / EQ 滑杆）
     void favoritesChanged();
     void statsChanged();
     void eqChanged();
@@ -610,7 +610,7 @@ signals:
     void danmakuSettingsChanged(); // R26：弹幕体验设置变更（字号/不透明度/区域/密度/屏蔽词/避让）
     void audioDevicesChanged();    // R27：输出设备列表变化（插拔/刷新）
     void audioSettingsChanged();   // R27：音频输出设置或设备状态变更
-    void hotkeyChanged();          // R7：键位/全局热键变更（QML 靠 hotkeyVersion 刷新标签）
+    void hotkeyChanged();          // 第七轮 review：键位/全局热键变更（QML 靠 hotkeyVersion 刷新标签）
     void renderModeChanged();
 
 private slots:
@@ -670,7 +670,7 @@ private:
 
     // R3 字幕（subs_ 视频线程读/主线程写，subMu_ 保护）
     std::vector<core::SubtitleEntry> subs_;
-    // R11（R7 桥接挂账）：是否存在**已生效**的外挂字幕。不能再用 subs_.empty() 判断——
+    // R93（第七轮 review 桥接挂账）：是否存在**已生效**的外挂字幕。不能再用 subs_.empty() 判断——
     // 外挂 .ass 走 libass 原生路径、不进 subs_，旧判据会让内挂流同时喂进 libass 造成叠字，
     // 并把 assFedInternal_ 置真，换轨时 clear() 连外挂 track 一起清掉。
     bool extSubActive_ = false;
@@ -691,7 +691,7 @@ private:
     double introEnd_ = -1.0, outroStart_ = -1.0; // <0 = 无黑段/未扫
     bool outroNotified_ = false;
     void startBlackScan(const QString& path); // 预扫两窗口（头/尾链式），完成落缓存+应用
-    // R10：换片/关闭时强杀预扫进程（R5 挂账：连按 PgDown 会堆积解码进程，
+    // R92：换片/关闭时强杀预扫进程（第五轮 review 挂账：连按 PgDown 会堆积解码进程，
     // 且尾窗口进程从未记入 blackProc_，换片后仍在后台扫旧文件）
     void stopBlackScan();
     void applyBlackResult();                 // 预扫结果应用（片头黑段内自动 seek 越过）
@@ -717,9 +717,9 @@ private:
     // R49：播放历史统计（stats.json 全本地，无网络上报）
     QTimer* statsTimer_ = nullptr; // 10s 心跳：播放中累积观看秒
     QJsonObject stats_;            // path -> {count, seconds, maxPos, duration, last, finished}
-    int statsVersion_ = 0;         // R11：statsChanged 代数（QML 重算 statsTop）
-    int favoritesVersion_ = 0;     // R11：收藏变化代数（QML 重算 isFavorite）
-    int eqVersion_ = 0;            // R11：EQ 增益变化代数（QML 重算 eqBand）
+    int statsVersion_ = 0;         // R93：statsChanged 代数（QML 重算 statsTop）
+    int favoritesVersion_ = 0;     // R93：收藏变化代数（QML 重算 isFavorite）
+    int eqVersion_ = 0;            // R93：EQ 增益变化代数（QML 重算 eqBand）
     void statsHeartbeat(); // 心跳：播放中累积 10s 观看时长 + 更新位置/完成度
     void saveStats();      // stats.json 原子落盘（readJson/writeJson 同模式）
     // R35：键位表（action→sequence；空 = 用默认）与捕获态
@@ -734,7 +734,7 @@ private:
     QHash<QString, QString> langExternal_;
     // R43：全局热键（RegisterHotKey；action→"Ctrl+Alt+X"；注册表持久化到 settings.json）
     QHash<QString, QString> globalHotkeys_;
-    int hotkeyVersion_ = 0; // R7：键位/全局热键变更代数（见 hotkeyVersion 属性）
+    int hotkeyVersion_ = 0; // 第七轮 review：键位/全局热键变更代数（见 hotkeyVersion 属性）
     HWND hotkeyHwnd_ = nullptr; // main() 注入；0=不可注册（如未初始化）
     // R36：预览抽帧（ffmpeg 子进程串行；最后请求优先，悬停快速划过不排队旧请求）
     QProcess* previewProc_ = nullptr;

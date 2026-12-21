@@ -1,7 +1,9 @@
-# 第七轮 Code Review（2026-10-23，1.7.2 → R7）
+# 第七轮 Code Review（2026-10-23，1.7.2 之后）
 
 三批并行深读（内核 17 文件 / 桥接 16 文件 / QML+构建脚本），子代理报告经**人工逐条读码 + 实测**
-核实后，候选 **32 条**。按"分期分批"推进：本文件记录批次 1（P1 优先），后续批次追加。
+核实后，候选 **32 条新发现**（不含从第五 / 六轮转列来的条目）。按审查批次推进：批次 1、2 当天完成，
+批次 3、4 是 2026-12-18 的清偿轮 R92 / R93。计数口径：**条数与级别都按表格行计**——批次 1 提交
+标题里的"9 项 P1"是优先批的批口径，逐条级别见下表（8 P1 + 5 P2）。
 
 ## 本轮核实口径（比前几轮更严）
 
@@ -17,37 +19,38 @@
 
 ---
 
-## 批次 1 已修（9 条，全部 P1）
+## 批次 1 已修（13 条：8 P1 + 5 P2）
 
 ### 内核 `src/core`
 
-| # | 问题 | 证据 | 修复 |
-|---|---|---|---|
-| 1 | **无音轨文件 EOF 回调永不触发** → 自动连播 / 列表循环 / 看完关机全部静默失效。`eof_cb_` 全仓只有 `audio_loop` 尾部一处调用，而 `audio_loop` 只在 `acodec_ != nullptr` 时启动；无音轨（或音频设备打不开降级无声）时没有任何线程通知 EOF | **实跑**：`v_only.avi`（10s，无音轨）播 14s，日志止于 `[sync] video=8.9s`，**无任何 EOF/playlist 输出** | 抽出 `notifyEofOnce()`（统一防重）+ `video_loop` 在 `audio_stream_ < 0` 时调用；有音轨仍由 `audio_loop` 等缓冲播空后调。修后实测 `[eof] EOF 触发（video-only）` + `[playlist] EOF -> 列表播完` |
-| 2 | **10bit（P010）硬解必黑屏**：下载目标格式与解交错链源格式都写死 `AV_PIX_FMT_NV12`。D3D11VA 的 `sw_format` 随位深变化（8bit=NV12、10bit=P010/P016），transfer 要求 dst 格式在可传输列表内；更糟的是 P010 按 NV12 尺寸分配只有一半大小，部分 FFmpeg 版本会越界写 | **契约**：`hwcontext.h` 要求 dst.format 匹配 `av_hwframe_transfer_get_formats`；R6 #1 只修了"没 get_buffer"，格式仍写死 | 从 `hw_frames_ctx->sw_format` 动态取，新增 `hw_sw_fmt_` 记忆；格式/尺寸变化时连解交错链一起重建；`av_frame_get_buffer` 的 align 由 1 改 0 |
-| 3 | **热切换改了设备采样率后不重建 `swr`/atempo 图** → swr 仍按旧率产出、设备按新率播放：音调与速度整体偏移（44.1k→48k 快 8.8%），`clock()` 同步漂移，视频持续落后 | **调用链**：`switch_audio_device` 只转发；`build_swr` 仅在 `open()` 调用一次。而 `AudioOutput.h` 自己写明"调用方须用 `deviceRate()` 建 swr" | `switch_audio_device` 比较切换前后设备率，变化则投递 `swr_rate_req_`；`audio_loop` 循环头消费 → `rebuild_audio_for_rate()`（持 `speed_mu_`，不能在 GUI 线程抢锁）；`apply_tempo` 拆出不取锁的 `apply_tempo_locked` 供复用 |
-| 4 | **A-B 循环在无音轨文件上完全失效**：回跳门卫只写在 `handle_audio_frame` 里，无音轨时视频线程自行定速、根本不经那条路径，而 UI 照常显示"循环中" | **调用链**：`loop_b_` 全仓只有音频路径引用 | 抽 `maybeLoopBack()`，`video_loop` 更新 position 后（`audio_stream_ < 0`）也判一次 |
-| 5 | **内挂字幕解码器漏 `avcodec_parameters_to_context`** → dvdsub 调色板等 extradata 全丢（字幕颜色错/解码器 init 失败）。视频与音频路径都做了这一步，唯独字幕流跳过 | **对照**：`VideoPlayer.cpp` 视频 107 行、音频 261 行均有该调用 | 补上；失败时与其它路径同口径置 `sub_stream_ = -1` |
-| 6 | **`rebuild_video_buffers` 分配失败后 `rgb_frame_` 仍指向已释放缓冲** → 下一帧 `sws_scale` 写野指针（堆破坏），`frame_cb_` 收到 nullptr | **代码**：失败分支只跳过"重新绑定"，未让旧指针失效；`sws_` 仍会重建 | 失败时 `av_frame_unref(rgb_frame_)`，且 `sws_` 只在 `rgb_buf_` 可用时才建 |
-| 7 | **流查找失败返回的是 AVERROR 而非 -1**（实测 `-1381258232`）→ `currentSubtitleTrack == -1` 恒假，字幕菜单的「关闭」项永远不勾选 | **实跑日志**：`[subtitle] 内挂字幕流: -1381258232 (无)` | 失败统一归一化为 `-1`（音频流同样处理） |
+| # | 级别 | 问题 | 证据 | 修复 |
+|---|---|---|---|---|
+| 1 | P1 | **无音轨文件 EOF 回调永不触发** → 自动连播 / 列表循环 / 看完关机全部静默失效。`eof_cb_` 全仓只有 `audio_loop` 尾部一处调用，而 `audio_loop` 只在 `acodec_ != nullptr` 时启动；无音轨（或音频设备打不开降级无声）时没有任何线程通知 EOF | **实跑**：`v_only.avi`（10s，无音轨）播 14s，日志止于 `[sync] video=8.9s`，**无任何 EOF/playlist 输出** | 抽出 `notifyEofOnce()`（统一防重）+ `video_loop` 在 `audio_stream_ < 0` 时调用；有音轨仍由 `audio_loop` 等缓冲播空后调。修后实测 `[eof] EOF 触发（video-only）` + `[playlist] EOF -> 列表播完` |
+| 2 | P1 | **10bit（P010）硬解必黑屏**：下载目标格式与解交错链源格式都写死 `AV_PIX_FMT_NV12`。D3D11VA 的 `sw_format` 随位深变化（8bit=NV12、10bit=P010/P016），transfer 要求 dst 格式在可传输列表内；更糟的是 P010 按 NV12 尺寸分配只有一半大小，部分 FFmpeg 版本会越界写 | **契约**：`hwcontext.h` 要求 dst.format 匹配 `av_hwframe_transfer_get_formats`；第六轮 #1 只修了"没 get_buffer"，格式仍写死 | 从 `hw_frames_ctx->sw_format` 动态取，新增 `hw_sw_fmt_` 记忆；格式/尺寸变化时连解交错链一起重建；`av_frame_get_buffer` 的 align 由 1 改 0 |
+| 3 | P1 | **热切换改了设备采样率后不重建 `swr`/atempo 图** → swr 仍按旧率产出、设备按新率播放：音调与速度整体偏移（44.1k→48k 快 8.8%），`clock()` 同步漂移，视频持续落后 | **调用链**：`switch_audio_device` 只转发；`build_swr` 仅在 `open()` 调用一次。而 `AudioOutput.h` 自己写明"调用方须用 `deviceRate()` 建 swr" | `switch_audio_device` 比较切换前后设备率，变化则投递 `swr_rate_req_`；`audio_loop` 循环头消费 → `rebuild_audio_for_rate()`（持 `speed_mu_`，不能在 GUI 线程抢锁）；`apply_tempo` 拆出不取锁的 `apply_tempo_locked` 供复用 |
+| 4 | P2 | **A-B 循环在无音轨文件上完全失效**：回跳门卫只写在 `handle_audio_frame` 里，无音轨时视频线程自行定速、根本不经那条路径，而 UI 照常显示"循环中" | **调用链**：`loop_b_` 全仓只有音频路径引用 | 抽 `maybeLoopBack()`，`video_loop` 更新 position 后（`audio_stream_ < 0`）也判一次 |
+| 5 | P2 | **内挂字幕解码器漏 `avcodec_parameters_to_context`** → dvdsub 调色板等 extradata 全丢（字幕颜色错/解码器 init 失败）。视频与音频路径都做了这一步，唯独字幕流跳过 | **对照**：`VideoPlayer.cpp` 视频 107 行、音频 261 行均有该调用 | 补上；失败时与其它路径同口径置 `sub_stream_ = -1` |
+| 6 | P2 | **`rebuild_video_buffers` 分配失败后 `rgb_frame_` 仍指向已释放缓冲** → 下一帧 `sws_scale` 写野指针（堆破坏），`frame_cb_` 收到 nullptr | **代码**：失败分支只跳过"重新绑定"，未让旧指针失效；`sws_` 仍会重建 | 失败时 `av_frame_unref(rgb_frame_)`，且 `sws_` 只在 `rgb_buf_` 可用时才建 |
+| 7 | P2 | **流查找失败返回的是 AVERROR 而非 -1**（实测 `-1381258232`）→ `currentSubtitleTrack == -1` 恒假，字幕菜单的「关闭」项永远不勾选 | **实跑日志**：`[subtitle] 内挂字幕流: -1381258232 (无)` | 失败统一归一化为 `-1`（音频流同样处理） |
 
 ### 桥接 `src/bridge`
 
-| # | 问题 | 证据 | 修复 |
-|---|---|---|---|
-| 8 | **`subtitleText_` 一半加锁**：`loadSubtitle` 与 `setSubtitleEnabled` 两处主线程裸 `clear()`，而视频线程 `updateSubtitle` 持 `subMu_` 写同一 QString → QArrayData 引用计数竞争，偶发堆损坏 | **代码**：同一函数里 `subs_` 加了锁、紧邻的 `subtitleText_` 没加 | 两处都并入 `subMu_` 临界区 |
-| 9 | **`current_ == -1` 被三处按旧语义使用** → ① 资源管理器多选打开时 `open(第1个)` 后 `addToPlaylist(其余)` 命中 `current_ < 0` 立刻 `playAt(0)`，**播的是第二个文件**；② 单开列表外文件时拖文件夹入列会抢播；③ 该片 EOF 跳到列表第 0 项 | **调用链**：`Main.qml:231-236` 先 open 再 addToPlaylist；`onEof` 的 `(-1+1)=0 < size` 恒真 | `open()` 统一用 `indexOf` 赋值；`addToPlaylist` 加 `currentPath_.isEmpty()` 区分"未开播"；`onEof` 加 `current_ >= 0` |
+| # | 级别 | 问题 | 证据 | 修复 |
+|---|---|---|---|---|
+| 8 | P1 | **`subtitleText_` 一半加锁**：`loadSubtitle` 与 `setSubtitleEnabled` 两处主线程裸 `clear()`，而视频线程 `updateSubtitle` 持 `subMu_` 写同一 QString → QArrayData 引用计数竞争，偶发堆损坏 | **代码**：同一函数里 `subs_` 加了锁、紧邻的 `subtitleText_` 没加 | 两处都并入 `subMu_` 临界区 |
+| 9 | P1 | **`current_ == -1` 被三处按旧语义使用** → ① 资源管理器多选打开时 `open(第1个)` 后 `addToPlaylist(其余)` 命中 `current_ < 0` 立刻 `playAt(0)`，**播的是第二个文件**；② 单开列表外文件时拖文件夹入列会抢播；③ 该片 EOF 跳到列表第 0 项 | **调用链**：`Main.qml:231-236` 先 open 再 addToPlaylist；`onEof` 的 `(-1+1)=0 < size` 恒真 | `open()` 统一用 `indexOf` 赋值；`addToPlaylist` 加 `currentPath_.isEmpty()` 区分"未开播"；`onEof` 加 `current_ >= 0` |
 
 ### 构建 / 脚本
 
-| # | 问题 | 证据 | 修复 |
-|---|---|---|---|
-| 10 | **CI 门禁从未真正跑过**：`.workflow` 用 `-File ... -Only check,build,test,smoke`，而 `-File` 模式**不做逗号分词**，`[string[]]$Only` 收到单元素 → 走"未知阶段"分支 | **实跑**：`-Only check,build` → `[X] 未知阶段 'check,build'`、`EXIT=3`（脚本头部自己就写着这个坑） | 改 `-Command "& ...; exit $LASTEXITCODE"`；实测 `-Only nosuch1,nosuch2` 报错只提 `nosuch1`（逗号已正确拆分） |
-| 11 | **`fetch-libass-runtime.ps1` 无 UTF-8 BOM** → PS 5.1 按 936 解析，中文注释吞掉引号/换行，**整份脚本 3 处语法错、完全无法执行** → 干净机器上 libass 依赖链无法重建 | **实测**：`[Parser]::ParseFile` 报 L110 字符串缺终止符 + L80 缺 `}` ×2；字节 `23 20 66` | 以 UTF-8 with BOM 重写；顺带体检 `scripts/*.ps1` 全部 0 错误 |
-| 12 | **`run_tests.sh` 三重假绿**：MSBUILD/PATH 写死作者机器路径、构建失败只记 SKIP 不计入退出码、`BUILT==0` 仍 `exit 0`；且清单缺 `wp-tempo-tests` | **实跑**：本机因路径恰好匹配而"ALL PASS（6 个目标）"；换机则 0 个目标也报成功 | 改用 `cmake --build`、路径由脚本位置推导、构建失败单列 `BUILDFAIL` 并入退出码、`BUILT==0` 退出 1、补第 7 个目标。修后 `ALL PASS（7 个目标）` |
-| 13 | **发版链 `package.ps1` 缺 `wp-tempo-tests`**（target 列表、"6 个套件"文案、`-Manual` 帮助块三处）→ 发版门禁永不覆盖 R6 的 tempo 守卫 | **代码**：`CMakeLists` 有第 7 个 target，`ci-check` 已收录，`package.ps1` 两处列表都没有 | 三处补齐，文案改为 `$($tests.Count)` |
+| # | 级别 | 问题 | 证据 | 修复 |
+|---|---|---|---|---|
+| 10 | P1 | **CI 门禁从未真正跑过**：`.workflow` 用 `-File ... -Only check,build,test,smoke`，而 `-File` 模式**不做逗号分词**，`[string[]]$Only` 收到单元素 → 走"未知阶段"分支 | **实跑**：`-Only check,build` → `[X] 未知阶段 'check,build'`、`EXIT=3`（脚本头部自己就写着这个坑） | 改 `-Command "& ...; exit $LASTEXITCODE"`；实测 `-Only nosuch1,nosuch2` 报错只提 `nosuch1`（逗号已正确拆分） |
+| 11 | P1 | **`fetch-libass-runtime.ps1` 无 UTF-8 BOM** → PS 5.1 按 936 解析，中文注释吞掉引号/换行，**整份脚本 3 处语法错、完全无法执行** → 干净机器上 libass 依赖链无法重建 | **实测**：`[Parser]::ParseFile` 报 L110 字符串缺终止符 + L80 缺 `}` ×2；字节 `23 20 66` | 以 UTF-8 with BOM 重写；顺带体检 `scripts/*.ps1` 全部 0 错误 |
+| 12 | P1 | **`run_tests.sh` 三重假绿**：MSBUILD/PATH 写死作者机器路径、构建失败只记 SKIP 不计入退出码、`BUILT==0` 仍 `exit 0`；且清单缺 `wp-tempo-tests` | **实跑**：本机因路径恰好匹配而"ALL PASS（6 个目标）"；换机则 0 个目标也报成功 | 改用 `cmake --build`、路径由脚本位置推导、构建失败单列 `BUILDFAIL` 并入退出码、`BUILT==0` 退出 1、补第 7 个目标。修后 `ALL PASS（7 个目标）` |
+| 13 | P2 | **发版链 `package.ps1` 缺 `wp-tempo-tests`**（target 列表、"6 个套件"文案、`-Manual` 帮助块三处）→ 发版门禁永不覆盖第六轮的 tempo 守卫 | **代码**：`CMakeLists` 有第 7 个 target，`ci-check` 已收录，`package.ps1` 两处列表都没有 | 三处补齐，文案改为 `$($tests.Count)` |
 
-> 编号 10~13 是本轮 UI/构建批的发现，因同属 P1 门禁类，并入批次 1 一起提交。
+> 编号 10~13 是本轮 UI / 构建批的发现，同属门禁类，随批次 1（优先批）一起提交。级别按逐条
+> 标签计（#13 为 P2）。
 
 ## 验证
 
@@ -65,38 +68,42 @@
   触发不了"设备率变化"分支。需要两台默认率不同的设备（如内置 44.1k + HDMI 48k）。
   代码路径已就位，逻辑为"比较前后 `deviceRate()` + 异步重建"。
 
-## 挂账（批次 1 后 23 条；批次 2 处理 8 条；R10 内核 8 条；R11 桥接 5 + UI 3 条。R7 挂账至此全部有处置：15 条代码清偿（部分待 GUI/环录复核）+ 1 条复核不成立，剩余 0 行）
+## 挂账（批次 1 后 23 行；批次 2 处理 8 行；余 16 行由 R92 清内核 8 行、R93 清桥接 5 + UI 3 行——至此全部有处置：15 条代码清偿 + 1 条复核不成立）
+
+> 16 行里有 5 行是第五 / 六轮已登记条目的转列（`loop_a_/loop_b_`、音频时钟、状态字段原子化、
+> EOF 世代、黑帧预扫），B5 的前半（Danmaku UAF）同理——它们不重复计入本轮的 32 条新发现。
+> 各条的验证缺口现状见 [OPEN-ITEMS](OPEN-ITEMS.md)。
 
 ### 内核（8 条）
 
 | 级别 | 问题 | 备注 |
 |---|---|---|
-| P2 | 视频解码器从不 drain（`send_packet(nullptr)`）→ 每个文件结尾丢 `thread_count` 帧（25fps 下 0.3~0.6s） | **R10 已清偿**：draining 态冲刷到 EOF，跳过音频节拍/落后丢帧/A-B 回跳；变异验证 134→150 帧、末帧 5.32→5.96 |
-| P2 | 全链路未归一化 `AVFormatContext.start_time` → `.ts` 等 start_time>0 的片源进度/时长/字幕/拖动整体偏移 | **R10 已清偿**：对内外统一归零到文件内时间；`-1` seek 通道本就是 0 基，不能再补起点（PITFALLS §19） |
-| P3 | seek 无法打断阻塞中的 `av_read_frame`（`io_interrupt` 只看 `io_abort_`）→ 网络卡顿时拖动最长 15s 无响应 | **R10 已清偿**：`io_wake_` 打断 + `AVERROR_EXIT` 按标志区分 seek/断流；本机无稳定网络阻塞素材，未端到端实测 |
-| P2 | `loop_a_/loop_b_` 裸 double 跨线程读写 | **R10 已清偿**：改 `std::atomic<double>`，回跳前各取一次快照再比较 |
-| P2 | `AudioOutput::clock` 未扣设备在途延迟（~46ms 恒定超前） | **R10 已补偿**：按 SDL 回调块 2048 帧建模扣减（暂停不扣、切倍速连续）；绝对值仍待环录复核 |
-| P2 | `is_open_/width_/height_/duration_sec_/fps_` 非原子，GUI 读、解码写 | **R10 已清偿**：全部原子化；`close()` 分开 store，`open()` 成功后才置 `is_open_` |
-| P2 | EOF 回调排队 `onEof` 与"EOF 后 seek 重开"的世代竞态 | **R10 已清偿**：`generation_` 随 `open()` 递增，桥接队列回调比对世代，过期通知直接丢弃 |
-| P2 | 黑帧预扫进程不随换片终止（连按 PgDown 堆积解码进程） | **R10 已清偿**：`stopBlackScan()` 断连接 + kill + 回收；头/尾链式进程都记账，换片/重扫前先收旧进程 |
+| P2 | 视频解码器从不 drain（`send_packet(nullptr)`）→ 每个文件结尾丢 `thread_count` 帧（25fps 下 0.3~0.6s） | **R92 已清偿**：draining 态冲刷到 EOF，跳过音频节拍/落后丢帧/A-B 回跳；变异验证 134→150 帧、末帧 5.32→5.96 |
+| P2 | 全链路未归一化 `AVFormatContext.start_time` → `.ts` 等 start_time>0 的片源进度/时长/字幕/拖动整体偏移 | **R92 已清偿**：对内外统一归零到文件内时间；`-1` seek 通道本就是 0 基，不能再补起点（PITFALLS §19） |
+| P3 | seek 无法打断阻塞中的 `av_read_frame`（`io_interrupt` 只看 `io_abort_`）→ 网络卡顿时拖动最长 15s 无响应 | **R92 已清偿**：`io_wake_` 打断 + `AVERROR_EXIT` 按标志区分 seek/断流；本机无稳定网络阻塞素材，未端到端实测 |
+| P2 | `loop_a_/loop_b_` 裸 double 跨线程读写 | **R92 已清偿**：改 `std::atomic<double>`，回跳前各取一次快照再比较 |
+| P2 | `AudioOutput::clock` 未扣设备在途延迟（~46ms 恒定超前） | **R93 已补偿**：按 SDL 回调块 2048 帧建模扣减（暂停不扣、切倍速连续）；绝对值仍待环录复核 |
+| P2 | `is_open_/width_/height_/duration_sec_/fps_` 非原子，GUI 读、解码写 | **R92 已清偿**：全部原子化；`close()` 分开 store，`open()` 成功后才置 `is_open_` |
+| P2 | EOF 回调排队 `onEof` 与"EOF 后 seek 重开"的世代竞态 | **R92 已清偿**：`generation_` 随 `open()` 递增，桥接队列回调比对世代，过期通知直接丢弃 |
+| P2 | 黑帧预扫进程不随换片终止（连按 PgDown 堆积解码进程） | **R92 已清偿**：`stopBlackScan()` 断连接 + kill + 回收；头/尾链式进程都记账，换片/重扫前先收旧进程 |
 
 ### 桥接（5 条）
 
 | 级别 | 问题 | 备注 |
 |---|---|---|
-| P2 | `feedInternalSubToAss` 用 `subs_.empty()` 当"无外挂"判据，外挂 `.ass` 挡不住内挂流 → 内外字幕叠画；`assFedInternal_` 又让换轨时 `clear()` 清掉外挂 track | **R11 已清偿**：新增 `extSubActive_`（按外挂实际装载结果置位，`.ass` 也算），内挂流不再混入；`appendEvent` 只允许写 Stream track |
-| P2 | 双语字幕：启动灌入已修（`setBilingual`），**播放中改了仍需重载字幕才生效**（`setBilingual` 对已装载 track 无效） | **R11 已清偿**：`AssRenderer` 记录来源（ASS 原文/srt 条目/流式事件），`setBilingual` 对 Srt/Stream 立即重建 track |
-| P2 | 暂停时拖画面调节滑杆不生效（`ubuf_` 更新被 `framesUploaded_` 门控） | **R11 已清偿**：uniform 单独 `uniformDirty_` 门，暂停无新帧也重传 48B；GUI 拖动待实测 |
-| P2 | 解码线程 emit 的 `frameSizeChanged/renderModeChanged/subtitleGpuActiveChanged` 直接驱动 QML 改 `QQuickItem` 几何 | **R11 复核不成立**：跨线程信号自动排队，QML 绑定在 GUI 线程求值；`renderMode/subtitleGpuActive` getter 读 atomic。保留长跑观察 |
-| P2 | `DanmakuClient` 哈希任务捕获 `this` 的退出期 UAF；`MediaLibrary::load` 对损坏 JSON 静默空库 | **R11 已清偿**：析构置停机位并等 `tasks_` 归零；`library.json` 解析失败改名 `.corrupt` 备份，不再静默空库覆盖 |
+| P2 | `feedInternalSubToAss` 用 `subs_.empty()` 当"无外挂"判据，外挂 `.ass` 挡不住内挂流 → 内外字幕叠画；`assFedInternal_` 又让换轨时 `clear()` 清掉外挂 track | **R93 已清偿**：新增 `extSubActive_`（按外挂实际装载结果置位，`.ass` 也算），内挂流不再混入；`appendEvent` 只允许写 Stream track |
+| P2 | 双语字幕：启动灌入已修（`setBilingual`），**播放中改了仍需重载字幕才生效**（`setBilingual` 对已装载 track 无效） | **R93 已清偿**：`AssRenderer` 记录来源（ASS 原文/srt 条目/流式事件），`setBilingual` 对 Srt/Stream 立即重建 track |
+| P2 | 暂停时拖画面调节滑杆不生效（`ubuf_` 更新被 `framesUploaded_` 门控） | **R93 已清偿**：uniform 单独 `uniformDirty_` 门，暂停无新帧也重传 48B；GUI 拖动待实测 |
+| P2 | 解码线程 emit 的 `frameSizeChanged/renderModeChanged/subtitleGpuActiveChanged` 直接驱动 QML 改 `QQuickItem` 几何 | **R93 复核不成立**：跨线程信号自动排队，QML 绑定在 GUI 线程求值；`renderMode/subtitleGpuActive` getter 读 atomic。保留长跑观察 |
+| P2 | `DanmakuClient` 哈希任务捕获 `this` 的退出期 UAF；`MediaLibrary::load` 对损坏 JSON 静默空库 | **R93 已清偿**：析构置停机位并等 `tasks_` 归零；`library.json` 解析失败改名 `.corrupt` 备份，不再静默空库覆盖 |
 
 ### UI / 构建（3 条）
 
 | 级别 | 问题 | 备注 |
 |---|---|---|
-| P2 | `chaptersList()` / `statsTop(10)` / `eqBand(index)` 当模型/绑定源 → 章节菜单空、统计不刷新、EQ 滑杆不动（热键标签已在批次 2 用 `hotkeyVersion` 修好，这三处仍挂） | **R11 已清偿**：章节复用 `chapterCount`（NOTIFY=tracksChanged）；新增 `statsVersion`/`eqVersion`，QML 读版本号重建绑定 |
-| P2 | 设置页键位标签直调 `Q_INVOKABLE` 且注册路径不发信号 → 改键后标签不刷新 | **R11 已清偿**：设置页热键列表的绑定补读 `hotkeyVersion`（F1 卡与全局热键此前已修） |
-| P3 | 收藏星标点击不变化（`isFavorite()` 进绑定 + `toggleFavorite` 只在全收藏时发信号）；`package.ps1 -Version` 分支不可达；`package_checks.tests.ps1` 把被测逻辑抄进测试且无 CI 入口 | **R11 已清偿**：新增 `favoritesVersion`；`Get-AppVersion` 显式 `-Version` 最优先（实测 1.8.0）；逻辑抽 `scripts/lib/package-lib.ps1`，测试 dot-source 真实实现并接入 `ci-check` |
+| P2 | `chaptersList()` / `statsTop(10)` / `eqBand(index)` 当模型/绑定源 → 章节菜单空、统计不刷新、EQ 滑杆不动（热键标签已在批次 2 用 `hotkeyVersion` 修好，这三处仍挂） | **R93 已清偿**：章节复用 `chapterCount`（NOTIFY=tracksChanged）；新增 `statsVersion`/`eqVersion`，QML 读版本号重建绑定 |
+| P2 | 设置页键位标签直调 `Q_INVOKABLE` 且注册路径不发信号 → 改键后标签不刷新 | **R93 已清偿**：设置页热键列表的绑定补读 `hotkeyVersion`（F1 卡与全局热键此前已修） |
+| P3 | 收藏星标点击不变化（`isFavorite()` 进绑定 + `toggleFavorite` 只在全收藏时发信号）；`package.ps1 -Version` 分支不可达；`package_checks.tests.ps1` 把被测逻辑抄进测试且无 CI 入口 | **R93 已清偿**：新增 `favoritesVersion`；`Get-AppVersion` 显式 `-Version` 最优先（实测 1.8.0）；逻辑抽 `scripts/lib/package-lib.ps1`，测试 dot-source 真实实现并接入 `ci-check` |
 
 ## 未采信（避免误报）
 
@@ -152,7 +159,7 @@
 
 ---
 
-## 批次 3（R10，2026-12-18）：内核 8 条挂账清偿
+## 批次 3（R92，2026-12-18）：内核 8 条挂账清偿
 
 批次 1/2 之后，内核表还压着 8 条"自动化覆盖不到"的问题。本轮逐条处理，并把能固化的
 部分做成回归网（`wp-timeline-tests`），不再靠人眼。
@@ -191,7 +198,7 @@
 
 ---
 
-## 批次 4（R11，2026-12-18）：桥接 5 条 + UI 3 条清偿
+## 批次 4（R93，2026-12-18）：桥接 5 条 + UI 3 条清偿
 
 ### 桥接
 

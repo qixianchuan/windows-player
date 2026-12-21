@@ -122,7 +122,7 @@ if ("check" -in $stages) {
         else { Step-Bad "缺依赖 $d" }
     }
 
-    # R8：脚本编码守卫。PS 5.1 对**无 BOM** 的 .ps1 按本地码页（简中 = 936）解码，
+    # 第八轮 review：脚本编码守卫。PS 5.1 对**无 BOM** 的 .ps1 按本地码页（简中 = 936）解码，
     # 文件里的中文注释/字符串会被拆坏 → 语法错或"正则永远不命中"的语义错。
     # 这个坑第七轮踩过一次（fetch-libass-runtime.ps1），本轮改脚本时又踩了一次，
     # 而当时的体检只做了 ParseInput 语法检查——**用错编码解析出的乱码也能解析通过**。
@@ -139,7 +139,8 @@ if ("check" -in $stages) {
         Step-Bad ("{0} 个 .ps1 缺 UTF-8 BOM（PS 5.1 会按本地码页解码）：{1}" -f $noBom.Count, ($noBom -join ", "))
     } else { Step-Ok "脚本编码（全部带 UTF-8 BOM）" }
 
-    # R9：文档台账守卫——链接/版本/最新 REVIEW/测试套件数/编号连续性。
+    # R91：文档台账守卫——链接/版本/最新 REVIEW/测试套件数/编号连续性，
+    # 外加工作轮标题不撞号与 OPEN-ITEMS 的编号/状态词/条数（2026-12-21 追加）。
     # 这些偏差不影响编译，却会让"最新状态"失真（上一轮是人工核出 8 处）。
     $ledger = Join-Path $root "scripts\check-ledger.ps1"
     if (-not (Test-Path -LiteralPath $ledger)) {
@@ -150,8 +151,8 @@ if ("check" -in $stages) {
         else { Step-Ok "文档台账（链接/版本/REVIEW/套件数/编号）" }
     }
 
-    # R11：package.ps1 纯逻辑回归（DLL 前缀匹配 / iss 占位符 / 版本解析）。
-    # R7 挂账：这份测试一直存在但没 CI 入口，且抄了一份实现——现在跑真实 lib。
+    # R93：package.ps1 纯逻辑回归（DLL 前缀匹配 / iss 占位符 / 版本解析）。
+    # 第七轮 review 挂账：这份测试一直存在但没 CI 入口，且抄了一份实现——现在跑真实 lib。
     $pkgTest = Join-Path $root "scripts\tests\package_checks.tests.ps1"
     if (-not (Test-Path -LiteralPath $pkgTest)) {
         Step-Bad "缺 scripts\tests\package_checks.tests.ps1（package 纯逻辑回归）"
@@ -199,7 +200,7 @@ if ("build" -in $stages) {
                     Select-Object -First 10 | ForEach-Object { Step-Bad $_.Line.Trim() }
                 Step-Bad "编译失败 (exit $rc2)"
             } else {
-                # R8：退出码 0 不等于"主程序编出来了"。CMakeLists 的守卫是"缺 Qt/FFmpeg 就
+                # 第八轮 review：退出码 0 不等于"主程序编出来了"。CMakeLists 的守卫是"缺 Qt/FFmpeg 就
                 # message(STATUS) 跳过 player-app"，configure 与 build 都返回 0，只产出
                 # probe/swr-bench。原实现只把 build 日志里的 "player-app.vcxproj ->" 打印出来、
                 # 不当作判据 → pre-commit（-Fast，不含 smoke）会在主程序一行没编时变绿放行。
