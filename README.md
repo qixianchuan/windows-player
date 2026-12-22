@@ -2,10 +2,10 @@
 
 Windows 本地视频播放器，**C++20 + Qt(QML) + FFmpeg 自研内核**，学习优先项目——解码、音视频同步、渲染、多线程全部自己写，Qt 只做界面层。
 
-> 当前状态：**1.7.2 已发布（2026-10-05）· 第十一批 R90~R93 已收官（2026-12-18）· 主干领先 68 条修复 + 2 项门禁，未发版** · Qt 6.8.3 · 9 套单元测试 · 0 失败
+> 当前状态：**1.7.2 已发布（2026-10-05）· 第十二批 R94 已收官（2026-12-22）· 主干领先 70 条修复 + 3 项门禁，未发版** · Qt 6.8.3 · 10 套单元测试 · 0 失败
 
 **当前版本 1.7.2**（2026-10-05 发布，第五轮 review 修复版）。此后的第六~八轮 review 与清偿轮
-R90~R93 都已进主干、**尚未发版**——现在处在哪个阶段、下一步做什么见下方[路线图](#路线图)；
+R90~R94 都已进主干、**尚未发版**——现在处在哪个阶段、下一步做什么见下方[路线图](#路线图)；
 还没关闭的条目只见 [docs/OPEN-ITEMS.md](docs/OPEN-ITEMS.md)（挂账唯一来源）。功能清单见
 [CHANGELOG](CHANGELOG.md)，最新一份 REVIEW 清单见 [docs/REVIEW-R8.md](docs/REVIEW-R8.md)，
 轮次编号口径见 [docs/PLAN.md](docs/PLAN.md) §7。
@@ -52,7 +52,7 @@ build\Release\player-app.exe "D:\video\某片.mkv"
 # 一次性安装提交门禁（装完每次 commit 自动跑上面这条）
 powershell -ExecutionPolicy Bypass -File scripts\install-hooks.ps1
 
-# 提交前自查（约 1 分钟：环境体检 + 台账守卫 + 编译 + 9 个单元测试）
+# 提交前自查（约 1 分钟：环境体检 + 台账守卫 + 编译 + 10 个单元测试）
 powershell -ExecutionPolicy Bypass -File scripts\ci-check.ps1 -Fast
 
 # 完整门禁（追加打包校验 + 便携包多场景冒烟）
@@ -75,9 +75,17 @@ powershell -ExecutionPolicy Bypass -File scripts\ci-check.ps1
 
 **阶段**：内核与界面（M0~M5）→ 第一~三批 R1~R22 出 1.0.0 → 第四~十批 R23~R89 出 1.1.0~1.7.0 →
 第四、五轮 review 出 1.7.1、1.7.2（[第五轮清单](docs/REVIEW-R5.md)），以上都已发版。现在处在 **review 收尾期**：第六~八轮 review
-的修复与清偿轮 R90~R93 已全部进主干，只差发版。
+的修复与清偿轮 R90~R94 已全部进主干，只差发版。
 
-**当前批次**（第十一批，R90~R93，2026-10-14 ~ 12-18，已收官；逐轮明细见 [PLAN.md §7](docs/PLAN.md)）：
+**当前批次**（第十二批，R94 起，2026-12-22 开工；逐轮明细见 [PLAN.md §7](docs/PLAN.md)）：
+
+- **R94 异步子进程与单实例转发加固**：**O-07** `PlayerController` 9 处异步 `QProcess` 统一经
+  `wp::watchProcess` 接 `errorOccurred`——ffmpeg 起不来（`FailedToStart` 不发 `finished`）时导出 /
+  媒体信息 / 黑帧预扫 / 悬停预览不再卡死；**O-06** 单实例转发只认带本应用窗口级
+  AppUserModelID（或同 exe）的窗口，并等首实例窗口就绪 + 按回执重发；新增 `wp-process-tests`
+  用真 `QProcess` 验「回调恰好一次」。
+
+**上一批**（第十一批，R90~R93，2026-10-14 ~ 12-18，已收官；逐轮明细见 [PLAN.md §7](docs/PLAN.md)）：
 
 - **R90 设备状态提交**：音频设备切换失败不再污染设备名——"打开 + 校验"与"提交"拆开，5/5 变异变红。
 - **R91 门禁加固**：HDR 传递函数回归网 `wp-color-tests`（无 GPU 也能跑）+ 文档台账守卫 `check-ledger.ps1`。
@@ -85,19 +93,18 @@ powershell -ExecutionPolicy Bypass -File scripts\ci-check.ps1
   A-B 与状态字段原子化、EOF 世代、黑帧预扫进程回收、音频时钟扣在途延迟；新增 `wp-timeline-tests`。
 - **R93 桥接 / UI 挂账清偿**：第七轮最后 8 条——内外字幕判据、双语样式即时重建、暂停调参、
   Danmaku 退出期 UAF、损坏媒体库备份、绑定刷新、打包脚本。
-- 同期进主干的还有第六~八轮 review 的 67 条修复（[第六轮](docs/REVIEW-R6.md) / [第七轮](docs/REVIEW-R7.md) /
-  [第八轮](docs/REVIEW-R8.md)；三轮共登记 71 条、去重 70 条，余 2 条仍开、1 条复核不成立，账目见
+- 同期进主干的还有第六~八轮 review 的 68 条修复（[第六轮](docs/REVIEW-R6.md) / [第七轮](docs/REVIEW-R7.md) /
+  [第八轮](docs/REVIEW-R8.md)；三轮共登记 71 条、去重 70 条，余 1 条仍开（O-41）、1 条复核不成立，账目见
   [OPEN-ITEMS §五](docs/OPEN-ITEMS.md)），其中第八轮的两个 P0（HDR PQ 全白 / HLG 发灰）影响最大。
 
 **下一步**（开项账本：[docs/OPEN-ITEMS.md](docs/OPEN-ITEMS.md)；原候选方向见 [PLAN.md §7](docs/PLAN.md)）：
 
-- **未动 7 条**：先清 O-07（`PlayerController` 里 9 处异步 `QProcess` 没接 `errorOccurred`，ffmpeg 缺失时
-  导出 / 预览 / 黑帧扫描的回调永不触发）与 O-06（单实例转发按窗口类"族"匹配，可能转发到别的 Qt 应用）；
-  另 5 条是全局热键持久化、改键冲突检测、配置写入的非原子窗口、CMake 测试目标条件、开始菜单双快捷方式（待真机复现）。
-- **部分 2 条**：片段导出入点 seek 失败后从文件头拷贝却报"已导出"、且在 GUI 线程同步执行；音频布局描述截断。
-- **已修·待实测 14 条**：缺的是 GPU、真实音频设备、网络阻塞源、GUI 交互这类自动化给不了的条件，
+- **未动 5 条**：O-01 / O-02 全局热键持久化与改键冲突检测、O-03 配置写入的非原子窗口、
+  O-04 CMake 测试目标条件、O-05 开始菜单双快捷方式（待真机复现）。
+- **部分 2 条**：O-10 片段导出入点 seek 失败后从文件头拷贝却报"已导出"、且在 GUI 线程同步执行；O-11 音频布局描述截断。
+- **已修·待实测 15 条**：缺的是 GPU、真实音频设备、网络阻塞源、GUI 交互这类自动化给不了的条件，
   发版前先把本机能验的过一遍。
-- **第十二批（R94+）候选**：章节快捷键并入 R35 键位表、设置页分组导航瘦身、播放列表右键菜单、
+- **第十二批后续候选**：章节快捷键并入 R35 键位表、设置页分组导航瘦身、播放列表右键菜单、
   任务栏缩略图按钮、1.8 发布。
 
 **仍待主人**（逐条见 [OPEN-ITEMS §五](docs/OPEN-ITEMS.md)）：
@@ -136,7 +143,7 @@ windows-player/
 ├── src/bridge/             # 桥接层：PlayerController / VideoRhiItem(GPU YUV)
 │                           #   DanmakuClient(弹幕) / MediaLibrary(媒体库) / UpdateChecker
 ├── src/tools/probe.cpp     # 流信息查看工具
-├── tests/                  # 9 套单元测试（core / audio / packet / tempo / srt / ass / danmaku / color / timeline）
+├── tests/                  # 10 套单元测试（core / audio / packet / tempo / srt / ass / danmaku / color / timeline / process）
 ├── scripts/                # ci-check.ps1(门禁) fetch-deps.ps1(依赖) package.ps1(打包) installer.iss(安装包) + soak/泄漏体检 runner
 ├── docs/                   # 本目录：用户手册 / 调试手册 / 踩坑集 / 架构 / 规划 / 开项账本 / soak
 └── third_party/            # FFmpeg / Qt / SDL2 开发包 + 复现用测试素材（不入库）

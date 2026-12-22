@@ -18,7 +18,7 @@
 # 阶段（默认全跑）:
 #   check   环境体检（复用 package.ps1 的依赖清单）
 #   build   configure + 编译
-#   test    9 个单元测试套件
+#   test    10 个单元测试套件
 #   package 打包并校验产物完整性
 #   smoke   便携包多场景冒烟（含 QML 错误日志扫描）
 #
@@ -228,7 +228,7 @@ if ("test" -in $stages) {
     try {
         $tests = @("wp-core-tests","wp-srt-tests","wp-audio-tests",
                    "wp-packet-tests","wp-ass-tests","wp-danmaku-tests","wp-tempo-tests",
-                   "wp-color-tests","wp-timeline-tests")
+                   "wp-color-tests","wp-timeline-tests","wp-process-tests")
         $log = "$env:TEMP\wp-ci-testbuild.log"
         $prev = $ErrorActionPreference; $ErrorActionPreference = "Continue"
         try {

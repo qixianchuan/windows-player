@@ -12,7 +12,8 @@
 #   4. 当前态文档里的"测试套件数" = CMake 的 wp-*-tests 目标数
 #   5. 每份 REVIEW 的表格编号在本小节内连续、不重复
 #   6. PLAN 的工作轮标题（### R<N> —）不撞号
-#   7. OPEN-ITEMS 的编号连续、状态词合法、"标题条数 = 表格行数"（2026-12-21 追加）
+#   7. OPEN-ITEMS 的编号不重复、状态词合法、"标题条数 = 表格行数"（2026-12-21 追加；
+#      2026-12-22 去掉"小节内连续"——条目转列状态时保留原编号，序列本就不连续）
 #
 # 口径全文见 docs/PLAN.md §7「轮次索引与台账口径」。
 #
@@ -166,8 +167,9 @@ if ($roundHeads.Count -eq 0) {
 }
 
 # ---- 7. OPEN-ITEMS：编号 / 状态词 / 标题条数 ----
-# 挂账唯一来源。小节名只能是状态词（另允许"怎么读"这种说明段）；编号 O-NN 全文不重复、
-# 小节内连续；标题写了"（N 条）"就必须等于该节表格行数——汇总数由条目行加总得出。
+# 挂账唯一来源。小节名只能是状态词（另允许"怎么读"这种说明段）；编号 O-NN 全文不重复
+# （**不要求小节内连续**：条目转列状态时保留原编号——2026-12-22 去掉该判据）；
+# 标题写了"（N 条）"就必须等于该节表格行数——汇总数由条目行加总得出。
 $openPath = Join-Path $root "docs\OPEN-ITEMS.md"
 if (-not (Test-Path -LiteralPath $openPath)) {
     Bad "缺 docs\OPEN-ITEMS.md（挂账唯一来源）"
@@ -196,17 +198,12 @@ if (-not (Test-Path -LiteralPath $openPath)) {
                 $openBad += "[$title] 标题写 $declared 条，表格实际 $($ids.Count) 行"
             }
         }
-        for ($k = 1; $k -lt $ids.Count; $k++) {
-            if ($ids[$k] -ne $ids[$k - 1] + 1) {
-                $openBad += "[$title] 编号断档 O-$($ids[$k - 1]) → O-$($ids[$k])"
-            }
-        }
     }
     $dupIds = @($allIds | Group-Object | Where-Object { $_.Count -gt 1 } |
         ForEach-Object { "O-$($_.Name)" })
     if ($dupIds.Count -gt 0) { $openBad += "编号重复：$($dupIds -join '、')" }
     if ($openBad.Count -eq 0) {
-        Ok "OPEN-ITEMS $($allIds.Count) 个编号连续、状态词合法、标题条数 = 表格行数"
+        Ok "OPEN-ITEMS $($allIds.Count) 个编号不重复、状态词合法、标题条数 = 表格行数"
     } else {
         foreach ($b in $openBad) { Bad $b }
     }

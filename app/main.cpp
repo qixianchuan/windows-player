@@ -591,15 +591,23 @@ public:
 
 #endif
 
-// 单实例转发用：在本进程所有顶层窗口里找 Qt 的主窗口。
-// 按类名"族"匹配（Qt6<digits>QWindowIcon / Qt<digits>QWindowIcon）而不是写死
-// 具体版本号——原实现硬编码 "Qt683QWindowIcon"，Qt 一升级类名就变，
-// 单实例转发会静默失效（双击文件开第二个实例，第一个窗口毫无反应）。
-// 顺带要求窗口可见：隐藏的 splash/工具窗口不该成为转发目标。
+// ---- 单实例转发：定位「本应用首实例的主窗口」----
+// 历史：原实现硬编码 "Qt683QWindowIcon"，Qt 一升级类名就变，转发静默失效；
+// 之后改成按类名"族"匹配（Qt6<digits>QWindowIcon / Qt<digits>QWindowIcon）。
+// R94（O-06）：类名族只能说明"这是个 Qt 窗口"——**任何** Qt 应用都是这个类名，
+// 旧实现记下第一个枚举到的类名再 FindWindowW(cls) 取同类第一个顶层窗口，别的
+// Qt 程序（或本进程别的同名类窗口）都可能被当成首实例，文件被发到别人的窗口上
+// （对方不认 FileForwardFilter::kMagic，等于静默丢失）。现在候选窗口必须同时满足：
+//   1) 可见（隐藏的 splash/工具窗口不是转发目标）；
+//   2) 类名属于 Qt 窗口类族（对 Qt 小版本升级免疫）；
+//   3) **属于本应用**：窗口级 AppUserModelID == JumpList::kAppId（首实例主窗口在
+//      main() 里显式写入，见 markWindowAppId）；属性读不到时退一步比对窗口所属
+//      进程的 exe 路径与本进程相同（同 exe 的另一实例）。
+// 枚举到即直接返回该 HWND，不再 FindWindowW 二次查找（二次查找会忽略身份校验）。
 // 注：EnumWindows 回调是无捕获要求的（Win32 直接调函数指针，不能有闭包状态），
 //     需要的可变状态一律经 LPARAM 透传。
 namespace {
-struct QtWindowSearchCtx { std::wstring cls; };
+struct QtWindowSearchCtx { HWND hwnd = nullptr; };
 
 // 类名形如 Qt683QWindowIcon：前缀 "Qt" + 若干数字 + "QWindowIcon"（结尾）
 bool looksLikeQtWindowClass(const std::wstring& cls)
@@ -618,27 +626,89 @@ bool looksLikeQtWindowClass(const std::wstring& cls)
     return true;
 }
 
-BOOL CALLBACK enumQtWindow(HWND w, LPARAM lp)
+// 读窗口自己的 AppUserModelID。注意 SHGetPropertyStoreForWindow 只返回**窗口级**
+// 属性，不会回退到进程级 SetCurrentProcessExplicitAppUserModelID——所以首实例
+// 必须显式给主窗口写一份（markWindowAppId）。
+QString windowAppId(HWND w)
 {
-    auto* c = reinterpret_cast<QtWindowSearchCtx*>(lp);
-    if (!c->cls.empty() || !IsWindowVisible(w))
-        return TRUE; // 已找到 / 不可见，都继续枚举
+    Microsoft::WRL::ComPtr<IPropertyStore> store;
+    if (FAILED(SHGetPropertyStoreForWindow(w, IID_PPV_ARGS(store.ReleaseAndGetAddressOf()))))
+        return {};
+    PROPVARIANT pv;
+    PropVariantInit(&pv);
+    QString out;
+    if (SUCCEEDED(store->GetValue(kPKEY_AppUserModelId, &pv)) && pv.vt == VT_LPWSTR && pv.pwszVal)
+        out = QString::fromWCharArray(pv.pwszVal);
+    PropVariantClear(&pv);
+    return out;
+}
+
+// 候选窗口所属进程的 exe 是否就是本进程的 exe（窗口 AppID 读不到时的兜底判据）
+bool windowOwnedBySelfExe(HWND w)
+{
+    DWORD pid = 0;
+    GetWindowThreadProcessId(w, &pid);
+    if (!pid)
+        return false;
+    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!h)
+        return false;
+    wchar_t other[1024]{};
+    wchar_t self[1024]{};
+    DWORD n = static_cast<DWORD>(std::size(other));
+    const DWORD m = GetModuleFileNameW(nullptr, self, static_cast<DWORD>(std::size(self)));
+    const bool same = QueryFullProcessImageNameW(h, 0, other, &n) && m > 0 && lstrcmpiW(other, self) == 0;
+    CloseHandle(h);
+    return same;
+}
+
+bool isOwnMainWindow(HWND w)
+{
+    if (!IsWindowVisible(w))
+        return false;
     wchar_t buf[256]{};
     if (!GetClassNameW(w, buf, static_cast<int>(std::size(buf))))
-        return TRUE;
-    const std::wstring cls(buf);
-    if (looksLikeQtWindowClass(cls))
-        c->cls = cls;
+        return false;
+    if (!looksLikeQtWindowClass(std::wstring(buf)))
+        return false;
+    if (windowAppId(w) == QString::fromWCharArray(JumpList::kAppId))
+        return true;
+    return windowOwnedBySelfExe(w);
+}
+
+BOOL CALLBACK enumOwnWindow(HWND w, LPARAM lp)
+{
+    auto* c = reinterpret_cast<QtWindowSearchCtx*>(lp);
+    if (c->hwnd)
+        return FALSE; // 已找到，停
+    if (isOwnMainWindow(w)) {
+        c->hwnd = w;
+        return FALSE;
+    }
     return TRUE;
+}
+
+// 给主窗口写窗口级 AppUserModelID（与进程级同值，不影响任务栏分组）——
+// 跨进程识别"这是本应用的窗口"只有窗口级属性读得到
+void markWindowAppId(HWND w)
+{
+    Microsoft::WRL::ComPtr<IPropertyStore> store;
+    if (FAILED(SHGetPropertyStoreForWindow(w, IID_PPV_ARGS(store.ReleaseAndGetAddressOf()))))
+        return;
+    PROPVARIANT pv;
+    if (FAILED(InitPropVariantFromString(JumpList::kAppId, &pv)))
+        return;
+    if (SUCCEEDED(store->SetValue(kPKEY_AppUserModelId, pv)))
+        store->Commit();
+    PropVariantClear(&pv);
 }
 } // namespace
 
-static HWND FindWindowByQtClassFamily()
+static HWND findOwnMainWindow()
 {
     QtWindowSearchCtx ctx;
-    if (!EnumWindows(&enumQtWindow, reinterpret_cast<LPARAM>(&ctx)) || ctx.cls.empty())
-        return nullptr;
-    return FindWindowW(ctx.cls.c_str(), nullptr);
+    EnumWindows(&enumOwnWindow, reinterpret_cast<LPARAM>(&ctx));
+    return ctx.hwnd;
 }
 
 int main(int argc, char* argv[])
@@ -683,28 +753,50 @@ int main(int argc, char* argv[])
     const bool already_running = instance_mutex && GetLastError() == ERROR_ALREADY_EXISTS;
     if (already_running) {
         if (argc > 1) {
-            // 首实例窗口定位：不能硬编码具体类名（"Qt683QWindowIcon" 里的 683
-            // 是 Qt 小版本，Qt 一升级类名就变，转发会静默失效）。按类名**族**匹配
-            // （各版本统一形如 Qt6<digits>QWindowIcon），对 Qt 升级免疫
-            HWND hwnd = FindWindowByQtClassFamily();
-            if (hwnd) {
-                // 载荷：所有文件参数以 '\0' 分隔 + 末尾一个 '\0'。
-                // 原实现只转发 argv[1]——资源管理器多选打开（拖多个文件到 exe 图标）
-                // 时其余文件被静默丢弃，用户以为"程序只认一个文件"
-                std::wstring blob;
-                for (int i = 1; i < argc; ++i) {
-                    blob += QString::fromLocal8Bit(argv[i]).toStdWString();
-                    blob.push_back(L'\0');
+            // 载荷：所有文件参数以 '\0' 分隔 + 末尾一个 '\0'。
+            // 原实现只转发 argv[1]——资源管理器多选打开（拖多个文件到 exe 图标）
+            // 时其余文件被静默丢弃，用户以为"程序只认一个文件"
+            std::wstring blob;
+            for (int i = 1; i < argc; ++i) {
+                blob += QString::fromLocal8Bit(argv[i]).toStdWString();
+                blob.push_back(L'\0');
+            }
+            // R94（O-06）：首实例的窗口比互斥量晚得多才出现（loadFromModule 之后），
+            // 窗口出现后还要再等几行才装好 FileForwardFilter——两步都可能"差一点"。
+            // 旧实现找不到窗口就直接放弃转发（文件静默丢失）。现在分两步等：
+            //   ① 每 100ms 枚举一次，最多等 8s，等"本应用的主窗口"出现
+            //      （findOwnMainWindow 只认带本应用 AppID / 本 exe 的 Qt 窗口，
+            //      别的 Qt 程序的窗口不会被误认）；
+            //   ② 发 WM_COPYDATA 用 SendMessageTimeout 并看回执：接收端处理成功
+            //      返回 TRUE（见 FileForwardFilter），回 0 说明过滤器还没装好，
+            //      隔 50ms 重发，最多 3s。超时仍无回执才放弃。
+            if (!blob.empty()) {
+                COPYDATASTRUCT cd{};
+                cd.dwData = FileForwardFilter::kMagic;
+                cd.cbData = static_cast<DWORD>(blob.size() * sizeof(wchar_t));
+                cd.lpData = const_cast<wchar_t*>(blob.c_str());
+                HWND hwnd = findOwnMainWindow();
+                for (int i = 0; !hwnd && i < 80; ++i) {
+                    Sleep(100);
+                    hwnd = findOwnMainWindow();
                 }
-                if (!blob.empty()) {
-                    COPYDATASTRUCT cd{};
-                    cd.dwData = FileForwardFilter::kMagic;
-                    cd.cbData = static_cast<DWORD>(blob.size() * sizeof(wchar_t));
-                    cd.lpData = const_cast<wchar_t*>(blob.c_str());
-                    SendMessageW(hwnd, WM_COPYDATA, 0, reinterpret_cast<LPARAM>(&cd));
+                bool delivered = false;
+                if (hwnd) {
+                    for (int i = 0; i < 60 && !delivered; ++i) {
+                        DWORD_PTR ack = 0;
+                        if (SendMessageTimeoutW(hwnd, WM_COPYDATA, 0,
+                                                reinterpret_cast<LPARAM>(&cd),
+                                                SMTO_ABORTIFHUNG | SMTO_NORMAL, 3000, &ack)
+                            && ack)
+                            delivered = true;
+                        else
+                            Sleep(50);
+                    }
                 }
-            } else {
-                fprintf(stderr, "[single] 首实例窗口未找到，放弃转发\n");
+                if (!hwnd)
+                    fprintf(stderr, "[single] 首实例窗口未找到（等待 8s），放弃转发\n");
+                else if (!delivered)
+                    fprintf(stderr, "[single] 首实例未确认接收，放弃转发\n");
             }
         }
         fprintf(stderr, "[single] 已有实例运行，退出\n");
@@ -800,6 +892,8 @@ int main(int argc, char* argv[])
     ThumbBar thumb_bar(&controller, main_win);
     JumpList jump_list;
     if (main_win) {
+        // R94（O-06）：主窗口写窗口级 AppUserModelID——第二实例靠它认出"自己的窗口"
+        markWindowAppId((HWND)main_win->winId());
         // R83：启用任务栏图标拖拽——shell 投递 WM_DROPFILES，经上方 FileForwardFilter
         // 走与第二实例转发同一套 open/入列/前置逻辑（QML DropArea 只覆盖窗口内拖入）
         DragAcceptFiles((HWND)main_win->winId(), TRUE);

@@ -415,6 +415,7 @@ diag: dlg=420 avail=388 ci=388 col=388 colImp=360
 | 第八轮 review | HDR 传递函数专项 | PQ 全白 / HLG 发灰两个 P0——数学代码需要不依赖 GPU 的 oracle（§18） |
 | R90 | 设备状态提交 | "打开 + 校验"与"提交"拆开；`xxxLocked` 持锁约定（§15） |
 | R91~R93 | 门禁加固 + 挂账清偿 | `wp-color-tests` / `check-ledger.ps1`；时间轴 0 基与 drain；QML 绑定的版本号属性（§18~§20） |
+| R94 | 异步子进程看门狗 + 单实例转发身份校验 | `wp::watchProcess` 回调恰好一次；`FailedToStart` 同步回调下进度提示先于 `start()`；窗口级 AppID 才跨进程可读、类名族 ≠ 身份（§22） |
 
 > review 轮的规模、清偿轮的去向与仍未关闭的条目，以 [PLAN.md](PLAN.md) §7 与 [OPEN-ITEMS.md](OPEN-ITEMS.md) 为准；本表只索引"哪一轮踩了什么坑"。
 
@@ -1118,6 +1119,8 @@ LONG WINAPI vehHandler(EXCEPTION_POINTERS* ep) {
 只连 `finished` 的子进程状态机在"可执行文件不存在"时**永久卡死**：
 `scanning_` 常真、`pending_` 不排空、缓存占位永空。必须补接 `errorOccurred`。
 当时写的是"把其余标进挂账"，但一直没登记；2026-12-21 对齐时补为 [OPEN-ITEMS](OPEN-ITEMS.md) O-07——`PlayerController` 里 9 处异步 `QProcess` 至今只接 `finished`。
+2026-12-22 **R94** 已把这 9 处（10 个回调注册）全部改走 `wp::watchProcess`（`src/bridge/ProcessWatch.h`），
+O-07 转「已修·待实测」；看门狗与顺序坑见文末 §22.1。
 
 ### 14.4 修饰键 KeyPress 先于主键到达
 
@@ -1499,3 +1502,29 @@ review 轮写"第 N 轮 review"；审查批次 ≠ 规划批次；**条数与级
    裸奔了六轮才在对齐时被找回。
 4. **能机检的口径交给守卫。** `check-ledger.ps1` 现在校验工作轮标题不撞号、OPEN-ITEMS 的
    编号 / 状态词 / 条数——人定口径，脚本兜底。
+
+## 22. R94：子进程看门狗与"自己的窗口"（2026-12-22）
+
+### 22.1 `FailedToStart` 可能在 `start()` 里同步回调——进度提示要先于 `start()` 发出
+
+`wp::watchProcess` 同时接 `finished` 与 `errorOccurred`（`shared_ptr<bool>` 去重，保证 handler 恰好一次；
+`FailedToStart` 以 `(-1, CrashExit, failedStart=true)` 回调，其余 error 忽略）。接上之后暴露了一个顺序
+问题：四处导出 / 连拍 / 打包都是「`proc->start(...)` 之后紧接着 `emit animationExported("…中…")`」——
+若 `FailedToStart` 同步回调，用户先看到「失败」再看到「导出中…」，最终状态看上去仍是"卡在导出中"。
+修法：进度提示统一挪到 `start()` 之前。回归：`wp-process-tests` 用真 QProcess 验 exit 0 / 程序不存在 /
+exit 7 三种结局 handler 恰好一次（不真起子进程测不到 FailedToStart 只发 errorOccurred）。
+
+### 22.2 单实例转发："Qt 类名族"不是身份——跨进程只读得到窗口级 AppUserModelID
+
+`Qt<digits>QWindowIcon` 是所有带图标 Qt 窗口共用的类名族，旧实现还 `FindWindowW(cls)` 二次查找（连自己的
+枚举结果都不认）。身份校验走窗口级 `PKEY_AppUserModel_ID`——注意 `SHGetPropertyStoreForWindow` **只读窗口级
+属性**，不会回退到进程级 `SetCurrentProcessExplicitAppUserModelID`：所以首实例主窗口必须显式
+`markWindowAppId` 写一份，第二实例再按它比对（读不到时兜底比对窗口所属进程 exe 与本进程相同）。
+另外两条时序：首实例窗口晚于互斥量创建（二实例最多等 8s，每 100ms 枚举）；`FileForwardFilter` 晚于窗口
+创建装好（`WM_COPYDATA` 用 `SendMessageTimeoutW` 看回执，回 0 说明没接住，隔 50ms 重发、最多 3s）。
+
+### 22.3 能机检的口径要经得起"条目转列"
+
+`check-ledger.ps1` 第 7 项原要求「小节内编号连续」。O-07 从「未动」转列「已修·待实测」后该节是
+O-20~O-33 + O-07——编号必须跟条目走（转列不改号），"连续"判据与账本语义冲突，故去掉；保留
+「全文不重复 / 状态词合法 / 标题条数 = 表格行数」。

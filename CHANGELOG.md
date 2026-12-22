@@ -5,6 +5,47 @@
 
 ## [Unreleased]
 
+### 修复 + 回归网 —— 异步子进程看门狗与单实例转发身份校验（R94，2026-12-22）
+
+清 [OPEN-ITEMS](docs/OPEN-ITEMS.md) 未动表里的 **O-07** 与 **O-06**（第十二批首轮），并新增 `wp-process-tests`。
+
+- **O-07 异步 QProcess 接 `errorOccurred`**：新增 [src/bridge/ProcessWatch.h](src/bridge/ProcessWatch.h)
+  的 `wp::watchProcess(proc, ctx, handler)`——同时接 `finished` 与 `errorOccurred`，`shared_ptr<bool>`
+  去重保证 handler **恰好一次**；`FailedToStart` 以 `(-1, CrashExit, failedStart=true)` 回调，其余
+  error 忽略（其后 QProcess 仍会发 `finished`）。`PlayerController` 的 9 处 `new QProcess`
+  （10 个回调注册：动图导出共用的 proc 在 APNG / GIF 两分支各注册一次；另含 GIF 上色 p2、精确剪辑、
+  崩溃包、连拍、媒体信息、黑帧 head/tail、悬停预览）全部改走它：
+  - 导出 / 连拍 / 离线包：ffmpeg 或 PowerShell 起不来时给明确失败提示（不再永远停在「导出中…」）；
+    GIF 上色失败也清调色板；崩溃包失败仍清暂存目录；
+  - 四处「导出中… / 精确导出中… / 正在打包… / 连拍中…」改在 `start()` **之前**发出——
+    `FailedToStart` 若同步回调，顺序不会倒挂成「失败」后跟「导出中…」；
+  - 媒体信息：ffprobe 起不来也落空占位并推进 `mediaInfoGen_` / `mediaInfoReady`；
+  - 黑帧预扫：head 起不来直接收尾（不写缓存、不起尾窗口）；tail 起不来不写缓存（不把
+    `outroStart_=-1` 永久落盘），仍应用片头结论；
+  - 悬停预览：失败时摘掉当前 key 的 pending 并一次性清空队列与剩余 pending（不逐项递归
+    `pumpPreview`——同步回调下递归深度 = 队列长度）。
+- **O-06 单实例转发只认自己的窗口**：`app/main.cpp` 的 `FindWindowByQtClassFamily`（按
+  `Qt<digits>QWindowIcon` 类名族枚举后再 `FindWindowW` 二次查找）换成 `findOwnMainWindow`：
+  候选窗口须可见 + Qt 类名族 + **属于本应用**——窗口级 AppUserModelID == `JumpList::kAppId`
+  （首实例主窗口启动时经 `SHGetPropertyStoreForWindow` 显式写入 `markWindowAppId`；
+  `SHGetPropertyStoreForWindow` 只读窗口级属性、不回退进程级），读不到时兜底比对窗口所属进程
+  exe 路径与本进程相同；枚举到直接返回该 HWND。另修启动竞态：二实例不再"找不到窗口就放弃转发"
+  ——每 100ms 枚举、最多等 8s 等首实例窗口出现；`WM_COPYDATA` 改 `SendMessageTimeoutW` 并看回执
+  （接收端处理成功回 TRUE），回 0（过滤器还没装好）隔 50ms 重发、最多 3s；超时才「放弃转发」。
+- **新增 `wp-process-tests`（测试套件 9 → 10）**：`tests/test_process_watch.cpp` 真起 QProcess 验
+  「handler 恰好一次」——正常退出 exit 0 / 程序不存在（FailedToStart → failedStart=true, code=-1,
+  CrashExit）/ 非零退出 exit 7，且每个场景回调后再空转 150ms 断言没有第二次调用。
+  `ci-check.ps1`、`package.ps1`（帮助与运行清单）、`run_tests.sh` 三处清单同步；README / PACKAGING
+  的套件数与目录注释同步。
+- **台账守卫**：O-07 从「未动」转列「已修·待实测」后编号不再小节内连续——`check-ledger.ps1` 第 7 项
+  去掉「小节内连续」，保留「全文不重复 / 状态词合法 / 标题条数 = 表格行数」（转列保留原编号）。
+- **实测**：单实例真实双进程——首实例载入 `t3.mp4` 运行中，600ms 后二实例携 `t1.mp4` 启动 → 二实例
+  exit 0（无「未找到 / 未确认接收」日志），首实例日志
+  `[single] 收到转发文件 1 个: third_party\testmedia\t1.mp4`（等窗口 + 回执重发两条路径实际走过）；
+  `ci-check.ps1 -Only build,test`（10 套全绿）、`-Only smoke`（5 场景退出码 0、日志干净）通过。
+- **未实测**：O-07 的 9 处交互入口（把 `ffmpeg.exe` 临时改名后点动图 / 精确导出、连拍、崩溃包、
+  悬停预览、黑帧预扫）未逐一点击，记 O-07「已修·待实测」；O-06 按实测关闭。
+
 ### 文档 —— 汇总口径复核（2026-12-22）
 
 拉取后复核上一轮对齐的汇总数，抓出两处"汇总数对不上逐条表"：

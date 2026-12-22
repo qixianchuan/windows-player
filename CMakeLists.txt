@@ -360,3 +360,16 @@ add_executable(wp-color-tests EXCLUDE_FROM_ALL
 )
 target_compile_options(wp-color-tests PRIVATE /utf-8)
 target_compile_definitions(wp-color-tests PRIVATE WP_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+
+# ---------- wp-process-tests：wp::watchProcess 看门狗单测（R94 / O-07）—— 依赖 Qt6::Core ----------
+# 真起 QProcess 验证「回调恰好一次」：正常退出 / 程序不存在(FailedToStart) / 非零退出。
+# FailedToStart 只发 errorOccurred 不发 finished 是 QProcess 的既有行为，只有真起子进程
+# 才能验；运行时需 Qt6Core.dll 在 PATH（与 player-app 同在 build\Release，已随包部署）。
+if(TARGET Qt6::Core)
+    add_executable(wp-process-tests EXCLUDE_FROM_ALL
+        tests/test_process_watch.cpp
+    )
+    target_include_directories(wp-process-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_compile_options(wp-process-tests PRIVATE /utf-8)
+    target_link_libraries(wp-process-tests PRIVATE Qt6::Core)
+endif()

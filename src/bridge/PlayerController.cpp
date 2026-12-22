@@ -1,4 +1,5 @@
 #include "PlayerController.h"
+#include "ProcessWatch.h" // R94（O-07）：wp::watchProcess 异步子进程看门狗
 #include "UpdateChecker.h" // R56：离线包 info.txt 版本号
 
 #include <core/ClipExporter.h> // R30：片段截取（src/ 根已在 include 路径）
@@ -1025,19 +1026,22 @@ void PlayerController::exportAnimation(const QString& fmt, int quality)
 
     // scale 高度用 -2 保持偶数对齐（sws 要求）；fps 统一 -r；lanczos 高质量缩放
     const QString vf = QStringLiteral("fps=%1,scale=%2:-2:flags=lanczos").arg(fps).arg(width);
+    // R94（O-07）：进度提示先于 start() 发出——FailedToStart 若同步回调，顺序才不会倒挂
+    emit animationExported(QStringLiteral("导出中…（%1s 片段）").arg((int)dur));
     auto* proc = new QProcess(this);
     proc->setProcessChannelMode(QProcess::MergedChannels);
 
     if (!isGif) {
         // APNG 单遍
-        connect(proc, &QProcess::finished, this,
-                [this, proc, out](int code, QProcess::ExitStatus) {
-                    proc->deleteLater();
-                    if (code == 0 && QFile::exists(out))
-                        emit animationExported(QStringLiteral("已导出：%1").arg(out));
-                    else
-                        emit animationExported(QStringLiteral("导出失败（exit %1）").arg(code));
-                });
+        wp::watchProcess(proc, this, [this, proc, out](int code, QProcess::ExitStatus, bool failedStart) {
+            proc->deleteLater();
+            if (failedStart)
+                emit animationExported(QStringLiteral("导出失败：无法启动 ffmpeg（请确认 ffmpeg.exe 存在且未被拦截）"));
+            else if (code == 0 && QFile::exists(out))
+                emit animationExported(QStringLiteral("已导出：%1").arg(out));
+            else
+                emit animationExported(QStringLiteral("导出失败（exit %1）").arg(code));
+        });
         proc->start(ffmpegExe(), {
             "-y", "-v", "error",
             "-ss", QString::number(clipStart_), "-to", QString::number(clipEnd_),
@@ -1047,20 +1051,26 @@ void PlayerController::exportAnimation(const QString& fmt, int quality)
         // GIF 两遍法：链式两进程（第一遍调色板完成后再启动第二遍上色）
         const QString palette =
             QDir::temp().filePath(QStringLiteral("wp_palette_%1.png").arg(QCoreApplication::applicationPid()));
-        connect(proc, &QProcess::finished, this,
-                [this, proc, vf, palette, out](int code, QProcess::ExitStatus) {
+        wp::watchProcess(proc, this,
+                [this, proc, vf, palette, out](int code, QProcess::ExitStatus, bool failedStart) {
                     proc->deleteLater();
+                    if (failedStart) {
+                        emit animationExported(QStringLiteral("导出失败：无法启动 ffmpeg（调色板阶段）"));
+                        return;
+                    }
                     if (code != 0) {
                         emit animationExported(QStringLiteral("调色板生成失败（exit %1）").arg(code));
                         return;
                     }
                     QProcess* p2 = new QProcess(this);
                     p2->setProcessChannelMode(QProcess::MergedChannels);
-                    connect(p2, &QProcess::finished, this,
-                            [this, p2, out, palette](int c2, QProcess::ExitStatus) {
+                    wp::watchProcess(p2, this,
+                            [this, p2, out, palette](int c2, QProcess::ExitStatus, bool failedStart2) {
                                 p2->deleteLater();
                                 QFile::remove(palette); // 调色板是中间产物，用完即弃
-                                if (c2 == 0 && QFile::exists(out))
+                                if (failedStart2)
+                                    emit animationExported(QStringLiteral("导出失败：无法启动 ffmpeg（上色阶段）"));
+                                else if (c2 == 0 && QFile::exists(out))
                                     emit animationExported(QStringLiteral("已导出：%1").arg(out));
                                 else
                                     emit animationExported(QStringLiteral("导出失败（exit %1）").arg(c2));
@@ -1079,7 +1089,6 @@ void PlayerController::exportAnimation(const QString& fmt, int quality)
             "-i", currentPath_,
             "-vf", vf + ",palettegen", palette });
     }
-    emit animationExported(QStringLiteral("导出中…（%1s 片段）").arg((int)dur));
 }
 
 // ---- R53：精确剪辑（重编码）----
@@ -1127,14 +1136,16 @@ void PlayerController::exportClipPrecise()
 
     auto* proc = new QProcess(this);
     proc->setProcessChannelMode(QProcess::MergedChannels);
-    connect(proc, &QProcess::finished, this,
-            [this, proc, out](int code, QProcess::ExitStatus) {
-                proc->deleteLater();
-                if (code == 0 && QFile::exists(out))
-                    emit animationExported(QStringLiteral("已导出（精确）：%1").arg(out));
-                else
-                    emit animationExported(QStringLiteral("精确导出失败（exit %1）").arg(code));
-            });
+    // R94（O-07）：接 errorOccurred（经 watchProcess）——ffmpeg 起不来时给明确失败提示
+    wp::watchProcess(proc, this, [this, proc, out](int code, QProcess::ExitStatus, bool failedStart) {
+        proc->deleteLater();
+        if (failedStart)
+            emit animationExported(QStringLiteral("精确导出失败：无法启动 ffmpeg（请确认 ffmpeg.exe 存在且未被拦截）"));
+        else if (code == 0 && QFile::exists(out))
+            emit animationExported(QStringLiteral("已导出（精确）：%1").arg(out));
+        else
+            emit animationExported(QStringLiteral("精确导出失败（exit %1）").arg(code));
+    });
 
     QStringList args = {
         "-y", "-v", "error",
@@ -1149,9 +1160,10 @@ void PlayerController::exportClipPrecise()
     else
         args << "-b:v" << "8M";
     args << "-c:a" << "aac" << "-b:a" << "192k" << out;
-    proc->start(ffmpegExe(), args);
+    // R94（O-07）：进度提示先于 start()（FailedToStart 同步回调时顺序不倒挂）
     emit animationExported(
         QStringLiteral("精确导出中…（编码器 %1，重编码慢于流拷贝）").arg(enc));
+    proc->start(ffmpegExe(), args);
 }
 
 // ---- R56：崩溃离线包一键打 zip ----
@@ -1191,20 +1203,24 @@ void PlayerController::exportCrashBundle()
         + QStringLiteral("/crash-bundle-%1.zip")
               .arg(QDateTime::currentDateTime().toString("MMdd-HHmmss"));
     auto* proc = new QProcess(this);
-    connect(proc, &QProcess::finished, this, [this, proc, stage, zip, hasDmp](int code, QProcess::ExitStatus) {
+    // R94（O-07）：接 errorOccurred——PowerShell 起不来时同样要清暂存目录并给出失败提示
+    wp::watchProcess(proc, this, [this, proc, stage, zip, hasDmp](int code, QProcess::ExitStatus, bool failedStart) {
         proc->deleteLater();
         QDir(stage).removeRecursively(); // 暂存目录用完即弃
-        if (code == 0 && QFile::exists(zip))
+        if (failedStart)
+            emit animationExported(QStringLiteral("打包失败：无法启动 PowerShell（Compress-Archive 不可用）"));
+        else if (code == 0 && QFile::exists(zip))
             emit animationExported(QStringLiteral("离线包已生成：%1%2")
                 .arg(zip, hasDmp ? "" : QStringLiteral("（无 dump，仅环境说明）")));
         else
             emit animationExported(QStringLiteral("打包失败（exit %1）").arg(code));
     });
     // Compress-Archive 的 Path 含空格 → 交给 powershell -Command 拼引号最稳
+    // R94（O-07）：进度提示先于 start()（FailedToStart 同步回调时顺序不倒挂）
+    emit animationExported(QStringLiteral("正在打包离线包…"));
     proc->start("powershell", { "-NoProfile", "-Command",
         QStringLiteral("Compress-Archive -Path '%1\\*' -DestinationPath '%2' -Force")
             .arg(stage, zip) });
-    emit animationExported(QStringLiteral("正在打包离线包…"));
 }
 
 // ---- R60：截图连拍（PNG 序列）----
@@ -1230,14 +1246,19 @@ void PlayerController::burstScreenshot(int frames, double fps)
 
     auto* proc = new QProcess(this);
     proc->setProcessChannelMode(QProcess::MergedChannels);
-    connect(proc, &QProcess::finished, this,
-            [this, proc, dir, frames](int code, QProcess::ExitStatus) {
+    // R94（O-07）：接 errorOccurred——ffmpeg 起不来时不再永远停在「连拍中…」
+    wp::watchProcess(proc, this,
+            [this, proc, dir, frames](int code, QProcess::ExitStatus, bool failedStart) {
                 proc->deleteLater();
-                if (code == 0 && QDir(dir).exists())
+                if (failedStart)
+                    emit animationExported(QStringLiteral("连拍失败：无法启动 ffmpeg（请确认 ffmpeg.exe 存在且未被拦截）"));
+                else if (code == 0 && QDir(dir).exists())
                     emit animationExported(QStringLiteral("已连拍 %1 帧：%2").arg(frames).arg(dir));
                 else
                     emit animationExported(QStringLiteral("连拍失败（exit %1）").arg(code));
             });
+    // R94（O-07）：进度提示先于 start()（FailedToStart 同步回调时顺序不倒挂）
+    emit animationExported(QStringLiteral("连拍中…（%1 帧 @%2fps）").arg(frames).arg(fps));
     proc->start(ffmpegExe(), {
         "-y", "-v", "error",
         "-ss", QString::number(pos), // 重编码场景 -ss 前置即帧精确（R53 同语义）
@@ -1245,7 +1266,6 @@ void PlayerController::burstScreenshot(int frames, double fps)
         "-frames:v", QString::number(frames),
         "-vf", QStringLiteral("fps=%1").arg(fps),
         pattern }); // PNG 无损，无质量参数可言（-q:v 只对有损编码器生效）
-    emit animationExported(QStringLiteral("连拍中…（%1 帧 @%2fps）").arg(frames).arg(fps));
 }
 
 // ---- R65：播放列表媒体信息列（惰性探测）----
@@ -1265,11 +1285,13 @@ void PlayerController::mediaInfoBrief(const QString& path)
     }
     auto* proc = new QProcess(this);
     proc->setProcessChannelMode(QProcess::SeparateChannels);
-    connect(proc, &QProcess::finished, this,
-            [this, proc, path](int code, QProcess::ExitStatus) {
+    // R94（O-07）：接 errorOccurred——ffprobe 起不来时也要落缓存占位（留空）并推进代数，
+    // 否则 QML 侧永远不知道这次探测已经结束
+    wp::watchProcess(proc, this,
+            [this, proc, path](int code, QProcess::ExitStatus, bool failedStart) {
                 proc->deleteLater();
                 QString brief;
-                if (code == 0) {
+                if (!failedStart && code == 0) {
                     // 第八轮 review：ffprobe -of csv=p=0 对 "format=duration:stream=width,height" 输出的是
                     // **两行**——先是流维度 "640,360"，再是 "30.023000"（format 行）。原实现
                     // 直接 split(',') 只拿到 2 段，`parts.size() >= 3` 恒假 → 整列恒空
@@ -1563,25 +1585,39 @@ void PlayerController::startBlackScan(const QString& path)
     auto* headProc = new QProcess(this);
     blackProc_ = headProc;
     headProc->setProcessChannelMode(QProcess::MergedChannels);
-    connect(headProc, &QProcess::finished, this,
-            [this, headProc, path, ffmpeg, tailFrom, tailSpan](int) {
+    // R94（O-07）：经 watchProcess 同时接 errorOccurred——ffmpeg 起不来（FailedToStart）
+    // 时旧实现不会进 finished 回调，blackProc_ 永远挂在 head 阶段、预扫静默死掉。
+    // 失败时直接收尾：不写缓存、不起尾窗口，introEnd_/outroStart_ 保持 -1。
+    wp::watchProcess(headProc, this,
+            [this, headProc, path, ffmpeg, tailFrom, tailSpan](int, QProcess::ExitStatus, bool failedStart) {
         headProc->deleteLater();
         if (blackProc_ == headProc)
             blackProc_ = nullptr;
         if (blackScanPath_ != path)
             return; // 换片竞态：结果丢弃
+        if (failedStart) {
+            fprintf(stderr, "[blackscan] 无法启动 ffmpeg，跳过片头/片尾预扫\n");
+            return;
+        }
         introEnd_ = parseBlackLine(QString::fromUtf8(headProc->readAll()), true, 0.0);
 
         auto* tailProc = new QProcess(this);
         blackProc_ = tailProc; // R92：尾窗口也要记账，否则换片时无从 kill
         tailProc->setProcessChannelMode(QProcess::MergedChannels);
-        connect(tailProc, &QProcess::finished, this,
-                [this, tailProc, path, tailFrom](int) {
+        wp::watchProcess(tailProc, this,
+                [this, tailProc, path, tailFrom](int, QProcess::ExitStatus, bool failedStartTail) {
             tailProc->deleteLater();
             if (blackProc_ == tailProc)
                 blackProc_ = nullptr;
             if (blackScanPath_ != path)
                 return;
+            if (failedStartTail) {
+                // R94（O-07）：尾窗口没跑起来——只有 head 的结果可用：不写缓存
+                // （否则会把 outroStart_=-1 落盘成「永久无片尾黑场」），片头结论仍应用
+                fprintf(stderr, "[blackscan] 无法启动 ffmpeg，片尾预扫跳过\n");
+                applyBlackResult();
+                return;
+            }
             outroStart_ = parseBlackLine(QString::fromUtf8(tailProc->readAll()), false, tailFrom);
             QFile cf(blackCachePath(path));
             if (cf.open(QIODevice::WriteOnly | QIODevice::Truncate))
@@ -2747,8 +2783,11 @@ void PlayerController::pumpPreview()
     if (!previewProc_) {
         previewProc_ = new QProcess(this);
         previewProc_->setProcessChannelMode(QProcess::MergedChannels);
-        connect(previewProc_, &QProcess::finished, this, [this] {
-            if (!previewCurKey_.isEmpty() && QFile::exists(previewLastPath_)) {
+        // R94（O-07）：经 watchProcess 同时接 errorOccurred——ffmpeg 起不来（FailedToStart）
+        // 时旧实现不进 finished 回调：当前 key 永久 pending、previewProc_ 状态也不会
+        // 走收尾，整条预览队列卡死。
+        wp::watchProcess(previewProc_, this, [this](int, QProcess::ExitStatus, bool failedStart) {
+            if (!failedStart && !previewCurKey_.isEmpty() && QFile::exists(previewLastPath_)) {
                 // 抽帧成功：缓存文件已落盘，发信号让 QML 重查
                 emit previewTickChanged();
                 ++previewTick_; // 与信号同发：QML 读到的已是新值
@@ -2760,6 +2799,17 @@ void PlayerController::pumpPreview()
                 previewPending_.remove(previewCurKey_);
             previewCurKey_.clear();
             previewLastPath_.clear();
+            if (failedStart) {
+                // ffmpeg 起不来：整条队列再试也不会有结果，一次性清空并摘掉 pending。
+                // 不能逐项递归 pumpPreview——start() 若同步报 FailedToStart，递归深度
+                // = 队列长度（整页媒体库 delegate 同时可见时可上千项）
+                const int dropped = previewQueue_.size();
+                for (const QString& k : previewQueue_)
+                    previewPending_.remove(k);
+                previewQueue_.clear();
+                fprintf(stderr, "[preview] 无法启动 ffmpeg，清空预览队列（%d 项）\n", dropped);
+                return;
+            }
             pumpPreview();
         });
     }

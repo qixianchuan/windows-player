@@ -899,15 +899,16 @@
 ## 7. 下一步
 
 **阶段**：第一~十批（R1~R89）与第四、五轮 review 均已发版（1.0.0 ~ 1.7.2）。现在处在 **review 收尾期**：
-第六~八轮 review 的修复与清偿轮 R90~R93 已全部进主干，尚未发版。
+第六~八轮 review 的修复与清偿轮 R90~R94 已全部进主干，尚未发版。
 
-**当前批次**：第十一批（R90~R93，2026-10-14 ~ 12-18）= 挂账清偿与门禁加固，已收官，逐轮明细见下文各节
-与文末「批次年表」。
+**当前批次**：第十二批（R94 起，2026-12-22 开工）= 开项清偿（O-06 / O-07），逐轮明细见下文「R94」节
+与文末「批次年表」；上一批第十一批（R90~R93，2026-10-14 ~ 12-18）已收官。
 
-**下一步**：第十二批（R94+）。开工前先读 [OPEN-ITEMS](OPEN-ITEMS.md)——未动 7 条（先清 O-07：`PlayerController`
-里 9 处异步 `QProcess` 没接 `errorOccurred`）、部分 2 条、已修·待实测 14 条、观察 3 条。原候选方向顺延——
-章节快捷键并入 R35 键位表（放开改键）、设置页分组导航瘦身、播放列表右键菜单（单曲定位/移除）、
-任务栏缩略图按钮（播放/暂停/上下集）、1.8 发布。
+**下一步**：第十二批（R95+）。开工前先读 [OPEN-ITEMS](OPEN-ITEMS.md)——未动 5 条（O-01 / O-02 全局热键
+持久化与改键冲突检测、O-03 配置写入的非原子窗口、O-04 CMake 测试目标条件、O-05 开始菜单双快捷方式
+待真机复现）、部分 2 条、已修·待实测 15 条、观察 3 条。原候选方向顺延——章节快捷键并入 R35 键位表
+（放开改键）、设置页分组导航瘦身、播放列表右键菜单（单曲定位/移除）、任务栏缩略图按钮（播放/暂停/上下集）、
+1.8 发布。
 
 **仍待主人**：1.7.2 之后的修复全部未发版，发 1.7.3 还是 1.8.0 由所有者拍板；需要 GPU / 真实音频设备 /
 环录 / GUI 交互才能验的条目见 OPEN-ITEMS §三。
@@ -1027,6 +1028,43 @@
   `package.ps1 -CheckOnly -Version 1.8.0` 输出 1.8.0；`qmllint` 0 语法错误。
 - [ ] 未实测：B1/B2/B3/U1 的最终效果需要 GUI 画面与拖动验收；B5 未用真实损坏文件跑恢复。
 
+### R94 — 开项清偿：异步子进程看门狗 + 单实例转发身份校验（2026-12-22）✅
+
+清 [OPEN-ITEMS](OPEN-ITEMS.md) 未动表里的 O-07 与 O-06（第十二批首轮），并新增 `wp-process-tests`。
+
+- [x] **O-07**：新增 `src/bridge/ProcessWatch.h` 的 `wp::watchProcess(proc, ctx, handler)`——同时接
+      `finished` 与 `errorOccurred`，`shared_ptr<bool>` 去重保证 handler 恰好一次；`FailedToStart` 以
+      `(-1, CrashExit, failedStart=true)` 回调，其余 error 忽略（其后 QProcess 仍会发 `finished`）。
+      `PlayerController` 的 9 处 `new QProcess`（10 个回调注册：动图导出共用的 proc 在 APNG / GIF
+      两分支各注册一次；另有 GIF 上色 p2、精确剪辑、崩溃包、连拍、媒体信息、黑帧 head/tail、悬停预览）
+      全部改走它：
+      - 导出 / 连拍 / 离线包：ffmpeg 或 PowerShell 起不来时给明确失败提示；GIF 上色失败也清调色板；
+        崩溃包失败仍清暂存目录；四处的「导出中… / 精确导出中… / 正在打包… / 连拍中…」改在
+        `start()` **之前**发出（`FailedToStart` 同步回调时顺序不倒挂）；
+      - 媒体信息：ffprobe 起不来也落空占位并推进 `mediaInfoGen_` / `mediaInfoReady`；
+      - 黑帧预扫：head 起不来直接收尾（不写缓存、不起尾窗口）；tail 起不来不写缓存（不把
+        `outroStart_=-1` 永久落盘），仍应用片头结论；
+      - 悬停预览：失败时摘当前 key 的 pending 并一次性清空队列与剩余 pending（不逐项递归
+        `pumpPreview`，同步回调下递归深度 = 队列长度）。
+- [x] **O-06**：`app/main.cpp` 的 `FindWindowByQtClassFamily`（Qt 类名族枚举后 `FindWindowW`
+      二次查找）换成 `findOwnMainWindow`：候选窗口须可见 + Qt 类名族 + **属于本应用**——窗口级
+      AppUserModelID == `JumpList::kAppId`（首实例主窗口启动时 `markWindowAppId` 显式写入；
+      `SHGetPropertyStoreForWindow` 只读窗口级属性、不回退进程级），读不到时兜底比对窗口所属进程
+      exe 路径与本进程相同；枚举到直接返回该 HWND。另修启动竞态：二实例最多等 8s（每 100ms 枚举）
+      等首实例窗口出现；`WM_COPYDATA` 改 `SendMessageTimeoutW` 看回执，回 0（过滤器未装好）隔
+      50ms 重发、最多 3s。
+- [x] **新增 `wp-process-tests`（测试套件 9 → 10）**：`tests/test_process_watch.cpp` 真起 QProcess
+      验「handler 恰好一次」——exit 0 / 程序不存在（FailedToStart → failedStart=true, code=-1,
+      CrashExit）/ exit 7，且回调后再空转 150ms 断言无第二次调用。`ci-check.ps1` / `package.ps1` /
+      `run_tests.sh` / README / PACKAGING 五处清单同步。
+- [x] **台账守卫口径修正**：O-07 从「未动」转列「已修·待实测」后编号不再小节内连续——`check-ledger.ps1`
+      第 7 项去掉「小节内连续」，保留「全文不重复 / 状态词合法 / 标题条数 = 表格行数」（转列保留原编号）。
+- 验收：`ci-check.ps1 -Only build,test` 10 套全绿；`-Only smoke` 5 场景退出码 0、日志干净；
+  单实例实测双进程（首实例载入 `t3.mp4`，600ms 后二实例携 `t1.mp4` 启动 → 二实例 exit 0，首实例日志
+  `[single] 收到转发文件 1 个: third_party\testmedia\t1.mp4`）→ O-06 关闭；`check-ledger.ps1` 全绿。
+- [ ] 未实测：O-07 的 9 处交互入口（把 `ffmpeg.exe` 临时改名后点动图 / 精确导出、连拍、崩溃包、
+      悬停预览、黑帧预扫）未逐一点击 → 记 O-07「已修·待实测」。
+
 ### 轮次索引与台账口径（2026-12-21 对齐）
 
 #### 口径
@@ -1035,8 +1073,8 @@
 
 | 层级 | 写法 | 说明 |
 |---|---|---|
-| 规划批次 | 第 N 批 | 一次"学习→规划→实现"循环，含若干轮（见 §4，现至第十一批） |
-| 工作轮 | `R#` | 一个功能 / 加固 / 清偿轮。**全局单一序列、连续、不复用**，现至 R93 |
+| 规划批次 | 第 N 批 | 一次"学习→规划→实现"循环，含若干轮（见 §4，现至第十二批） |
+| 工作轮 | `R#` | 一个功能 / 加固 / 清偿轮。**全局单一序列、连续、不复用**，现至 R94 |
 | review 轮 | 第 N 轮 review（清单 `REVIEW-RN.md`） | 一次 code review。N 与工作轮编号无关，**不写成 `R#`**——`R7` 永远指工作轮"硬解 D3D11VA" |
 | 审查批次 | 第七轮 批次 1 / 2 / 3 | review 内部的推进批次；与规划批次的"第 N 批"不是同一层 |
 | 条目 | `#N`（清单内） | **条数与级别都按表格行计**：任何汇总数都必须能由逐条标签加总得出 |
@@ -1060,7 +1098,7 @@
 | 第七轮 review | 2026-10-23 | 新发现 32 条：批次 1 修 13 条（8 P1 + 5 P2）、批次 2 修 8 条 P2，余 11 条连同前轮转列 5 行共 16 行挂账 → R92 / R93 全部处置 | [REVIEW-R7](REVIEW-R7.md) |
 | 第八轮 review | 2026-11-07 | 27 条（2 P0 + 6 P1 + 10 P2 + 9 P3），全部当轮修复 | [REVIEW-R8](REVIEW-R8.md) |
 
-#### 清偿与加固轮（第十一批）
+#### 清偿与加固轮（第十一批 ~ 第十二批）
 
 | 轮次 | 日期 | 规模 | 清单 |
 |---|---|---|---|
@@ -1068,6 +1106,7 @@
 | R91 门禁加固 | 2026-12-18 | 2 项门禁：`wp-color-tests`（无 GPU 回归网）+ `check-ledger.ps1`；测试套件 7 → 8 | 本文件 §R91 |
 | R92 内核挂账清偿 | 2026-12-18 | 第七轮内核表 8 条（7 条实测清偿 + 1 条补偿待环录）；新增 `wp-timeline-tests` 9 项，套件 8 → 9 | 本文件 §R92 / [REVIEW-R7](REVIEW-R7.md) 批次 3 |
 | R93 桥接 / UI 挂账清偿 | 2026-12-18 | 第七轮桥接 5 + UI 3（15 条代码清偿 + 1 条复核不成立）；package 纯逻辑 11 项进 CI | 本文件 §R93 / [REVIEW-R7](REVIEW-R7.md) 批次 4 |
+| R94 异步子进程与单实例转发加固 | 2026-12-22 | 开项 2 条：O-07（9 处 `QProcess` 经 `wp::watchProcess` 接 `errorOccurred`）+ O-06（单实例转发校验窗口级 AppUserModelID + 等窗口 / 回执重发）；新增 `wp-process-tests`，套件 9 → 10 | 本文件 §R94 |
 
 > 第四轮为"全量复核"，第五~八轮为增量 review。R91~R93 是 review 之后的加固与清偿轮，
 > 不新开 REVIEW 文档，明细落在本文件与 `REVIEW-R7` 批次 3/4。
@@ -1116,3 +1155,4 @@
 | 第十一批 | R91 门禁加固 | 把第八轮的教训做成门禁：HDR 传递函数回归网 `wp-color-tests`（无 GPU 也能跑）+ 文档台账守卫 `check-ledger.ps1` | 未发版 | ✅ |
 | 第十一批 | R92 内核挂账清偿 | 第七轮内核表 8 条：片尾 drain / `.ts` 时间轴归一化 / seek 打断阻塞读 / A-B 与状态字段原子化 / EOF 世代 / 黑帧预扫进程回收 / 音频时钟扣在途延迟；新增 `wp-timeline-tests`（9 项，套件 8→9）· [批次 3](REVIEW-R7.md) | 未发版 | ✅ |
 | 第十一批 | R93 桥接 / UI 挂账清偿 | 第七轮桥接 5 + UI 3：内外字幕判据 / 双语样式即时重建 / 暂停调参 uniform / Danmaku 退出期 UAF / 损坏媒体库备份 / 章节·统计·EQ·星标绑定刷新 / 打包 `-Version` 与测试真跑实现 · [批次 4](REVIEW-R7.md) | 未发版 | ✅ |
+| 第十二批 | R94 异步子进程与单实例转发加固 | 开项清偿：O-07 9 处异步 `QProcess` 经 `wp::watchProcess` 接 `errorOccurred` / O-06 单实例转发校验窗口级 AppUserModelID + 等窗口与回执重发；新增 `wp-process-tests`（套件 9→10） | 未发版 | ✅ |
