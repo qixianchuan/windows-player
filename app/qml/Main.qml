@@ -1502,6 +1502,8 @@ Shortcut { sequence: root.hk.seekBack5 !== undefined ? root.hk.seekBack5 : "Left
     Connections {
         target: controller
         function onAnimationExported(msg) { resumeTip.show(msg) }
+        // R95（O-10）：流拷贝片段导出改为后台线程执行，完成后经 clipExported 通知
+        function onClipExported(msg) { resumeTip.show(msg) }
         // R82：换片恢复旋转记忆——stateChanged 在 open 时发射，但暂停/播放也发；
         // 用 rotLoadedFor 检测路径变化，只有真换片才覆写 videoRot（不干扰手势中间态）
         function onStateChanged() {
@@ -2625,14 +2627,8 @@ Shortcut { sequence: root.hk.seekBack5 !== undefined ? root.hk.seekBack5 : "Left
                         }
                     }
                 }
-                Label {
-                    text: listView.filterApplied === ""
-                          ? qsTr("播放列表 (%1)").arg(controller.playlist.length)
-                          : qsTr("播放列表 %1/%2").arg(listView.filtered.length).arg(controller.playlist.length)
-                    color: Theme.text
-                    font.bold: true
-                }
-
+                // R95（O-42）：此处原有第二个「播放列表 (N)」标题（与顶部标题重复，
+                // 第五轮挂账的"抽屉双标题"）。标题只保留顶部那一份，过滤框自带占位提示。
                 // R80：播放列表过滤输入——300ms 防抖后才改 filterApplied（输入过程不重排）；
                 // 空串 = 不过滤
                 TextField {

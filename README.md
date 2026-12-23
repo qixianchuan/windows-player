@@ -2,10 +2,10 @@
 
 Windows 本地视频播放器，**C++20 + Qt(QML) + FFmpeg 自研内核**，学习优先项目——解码、音视频同步、渲染、多线程全部自己写，Qt 只做界面层。
 
-> 当前状态：**1.7.2 已发布（2026-10-05）· 第十二批 R94 已收官（2026-12-22）· 主干领先 70 条修复 + 3 项门禁，未发版** · Qt 6.8.3 · 10 套单元测试 · 0 失败
+> 当前状态：**1.7.2 已发布（2026-10-05）· 第十二批 R95 已收官（2026-12-22）· 主干领先 78 条修复 + 5 项门禁，未发版** · Qt 6.8.3 · 12 套单元测试 · 0 失败
 
 **当前版本 1.7.2**（2026-10-05 发布，第五轮 review 修复版）。此后的第六~八轮 review 与清偿轮
-R90~R94 都已进主干、**尚未发版**——现在处在哪个阶段、下一步做什么见下方[路线图](#路线图)；
+R90~R95 都已进主干、**尚未发版**——现在处在哪个阶段、下一步做什么见下方[路线图](#路线图)；
 还没关闭的条目只见 [docs/OPEN-ITEMS.md](docs/OPEN-ITEMS.md)（挂账唯一来源）。功能清单见
 [CHANGELOG](CHANGELOG.md)，最新一份 REVIEW 清单见 [docs/REVIEW-R8.md](docs/REVIEW-R8.md)，
 轮次编号口径见 [docs/PLAN.md](docs/PLAN.md) §7。
@@ -52,7 +52,7 @@ build\Release\player-app.exe "D:\video\某片.mkv"
 # 一次性安装提交门禁（装完每次 commit 自动跑上面这条）
 powershell -ExecutionPolicy Bypass -File scripts\install-hooks.ps1
 
-# 提交前自查（约 1 分钟：环境体检 + 台账守卫 + 编译 + 10 个单元测试）
+# 提交前自查（约 1 分钟：环境体检 + 台账守卫 + 编译 + 12 个单元测试）
 powershell -ExecutionPolicy Bypass -File scripts\ci-check.ps1 -Fast
 
 # 完整门禁（追加打包校验 + 便携包多场景冒烟）
@@ -75,10 +75,19 @@ powershell -ExecutionPolicy Bypass -File scripts\ci-check.ps1
 
 **阶段**：内核与界面（M0~M5）→ 第一~三批 R1~R22 出 1.0.0 → 第四~十批 R23~R89 出 1.1.0~1.7.0 →
 第四、五轮 review 出 1.7.1、1.7.2（[第五轮清单](docs/REVIEW-R5.md)），以上都已发版。现在处在 **review 收尾期**：第六~八轮 review
-的修复与清偿轮 R90~R94 已全部进主干，只差发版。
+的修复与清偿轮 R90~R95 已全部进主干，只差发版。
 
 **当前批次**（第十二批，R94 起，2026-12-22 开工；逐轮明细见 [PLAN.md §7](docs/PLAN.md)）：
 
+- **R95 第五轮挂账清零**：**O-01** 全局热键随 `settings.json` 落盘并在窗口就绪 / 导入设置后
+  重注册；**O-02** 改键冲突检测改查「其他 action 生效键位（含默认值）+ 固定快捷键」；
+  **O-03** `writeJson` / `writeBookmarks` / `MediaLibrary::save` 改 `QSaveFile` 原子替换；
+  **O-04** FFmpeg 测试目标包进 `TARGET ffmpeg::ffmpeg`、windeployqt 按配置选 `--debug/--release`；
+  **O-05** 安装器快捷方式写 `AppUserModelID`、`ensureShortcut` 不再在全机安装时自装第二份；
+  **O-10** 片段流拷贝入点 seek 失败如实报错 + 清残缺输出，导出改 `QtConcurrent` 后台执行；
+  **O-11** 长声道布局描述按需扩容不截断；**O-42** 删除播放列表抽屉重复的第二个标题。
+  新增 `wp-bridge-tests` / `wp-clip-tests`（套件 10 → 12），`package_checks` 锁
+  `installer.iss` ↔ `main.cpp` 的 AppID 一致。
 - **R94 异步子进程与单实例转发加固**：**O-07** `PlayerController` 9 处异步 `QProcess` 统一经
   `wp::watchProcess` 接 `errorOccurred`——ffmpeg 起不来（`FailedToStart` 不发 `finished`）时导出 /
   媒体信息 / 黑帧预扫 / 悬停预览不再卡死；**O-06** 单实例转发只认带本应用窗口级
@@ -99,12 +108,11 @@ powershell -ExecutionPolicy Bypass -File scripts\ci-check.ps1
 
 **下一步**（开项账本：[docs/OPEN-ITEMS.md](docs/OPEN-ITEMS.md)；原候选方向见 [PLAN.md §7](docs/PLAN.md)）：
 
-- **未动 5 条**：O-01 / O-02 全局热键持久化与改键冲突检测、O-03 配置写入的非原子窗口、
-  O-04 CMake 测试目标条件、O-05 开始菜单双快捷方式（待真机复现）。
-- **部分 2 条**：O-10 片段导出入点 seek 失败后从文件头拷贝却报"已导出"、且在 GUI 线程同步执行；O-11 音频布局描述截断。
-- **已修·待实测 15 条**：缺的是 GPU、真实音频设备、网络阻塞源、GUI 交互这类自动化给不了的条件，
-  发版前先把本机能验的过一遍。
-- **第十二批后续候选**：章节快捷键并入 R35 键位表、设置页分组导航瘦身、播放列表右键菜单、
+- **未动 0 条 / 部分 0 条**：第五轮 13 条挂账在 R90~R95 清零（12 条已修/关闭 + O-29 待环录校准）。
+- **已修·待实测 17 条**：缺的是 GPU、真实音频设备、网络阻塞源、GUI 交互这类自动化给不了的条件，
+  发版前先把本机能验的过一遍（R95 新增 O-05 安装器真机安装、O-10 GUI 长片段导出不卡界面）。
+- **观察 2 条**：O-40（跨线程信号，复核不成立）、O-41（ffmpeg 外部崩溃后 `finished` 假设待实证）。
+- **后续候选**：章节快捷键并入 R35 键位表、设置页分组导航瘦身、播放列表右键菜单、
   任务栏缩略图按钮、1.8 发布。
 
 **仍待主人**（逐条见 [OPEN-ITEMS §五](docs/OPEN-ITEMS.md)）：
@@ -143,7 +151,7 @@ windows-player/
 ├── src/bridge/             # 桥接层：PlayerController / VideoRhiItem(GPU YUV)
 │                           #   DanmakuClient(弹幕) / MediaLibrary(媒体库) / UpdateChecker
 ├── src/tools/probe.cpp     # 流信息查看工具
-├── tests/                  # 10 套单元测试（core / audio / packet / tempo / srt / ass / danmaku / color / timeline / process）
+├── tests/                  # 12 套单元测试（core / audio / packet / tempo / srt / ass / danmaku / color / timeline / process / bridge / clip）
 ├── scripts/                # ci-check.ps1(门禁) fetch-deps.ps1(依赖) package.ps1(打包) installer.iss(安装包) + soak/泄漏体检 runner
 ├── docs/                   # 本目录：用户手册 / 调试手册 / 踩坑集 / 架构 / 规划 / 开项账本 / soak
 └── third_party/            # FFmpeg / Qt / SDL2 开发包 + 复现用测试素材（不入库）

@@ -6,7 +6,9 @@
 >
 > 最近对齐：2026-12-21（逐条回代码核实，基线 `7a4785c`）；2026-12-22 复核并订正 §五 的汇总口径
 > （基线 `6997c60`，逐条回代码核对无偏差）；2026-12-22 **R94** 清偿 O-06（实测后关闭）与
-> O-07（已修·待实测），其余条目未动。`scripts/check-ledger.ps1`
+> O-07（已修·待实测）；2026-12-22 **R95** 清偿第五轮挂账剩余 8 条（O-01~O-05、O-10、O-11、
+> O-42）：「未动」「部分」两节清零，O-01/O-02/O-03/O-04/O-11/O-42 验证后关闭，
+> O-05/O-10 记「已修·待实测」。`scripts/check-ledger.ps1`
 > 会校验本文件的编号不重复、状态词合法与「标题条数 = 表格行数」。
 >
 > 2026-12-22 注：原先的第 7 项「小节内编号连续」已去掉——条目转列状态（未动 → 已修·待实测 →
@@ -22,24 +24,15 @@
   `已关闭`。
 - **证据列**给的是对齐当天的 `文件:行`，代码漂移后以描述为准。
 
-## 一、未动（5 条）
+## 一、未动（0 条）
 
-| 编号 | 级别 | 来源 | 问题 | 证据（2026-12-21） |
-|---|---|---|---|---|
-| O-01 | P2 | [第五轮](REVIEW-R5.md) 挂账 7 | `globalHotkeys_` 只写内存，不随 `settings.json` 落盘，启动也不重注册 `RegisterHotKey`——全局热键重启即丢 | `PlayerController.cpp:2639` 只 `insert` 后 `saveAllState()`，全文件没有该键的读写 |
-| O-02 | P2 | 第五轮 挂账 8 | `setHotkey` 的冲突检测只查用户键位表 `hotkeys_`，不含固定序列（Ctrl+L/B/P、F1/F4、Alt+方向）→ 可以把某个 action 绑到固定键上而被静默遮蔽 | `PlayerController.cpp:2541-2548` |
-| O-03 | P3 | 第五轮 挂账 11 | `writeJson` / `writeBookmarks` / `MediaLibrary::save` 都是先 `remove` 再 `rename`，两步之间崩溃会丢掉整个文件；应改 `QSaveFile` 或 `MoveFileExW(REPLACE_EXISTING)` | `PlayerController.cpp:58-59`、`:825-826`；`MediaLibrary.cpp:182-183` |
-| O-04 | P3 | 第五轮 挂账 12 | `wp-packet-tests` / `wp-tempo-tests` 没包进 `TARGET ffmpeg::ffmpeg` 条件（无 FFmpeg 的环境配置期就失败）；`windeployqt` 写死 `--release` | `CMakeLists.txt:304`、`:315`、`:237` |
-| O-05 | P3 | 第五轮 挂账 13 | 开始菜单"双快捷方式"：安装器建的快捷方式不带 AppUserModelID（第六轮定位的根因）。读码看 `ensureShortcut()` 是对同一路径删了重建、不会留下第二份——**现象本身需真机复现后再定修法** | `installer.iss:37`；`main.cpp:455-470` |
+（无）
 
-## 二、部分（2 条）
+## 二、部分（0 条）
 
-| 编号 | 级别 | 来源 | 已修 | 仍开 |
-|---|---|---|---|---|
-| O-10 | P2 | 第五轮 挂账 9 | 写包 / 写尾失败已如实报错（第四轮批次 1，`be237ca`） | ① 入点 seek 失败只打一行日志就**从文件头拷到出点**，产物内容不对却提示"已导出"（`ClipExporter.cpp:80-83`）；② 流拷贝导出在 GUI 线程同步执行，长片段会卡界面（`PlayerController.cpp:978`） |
-| O-11 | P3 | 第五轮 挂账 10 | `tempo <= 0` 死循环已修（第六轮 #3，`wp-tempo-tests`） | `av_channel_layout_describe` 写进 64 字节缓冲且不查返回值，超长布局描述被静默截断（`AudioTempo.cpp:60-61`） |
+（无）
 
-## 三、已修·待实测（15 条）
+## 三、已修·待实测（17 条）
 
 代码已改、门禁全绿，但缺一类自动化给不了的条件（GPU / 真实设备 / 网络阻塞 / GUI 交互）。
 **在这张表里的条目不算"已验证"**。
@@ -61,18 +54,19 @@
 | O-32 | 第七轮 U1 / U2 | R93 | 章节 / 统计 / EQ / 星标 / 键位标签的绑定刷新 | GUI 交互逐项确认 |
 | O-33 | 第七轮 B5（后半） | R93 | 损坏 `library.json` 先备份 `.corrupt` | 真实损坏样本走一遍恢复 |
 | O-07 | 2026-12-21 对齐入账（[PITFALLS §14.3](PITFALLS.md)） | R94 | 9 处异步 `QProcess` 经 `wp::watchProcess`（`src/bridge/ProcessWatch.h`）接 `errorOccurred`：`FailedToStart` 以 `failedStart=true` 回调恰好一次——导出 / 连拍 / 离线包出明确失败提示，媒体信息落空占位并推进代数，黑帧预扫 head 直接收尾、tail 不写缓存，预览清空队列并摘 pending；新增 `wp-process-tests` 用真 QProcess 验「回调恰好一次」 | 把 `ffmpeg.exe` 临时改名后走一遍动图 / 精确导出、连拍、崩溃包、悬停预览、黑帧预扫的 GUI 入口，确认失败提示取代「…中」 |
+| O-05 | 第五轮 挂账 13（第六轮定位根因） | R95 | `scripts/installer.iss` 两条 `[Icons]`（开始菜单 / 桌面）写 `AppUserModelID: "Qixianchuan.WindowsPlayer"`（与 `main.cpp` `JumpList::kAppId` 同值）；`ensureShortcut()` 先查当前用户开始菜单，再查全机开始菜单（`CSIDL_COMMON_PROGRAMS`）：全机已有带正确 AppID 的快捷方式就收工，旧版全机快捷方式就地补写 AppID，无权限则不再自装第二份（避免管理员安装时出现「双快捷方式」）；`package_checks.tests.ps1` 加断言锁 `installer.iss` ↔ `main.cpp` AppID 一致 | 用新安装器在真机装一次（管理员 / 非管理员各一）：开始菜单只有一份快捷方式、`.lnk` 带 AppUserModelID、任务栏跳列表分类正常 |
+| O-10 | 第五轮 挂账 9 | R95 | ① `ClipExporter.cpp`：入点 seek 失败不再从文件头拷——关输出、删空文件、报「跳转到入点失败」；入点为负 / 超出时长（`avformat_seek_file` 对超界会 clamp 成功）在 seek 前拒绝；写尾 / 写包失败与 0 包也清残缺产物。② `PlayerController::clipExport()` 改 `QtConcurrent::run` + `QFutureWatcher` 后台流拷贝（`clipExporting_` 防重入），完成后经新信号 `clipExported` 通知 QML `resumeTip`；新增 `wp-clip-tests`（9 项） | GUI 里标记长片段导出，确认导出期间界面不卡、完成提示「已导出 / 导出失败」出现 |
 
-## 四、观察（3 条）
+## 四、观察（2 条）
 
 | 编号 | 来源 | 内容 | 为什么是"观察" |
 |---|---|---|---|
 | O-40 | 第七轮 B4 | 解码线程 emit 的 `frameSizeChanged` 等信号驱动 QML 改几何 | 复核不成立：跨线程信号自动排队、getter 读 atomic。留作长跑观察 |
 | O-41 | 第六轮 新发现 | `MediaLibrary` 对 ffmpeg 外部崩溃的假设（`crashed` 之后仍发 `finished`） | Qt 文档口径下成立、代码也如此假设（`MediaLibrary.cpp:63`），但没用故意崩溃的 ffmpeg 实证过 |
-| O-42 | 第五轮 挂账 13 | 播放列表"抽屉双标题" | 当时未记细节；读第五轮当时与现在的 QML，两个抽屉各只有一个标题 Label，未能定位。需复现或撤销 |
 
 ## 五、发版
 
-- **1.7.2（2026-10-05）之后进主干但未发版**：主干领先 **70 条修复 + 3 项门禁**。账目：
+- **1.7.2（2026-10-05）之后进主干但未发版**：主干领先 **78 条修复 + 5 项门禁**。账目：
   - 第六~八轮 review 登记 **71 条**（第六轮 12 = 8 项 + 4 条新发现；第七轮 32；第八轮 27）——
     第八轮 #14 就是第六轮新发现里的 `std::stoi`，**去重 70 条 = 已修 68 + 仍开 1 + 复核不成立 1**：
     - 已修 **68**：第六轮 11（8 项 + 3 条新发现，其中 O-06 由 R94 清偿）、第七轮 31
@@ -80,17 +74,27 @@
     - 仍开 **1**：O-41（观察）；
     - 复核不成立 **1**：第七轮 B4（记在 O-40 观察）。
   - 第七轮挂账由 R92 / R93 清偿（含从第五 / 六轮转列的 5 行与 B5 前半，归属原轮、不重复计）。
-  - R90 的 1 条修复（第五轮挂账 2）+ **R94 的 1 条修复（O-07，对齐入账的那条）**。
-  - 合计 68 + 1 + 1 = **70 条修复**（2026-12-22 复核：此前写的 71 / 72 把仍开与复核不成立的 3 条
-    也算成了修复，且第八轮 #14 与第六轮重复计了一次；R94 清偿 O-06 后「仍开」由 2 变 1）。
-  - 门禁 **3 项**：R91 的 `wp-color-tests`、`check-ledger.ps1` + R94 的 `wp-process-tests`。
+  - R90 的 1 条修复（第五轮挂账 2）+ R94 的 1 条修复（O-07，对齐入账的那条）
+    + **R95 的 8 条修复**（第五轮挂账剩余清零：O-01~O-05 五条未动 + O-10 / O-11 两条「部分」残余
+    + O-42 抽屉双标题——删掉实测确有其题的第二个 Label）。
+  - 合计 68 + 1 + 1 + 8 = **78 条修复**（2026-12-22 R95 复核：第五轮 13 条挂账至此全部有处置——
+    12 条已修/关闭 + O-29 补偿后待环录校准仍在「已修·待实测」）。
+  - 门禁 **5 项**：R91 的 `wp-color-tests`、`check-ledger.ps1` + R94 的 `wp-process-tests`
+    + R95 的 `wp-bridge-tests`（O-02 热键冲突 / O-03 原子写回归网）、`wp-clip-tests`（O-10 片段导出回归网）；
+    另在既有 `package_checks.tests.ps1` 里加了一条「installer.iss 快捷方式 AppUserModelID == main.cpp kAppId」断言。
 - 发 1.7.3 还是直接 1.8.0 由所有者拍板；发版前建议先把 §三里本机条件能验的条目过一遍。
 
-## 已关闭（1 条）
+## 已关闭（7 条）
 
 | 编号 | 关闭轮次 | 验证方式 |
 |---|---|---|
 | O-06 | R94 | 实测双进程：首实例载入 `t3.mp4` 运行中，二实例 600ms 后携 `t1.mp4` 启动 → 二实例 exit 0（无「未找到 / 未确认接收」日志），首实例日志 `[single] 收到转发文件 1 个: third_party\testmedia\t1.mp4`——等窗口与回执重发两条新路径都实际走过；窗口身份校验由 `isOwnMainWindow`（窗口级 AppID / 同 exe 兜底）承担 |
+| O-01 | R95 | 临时把 `settings.json` 的 `globalHotkeys` 写成 `{"pause":"Ctrl+Alt+F10"}` 启动 `player-app`（`WP_QUIT_AFTER=4`）：stderr 打 `[hotkey] 已恢复全局热键 action=pause key=Ctrl+Alt+F10`，退出后重读 `settings.json` 该键仍在；`reapplyGlobalHotkeys()` 在 `setHotkeyWindow` 与 `loadState` 末尾调用（导入设置后立即重注册），注销补 `bumpHotkeyVersion()` |
+| O-02 | R95 | `wp-bridge-tests` 18 项：撞其他 action 默认键位（pause→F 撞 fullscreen）、用户改键后的生效键位（mute→J）、固定快捷键（Ctrl+L/B/P、F1/F4、Alt+Left/Right、Esc）均判冲突；自身原键 / 空串恢复默认 / 未占用键放行；`setHotkey` 改走 `wp::hotkeyConflict` |
+| O-03 | R95 | `wp::writeJsonFile`（`QSaveFile`）替换 `writeJson` / `writeBookmarks` / `MediaLibrary::save` 的 remove+rename；`wp-bridge-tests` 覆盖写读回环、覆盖已有文件、无 `.tmp` 残留、目标为目录时失败且不改动 |
+| O-04 | R95 | `-DFFMPEG_ROOT=C:/no_such_ffmpeg` 全新临时目录配置 exit 0（输出 `FFmpeg 缺失，跳过 player-app`），`wp-packet-tests` / `wp-tempo-tests` 已包进 `if(TARGET ffmpeg::ffmpeg)`；windeployqt 改 `$<IF:$<CONFIG:Debug>,--debug,--release>`，Release 构建通过 |
+| O-11 | R95 | `describeChannelLayout` 两段式取所需长度并按需扩容；`wp-tempo-tests` 用 8 声道自定义名布局（`need=117 > 64`）验证完整描述（len=116）且可被 `av_channel_layout_from_string` 还原；`abuffer` / `aformat` 两处参数改动态 `std::string` 不再截断 |
+| O-42 | R95 | 实测 `Main.qml` 的 `playlistDrawer` 确有第二个「播放列表 (N)」标题 Label（与顶部带清空按钮的标题重复）；删除该 Label 只留顶部一份，过滤框保留占位提示；QML 资源编译 + 启动通过 |
 
 本文件建立之前的清偿不在此逐条补录，对账口径如下：
 

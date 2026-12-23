@@ -1,5 +1,6 @@
 #include "AudioTempo.h"
 
+#include <libavutil/error.h>
 #include <libavutil/opt.h>
 
 #include <cstdio>
@@ -37,6 +38,34 @@ std::string tempo_chain(float tempo)
 
 } // namespace
 
+bool describeChannelLayout(const AVChannelLayout& ch_layout, std::string* out,
+                           std::string* err)
+{
+    if (!out) {
+        if (err) *err = "describeChannelLayout: out 为空";
+        return false;
+    }
+    char small[64];
+    const int need = av_channel_layout_describe(&ch_layout, small, sizeof(small));
+    if (need < 0) {
+        if (err) *err = "通道布局描述失败: " + ferr(need);
+        return false;
+    }
+    // 返回值是容纳输出串所需字节数（含结尾 '\0'）；> buf_size 说明被截断
+    if ((size_t)need <= sizeof(small)) {
+        out->assign(small);
+        return true;
+    }
+    std::string big((size_t)need, '\0');
+    const int got = av_channel_layout_describe(&ch_layout, big.data(), big.size());
+    if (got < 0 || (size_t)got > big.size()) {
+        if (err) *err = "通道布局描述失败: " + ferr(got < 0 ? got : AVERROR(EINVAL));
+        return false;
+    }
+    out->assign(big.c_str()); // 去掉尾随 '\0'
+    return true;
+}
+
 bool AudioTempo::init(int in_rate, int out_rate, const AVChannelLayout& ch_layout,
                       AVSampleFormat in_fmt, float tempo, Resampler resampler, double precision,
                       std::string* err, const std::string& preFilters)
@@ -57,19 +86,27 @@ bool AudioTempo::init(int in_rate, int out_rate, const AVChannelLayout& ch_layou
     if (!graph_)
         return fail("avfilter_graph_alloc 失败");
 
-    char layout_desc[64];
-    av_channel_layout_describe(&ch_layout, layout_desc, sizeof(layout_desc));
-    char args[256];
-    snprintf(args, sizeof(args),
-             "time_base=1/%d:sample_rate=%d:sample_fmt=%s:channel_layout=%s",
-             in_rate, in_rate, av_get_sample_fmt_name(in_fmt), layout_desc);
+    // R95（O-11）：布局描述按需扩容（不再 64 字节截断）；后面 abuffer/aformat 两处参数
+    // 也改成不限长的 std::string，避免第二个定长缓冲（原 256/128 字节）再截一次
+    std::string layout_desc;
+    std::string desc_err;
+    if (!describeChannelLayout(ch_layout, &layout_desc, &desc_err))
+        return fail(desc_err);
+    const char* fmt_name = av_get_sample_fmt_name(in_fmt);
+    if (!fmt_name)
+        return fail("未知采样格式");
+    const std::string args =
+        "time_base=1/" + std::to_string(in_rate)
+        + ":sample_rate=" + std::to_string(in_rate)
+        + ":sample_fmt=" + fmt_name
+        + ":channel_layout=" + layout_desc;
 
     const AVFilter* fabuffer = avfilter_get_by_name("abuffer");
     const AVFilter* fabuffersink = avfilter_get_by_name("abuffersink");
     if (!fabuffer || !fabuffersink)
         return fail("找不到 abuffer/abuffersink 滤镜");
 
-    int ret = avfilter_graph_create_filter(&src_, fabuffer, "src", args, nullptr, graph_);
+    int ret = avfilter_graph_create_filter(&src_, fabuffer, "src", args.c_str(), nullptr, graph_);
     if (ret < 0)
         return fail("abuffer 创建失败: " + ferr(ret));
     ret = avfilter_graph_create_filter(&sink_, fabuffersink, "sink", nullptr, nullptr, graph_);
@@ -154,11 +191,10 @@ bool AudioTempo::init(int in_rate, int out_rate, const AVChannelLayout& ch_layou
 
     // 输出统一为 S16 交错；采样率为 out_rate（== in_rate 时即"不改采样率 → 音调不变"）
     const AVFilter* faformat = avfilter_get_by_name("aformat");
-    char s16args[128];
-    snprintf(s16args, sizeof(s16args), "sample_fmts=s16:sample_rates=%d:channel_layouts=%s",
-             out_rate, layout_desc);
+    const std::string s16args = "sample_fmts=s16:sample_rates=" + std::to_string(out_rate)
+        + ":channel_layouts=" + layout_desc;
     AVFilterContext* fmt_f = nullptr;
-    ret = avfilter_graph_create_filter(&fmt_f, faformat, "fmt", s16args, nullptr, graph_);
+    ret = avfilter_graph_create_filter(&fmt_f, faformat, "fmt", s16args.c_str(), nullptr, graph_);
     if (ret < 0)
         return fail("aformat 创建失败: " + ferr(ret));
     if (avfilter_link(prev, 0, fmt_f, 0) < 0 || avfilter_link(fmt_f, 0, sink_, 0) < 0)

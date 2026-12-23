@@ -49,6 +49,15 @@ Assert ($pre -match [regex]::Escape("#define DistDir `"$root\dist-portable`"")) 
 Assert ($pre -match [regex]::Escape("OutputDir=`"$root\dist`"")) "OutputDir 被替换为绝对路径"
 Assert (-not ($pre -match '__APP_VERSION__|__DIST_DIR__')) "不再残留 __ 占位符"
 Assert (-not ($pre -match '(?m)^OutputDir=\.\.\\dist\b')) "不再残留相对 OutputDir=..\dist"
+# R95（O-05）：安装器快捷方式必须带 AppUserModelID，且与 main.cpp 的 JumpList::kAppId 一字不差
+$mainCpp = Get-Content (Join-Path $PSScriptRoot "..\..\app\main.cpp") -Raw -Encoding UTF8
+$mId = [regex]::Match($mainCpp, 'kAppId\[\]\s*=\s*L"([^"]+)"')
+$appId = if ($mId.Success) { $mId.Groups[1].Value } else { "" }
+Assert ($appId -ne "") "main.cpp 可解析 JumpList::kAppId（$appId）"
+$iconLines = @($pre -split "`r?`n" | Where-Object { $_ -match '^\s*Name:' -and $_ -match 'player-app\.exe' })
+Assert ($iconLines.Count -ge 2) "installer.iss 至少 2 条 exe 快捷方式（开始菜单 / 桌面）"
+$badIcons = @($iconLines | Where-Object { $_ -notmatch [regex]::Escape("AppUserModelID: `"$appId`"") })
+Assert ($badIcons.Count -eq 0) "每条快捷方式都带 AppUserModelID = $appId（与 main.cpp 一致）"
 
 Write-Host ""
 Write-Host "=== 3) 版本号解析（显式覆盖 / CMake / Cache / 兜底）==="

@@ -1,4 +1,5 @@
 #include "MediaLibrary.h"
+#include "JsonFile.h" // R95（O-03）：QSaveFile 原子落盘
 
 #include <QDir>
 #include <QDebug>
@@ -166,21 +167,10 @@ void MediaLibrary::save()
     QJsonObject root;
     root.insert("lastDir", lastDir_);
     root.insert("entries", arr);
-    // 原子写：先写临时文件再替换。直接 Truncate 开主文件写一半崩溃会把库变成半截 JSON
+    // 原子写：R95（O-03）改用 wp::writeJsonFile（QSaveFile）——旧实现 remove+rename
+    // 两步之间崩溃会把整个媒体库丢掉；QSaveFile 在 commit() 才替换目标文件
     const QString path = dataDir().filePath("library.json");
-    const QString tmp = path + QStringLiteral(".tmp");
-    {
-        QFile t(tmp);
-        if (!t.open(QIODevice::WriteOnly | QIODevice::Truncate))
-            return;
-        if (t.write(QJsonDocument(root).toJson()) < 0 || !t.flush()) {
-            t.close();
-            QFile::remove(tmp);
-            return; // 写失败必须放弃：下面的 remove+rename 会把原库替换成不存在的文件
-        }
-    }
-    QFile::remove(path); // Windows 上 rename 不覆盖已存在文件，先删目标
-    QFile::rename(tmp, path);
+    wp::writeJsonFile(path, root);
 }
 
 void MediaLibrary::setLastDir(const QString& d)

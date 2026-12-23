@@ -76,7 +76,7 @@ endif()
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/qt/6.8.3/msvc2022_64")
     list(APPEND CMAKE_PREFIX_PATH "${CMAKE_CURRENT_SOURCE_DIR}/third_party/qt/6.8.3/msvc2022_64")
 endif()
-find_package(Qt6 QUIET COMPONENTS Quick QuickControls2 ShaderTools Network)
+find_package(Qt6 QUIET COMPONENTS Quick QuickControls2 ShaderTools Network Concurrent)
 # 需同时具备 Qt 与 FFmpeg：ffmpeg::ffmpeg IMPORTED 目标只在 HAVE_FFMPEG 时定义，
 # 若仅有 Qt 而无 FFmpeg 就进入本块，会在下方 target_link_libraries 引用不到 ffmpeg::ffmpeg → 配置期硬报错
 if(Qt6_FOUND AND HAVE_FFMPEG)
@@ -194,7 +194,7 @@ if(Qt6_FOUND AND HAVE_FFMPEG)
     endif()
     # QuickControls2：main.cpp 用 QQuickStyle::setStyle("Fusion")——默认的 native
     # 风格（Win11）不支持 background 定制，控制栏/进度条的自定义底色会被丢弃
-    target_link_libraries(player-app PRIVATE Qt6::Quick Qt6::QuickPrivate Qt6::QuickControls2 Qt6::Network ffmpeg::ffmpeg)
+    target_link_libraries(player-app PRIVATE Qt6::Quick Qt6::QuickPrivate Qt6::QuickControls2 Qt6::Network Qt6::Concurrent ffmpeg::ffmpeg)
     if(HAVE_LIBASS)
         target_link_libraries(player-app PRIVATE libass::libass)
         target_compile_definitions(player-app PRIVATE HAVE_LIBASS=1)
@@ -234,7 +234,9 @@ if(Qt6_FOUND AND HAVE_FFMPEG)
     if(EXISTS "${_windeployqt}")
         add_custom_command(TARGET player-app POST_BUILD
             COMMAND ${_windeployqt}
-                    --release
+                    # R95（O-04）：原先写死 --release，Debug 构建会部署 Release 版 Qt DLL
+                    # （与 Debug CRT 不匹配）。按当前配置选 --debug / --release
+                    $<IF:$<CONFIG:Debug>,--debug,--release>
                     --no-translations
                     --qmldir "${CMAKE_CURRENT_SOURCE_DIR}/app/qml"
                     --dir "$<TARGET_FILE_DIR:player-app>"
@@ -300,29 +302,47 @@ target_include_directories(wp-audio-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/s
 target_compile_options(wp-audio-tests PRIVATE /utf-8)
 
 # ---------- wp-packet-tests：PacketQueue 单测（R41）——零 Qt 依赖，仅 FFmpeg 头 ----------
-# 覆盖 R22 评审修复的世代计数语义（flush 唤醒阻塞生产者丢弃旧包）
-add_executable(wp-packet-tests EXCLUDE_FROM_ALL
-    tests/test_packet_queue.cpp
-)
-target_include_directories(wp-packet-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_compile_options(wp-packet-tests PRIVATE /utf-8)
-target_link_libraries(wp-packet-tests PRIVATE ffmpeg::ffmpeg)
+# 覆盖 R22 评审修复的世代计数语义（flush 唤醒阻塞生产者丢弃旧包）。
+# R95（O-04）：必须包在 TARGET ffmpeg::ffmpeg 内——无 FFmpeg 环境该 imported target
+# 不定义，直接 target_link_libraries 会让配置期硬失败
+if(TARGET ffmpeg::ffmpeg)
+    add_executable(wp-packet-tests EXCLUDE_FROM_ALL
+        tests/test_packet_queue.cpp
+    )
+    target_include_directories(wp-packet-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_compile_options(wp-packet-tests PRIVATE /utf-8)
+    target_link_libraries(wp-packet-tests PRIVATE ffmpeg::ffmpeg)
 
-# ---------- wp-tempo-tests：AudioTempo 公开 API 输入域单测（第六轮 review）——仅 FFmpeg 头/库 ----------
-# 被测的是 init() 对 tempo<=0 的防御（tempo=0 会让 tempo_chain 的 while(s<0.5) 死循环）。
-# 该断言在 init 入口、任何 FFmpeg 运行时调用之前返回，故测试不依赖声卡/滤镜图。
-# 运行时需 FFmpeg DLL 在 PATH（import 库链接期需要），与 wp-packet-tests 同口径
-add_executable(wp-tempo-tests EXCLUDE_FROM_ALL
-    tests/test_audio_tempo.cpp
-    src/core/AudioTempo.cpp
-    src/core/AudioConfig.cpp # init() 内部调 clampPrecision/needsResample
-)
-target_include_directories(wp-tempo-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_compile_options(wp-tempo-tests PRIVATE /utf-8)
-# FFmpeg 头在 MSVC C++ 下需要显式开 C 常量宏（与 player-app:146 同口径）；
-# wp-packet-tests 未触发是因为其头链未包含做此断言的 common.h 路径
-target_compile_definitions(wp-tempo-tests PRIVATE __STDC_CONSTANT_MACROS __STDC_LIMIT_MACROS)
-target_link_libraries(wp-tempo-tests PRIVATE ffmpeg::ffmpeg)
+    # ---------- wp-tempo-tests：AudioTempo 公开 API 输入域单测（第六轮 review / R95 O-11）—— 仅 FFmpeg 头/库 ----------
+    # 被测：init() 对 tempo<=0 的防御（tempo=0 会让 tempo_chain 的 while(s<0.5) 死循环）；
+    # R95 起加测 describeChannelLayout 对超长自定义声道布局不截断（旧 64 字节缓冲会截断）。
+    # 运行时需 FFmpeg DLL 在 PATH（import 库链接期需要），与 wp-packet-tests 同口径
+    add_executable(wp-tempo-tests EXCLUDE_FROM_ALL
+        tests/test_audio_tempo.cpp
+        src/core/AudioTempo.cpp
+        src/core/AudioConfig.cpp # init() 内部调 clampPrecision/needsResample
+    )
+    target_include_directories(wp-tempo-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_compile_options(wp-tempo-tests PRIVATE /utf-8)
+    # FFmpeg 头在 MSVC C++ 下需要显式开 C 常量宏（与 player-app:146 同口径）；
+    # wp-packet-tests 未触发是因为其头链未包含做此断言的 common.h 路径
+    target_compile_definitions(wp-tempo-tests PRIVATE __STDC_CONSTANT_MACROS __STDC_LIMIT_MACROS)
+    target_link_libraries(wp-tempo-tests PRIVATE ffmpeg::ffmpeg)
+
+    # ---------- wp-clip-tests：ClipExporter 流拷贝导出单测（R95 / O-10）—— 仅 FFmpeg ----------
+    # 覆盖：区间非法 / 输入不存在 / 真实 t3.mp4 导出（0→2s 与带 seek 的 1→2s）/ 入点越界
+    # 报错且不留残缺输出文件（旧实现 seek 失败会从文件头拷并提示"已导出"）。
+    add_executable(wp-clip-tests EXCLUDE_FROM_ALL
+        tests/test_clip_export.cpp
+        src/core/ClipExporter.cpp
+    )
+    target_include_directories(wp-clip-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_compile_options(wp-clip-tests PRIVATE /utf-8)
+    target_compile_definitions(wp-clip-tests PRIVATE
+        __STDC_CONSTANT_MACROS __STDC_LIMIT_MACROS
+        WP_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+    target_link_libraries(wp-clip-tests PRIVATE ffmpeg::ffmpeg)
+endif()
 
 # ---------- wp-srt-tests：SRT 解析单测（R3）——零依赖，无需 SDL2/FFmpeg/Qt ----------
 add_executable(wp-srt-tests EXCLUDE_FROM_ALL
@@ -372,4 +392,16 @@ if(TARGET Qt6::Core)
     target_include_directories(wp-process-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_compile_options(wp-process-tests PRIVATE /utf-8)
     target_link_libraries(wp-process-tests PRIVATE Qt6::Core)
+endif()
+
+# ---------- wp-bridge-tests：桥接层纯逻辑单测（R95 / O-02 + O-03）—— 依赖 Qt6::Core ----------
+# 覆盖：HotkeyRules 冲突检测（其他 action 默认键位 / 用户改键 / 固定快捷键 / 自身允许）+
+# JsonFile 原子写（写读回环、覆盖、失败不破坏原文件）。纯 QtCore，不需窗口/设备。
+if(TARGET Qt6::Core)
+    add_executable(wp-bridge-tests EXCLUDE_FROM_ALL
+        tests/test_bridge.cpp
+    )
+    target_include_directories(wp-bridge-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_compile_options(wp-bridge-tests PRIVATE /utf-8)
+    target_link_libraries(wp-bridge-tests PRIVATE Qt6::Core)
 endif()

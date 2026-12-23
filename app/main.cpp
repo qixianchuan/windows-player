@@ -450,31 +450,15 @@ public:
         return out;
     }
 
-    // 跳列表要求 AppID 关联到一个"已安装"的快捷方式（.lnk 内写入相同 AppID），
-    // 否则 AppendCategory 报 E_ACCESSDENIED。便携版首次启动时自装到用户开始菜单
-    static void ensureShortcut()
+    // R95（O-05）：把指定路径的快捷方式写成"指向本 exe 且带本应用 AppID"。
+    // 返回是否保存成功（对全机开始菜单写失败通常是无管理员权限）。
+    static bool saveShortcutWithAppId(const QString& lnk_path, const wchar_t* exe)
     {
-        wchar_t exe[MAX_PATH]{};
-        GetModuleFileNameW(nullptr, exe, MAX_PATH);
-        wchar_t start_menu[MAX_PATH]{};
-        if (!SHGetSpecialFolderPathW(nullptr, start_menu, CSIDL_PROGRAMS, FALSE))
-            return;
-        const QString lnk_path = QString::fromWCharArray(start_menu)
-            + QStringLiteral("\\windows-player.lnk");
-
-        if (QFileInfo::exists(lnk_path)) {
-            if (shortcutAppId(lnk_path) == QString::fromWCharArray(kAppId))
-                return; // 已装且 AppID 一致，无需重写
-            // AppID 变了：必须重建，否则 lnk 里留着旧 AppID，AppendCategory 静默失败
-            QFile::remove(lnk_path);
-            fprintf(stderr, "[jumplist] 快捷方式 AppID 过期，重建 %s\n",
-                    lnk_path.toUtf8().constData());
-        }
-
         Microsoft::WRL::ComPtr<IShellLink> link;
         HRESULT hr = CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
                                       IID_PPV_ARGS(link.ReleaseAndGetAddressOf()));
-        if (FAILED(hr)) return;
+        if (FAILED(hr))
+            return false;
         link->SetPath(exe);
 
         // 写入 AppUserModelID 属性——这是跳列表认可的"安装"凭证
@@ -490,12 +474,61 @@ public:
         }
 
         Microsoft::WRL::ComPtr<IPersistFile> persist;
-        if (SUCCEEDED(link.As(&persist))) { // ComPtr 用 As() 转 QI
-            hr = persist->Save(reinterpret_cast<LPCOLESTR>(lnk_path.utf16()), TRUE);
+        if (FAILED(link.As(&persist)))
+            return false;
+        hr = persist->Save(reinterpret_cast<LPCOLESTR>(lnk_path.utf16()), TRUE);
+        fprintf(stderr, "[jumplist] 写快捷方式 %s hr=0x%08lx\n",
+                lnk_path.toUtf8().constData(), (unsigned long)hr);
+        return SUCCEEDED(hr);
+    }
+
+    // 跳列表要求 AppID 关联到一个"已安装"的快捷方式（.lnk 内写入相同 AppID），
+    // 否则 AppendCategory 报 E_ACCESSDENIED。便携版首次启动时自装到用户开始菜单
+    static void ensureShortcut()
+    {
+        wchar_t exe[MAX_PATH]{};
+        GetModuleFileNameW(nullptr, exe, MAX_PATH);
+        const QString appId = QString::fromWCharArray(kAppId);
+        auto hasAppId = [&appId](const QString& lnk) {
+            return QFileInfo::exists(lnk) && shortcutAppId(lnk) == appId;
+        };
+
+        wchar_t start_menu[MAX_PATH]{};
+        if (!SHGetSpecialFolderPathW(nullptr, start_menu, CSIDL_PROGRAMS, FALSE))
+            return;
+        const QString lnk_path = QString::fromWCharArray(start_menu)
+            + QStringLiteral("\\windows-player.lnk");
+        if (hasAppId(lnk_path))
+            return; // 当前用户开始菜单已有带正确 AppID 的快捷方式（安装器或自装）
+
+        // R95（O-05）：安装器以管理员运行时 {autoprograms} 落到"所有用户"开始菜单。
+        // 旧实现只查当前用户目录 → 又自装一份，开始菜单出现两个同名快捷方式。
+        // 先看全机目录：已有带正确 AppID 的快捷方式就收工；旧版安装器留下的无 AppID
+        // 快捷方式先尝试就地补写，无权限则不再自装第二份（宁可跳列表分类暂不可用，
+        // 也不要双快捷方式）。
+        wchar_t common_programs[MAX_PATH]{};
+        if (SHGetSpecialFolderPathW(nullptr, common_programs, CSIDL_COMMON_PROGRAMS, FALSE)) {
+            const QString common_lnk = QString::fromWCharArray(common_programs)
+                + QStringLiteral("\\windows-player.lnk");
+            if (QFileInfo::exists(common_lnk)) {
+                if (shortcutAppId(common_lnk) == appId)
+                    return;
+                if (saveShortcutWithAppId(common_lnk, exe))
+                    return;
+                fprintf(stderr, "[jumplist] 全机快捷方式缺 AppID 且无法更新，跳过自装以避免双快捷方式\n");
+                return;
+            }
+        }
+
+        if (QFileInfo::exists(lnk_path)) {
+            // 当前用户目录里有一份旧 AppID 的快捷方式：删掉重建
+            QFile::remove(lnk_path);
+            fprintf(stderr, "[jumplist] 快捷方式 AppID 过期，重建 %s\n",
+                    lnk_path.toUtf8().constData());
+        }
+        if (saveShortcutWithAppId(lnk_path, exe)) {
             // 通知资源管理器扫描新 .lnk——不通知它可能永远不解析，AppID 注册不生效
             SHChangeNotify(SHCNE_UPDATEDIR, SHCNF_PATHW, start_menu, nullptr);
-            fprintf(stderr, "[jumplist] 自装快捷方式 %s hr=0x%08lx\n",
-                    lnk_path.toUtf8().constData(), (unsigned long)hr);
         }
     }
 

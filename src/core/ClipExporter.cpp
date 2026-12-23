@@ -1,5 +1,7 @@
 ﻿#include "ClipExporter.h"
 
+#include <cstdio>
+
 extern "C" {
 #include <libavformat/avformat.h>
 #include <libavutil/avutil.h>
@@ -32,6 +34,21 @@ ClipResult exportClipStreamCopy(const std::string& inPath,
         avformat_close_input(&in);
         r.err = "输入文件没有可导出的流";
         return r;
+    }
+    // R95（O-10）：入点越界/为负在 seek 前直接拒绝。实测对超界 start 调 avformat_seek_file
+    // 可能返回成功（clamp 到尾部），随后从尾段乱拷几包却提示"已导出"——产物不是用户要的片段
+    if (startSec < 0) {
+        avformat_close_input(&in);
+        r.err = "入点不能为负";
+        return r;
+    }
+    if (in->duration != AV_NOPTS_VALUE && in->duration > 0) {
+        const double dur = in->duration / (double)AV_TIME_BASE;
+        if (startSec >= dur) {
+            avformat_close_input(&in);
+            r.err = "入点超出视频时长（" + std::to_string((int)dur) + "s）";
+            return r;
+        }
     }
 
     AVFormatContext* out = nullptr;
@@ -79,7 +96,15 @@ ClipResult exportClipStreamCopy(const std::string& inPath,
     const int64_t startTs = (int64_t)(startSec * AV_TIME_BASE);
     if (startSec > 0 &&
         avformat_seek_file(in, -1, INT64_MIN, startTs, startTs, 0) < 0) {
-        fprintf(stderr, "[clip] seek 到入点失败，从文件头开始拷\n");
+        // R95（O-10）：旧实现只打日志、继续从文件头拷到出点——产物内容不对却提示"已导出"。
+        // 现在如实报错，并关掉/删掉刚建的空输出文件，不留 0 字节垃圾。
+        fprintf(stderr, "[clip] seek 到入点失败，放弃导出\n");
+        if (!(out->oformat->flags & AVFMT_NOFILE)) avio_closep(&out->pb);
+        avformat_free_context(out);
+        avformat_close_input(&in);
+        std::remove(outPath.c_str());
+        r.err = "跳转到入点失败（文件损坏或格式不支持 seek）";
+        return r;
     }
 
     // 包级拷贝循环：终点时间戳（按流各自时基换算）后停
@@ -140,14 +165,17 @@ ClipResult exportClipStreamCopy(const std::string& inPath,
     avformat_close_input(&in);
 
     if (copied == 0) {
+        std::remove(outPath.c_str()); // R95：失败不留残缺产物
         r.err = "没有写出任何包（入点越界？）";
         return r;
     }
     if (ret < 0) {
+        std::remove(outPath.c_str());
         r.err = "写尾失败，导出文件可能不完整";
         return r;
     }
     if (write_failed) {
+        std::remove(outPath.c_str());
         r.err = "部分数据块写入失败，导出文件可能不完整";
         return r;
     }

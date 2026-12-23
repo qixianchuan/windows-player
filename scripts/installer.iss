@@ -34,8 +34,11 @@ ChangesAssociations=yes
 Source: "{#DistDir}\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion
 
 [Icons]
-Name: "{autoprograms}\{#AppName}"; Filename: "{app}\player-app.exe"
-Name: "{autodesktop}\{#AppName}"; Filename: "{app}\player-app.exe"; Tasks: desktopicon
+; R95（O-05）：快捷方式必须带 AppUserModelID，与 main.cpp 的 JumpList::kAppId 一字不差——
+; 不带的话运行期 ensureShortcut() 判定"未安装"会再自装一份 → 开始菜单出现两个同名快捷方式，
+; 跳列表（任务栏右键）也认不到安装凭证
+Name: "{autoprograms}\{#AppName}"; Filename: "{app}\player-app.exe"; AppUserModelID: "Qixianchuan.WindowsPlayer"
+Name: "{autodesktop}\{#AppName}"; Filename: "{app}\player-app.exe"; AppUserModelID: "Qixianchuan.WindowsPlayer"; Tasks: desktopicon
 
 [Tasks]
 Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "附加任务:"

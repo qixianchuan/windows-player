@@ -1,4 +1,6 @@
 #include "PlayerController.h"
+#include "HotkeyRules.h"   // R95（O-02）：默认键位表 + 生效键位/固定快捷键冲突检测
+#include "JsonFile.h"      // R95（O-03）：QSaveFile 原子落盘
 #include "ProcessWatch.h" // R94（O-07）：wp::watchProcess 异步子进程看门狗
 #include "UpdateChecker.h" // R56：离线包 info.txt 版本号
 
@@ -16,6 +18,8 @@
 #include <QProcess>
 #include <QCryptographicHash>
 #include <QDateTime>
+#include <QFutureWatcher> // R95（O-10）：流拷贝导出放线程池，不阻塞 GUI
+#include <QtConcurrent/QtConcurrentRun>
 #include <QGuiApplication> // R88：screens()
 #include <QScreen>         // R88：屏几何/displayName
 #include <limits>          // R88：NaN 哨兵
@@ -40,24 +44,14 @@ QJsonObject readJson(const QString& name)
     return QJsonDocument::fromJson(f.readAll()).object();
 }
 
-// 原子落盘：先写 .tmp 再 rename。直接 Truncate 覆盖的话，进程在写到一半被杀
-// （崩溃/断电/任务管理器结束）会留下半截 JSON——而 settings.json 是全部设置的
-// 唯一真值源，读回时 QJsonDocument::fromJson 失败会静默返回空对象，等于用户设置全丢。
-// 口径与 writeBookmarks 保持一致（Windows 上 rename 不覆盖，必须先 remove 旧的）。
+// 原子落盘。直接 Truncate 覆盖的话，进程在写到一半被杀（崩溃/断电/任务管理器结束）
+// 会留下半截 JSON——而 settings.json 是全部设置的唯一真值源，读回时
+// QJsonDocument::fromJson 失败会静默返回空对象，等于用户设置全丢。
+// R95（O-03）：旧实现 remove+rename 之间崩溃会连旧文件一起丢；改用 QSaveFile
+// （wp::writeJsonFile），commit() 才原子替换目标。
 void writeJson(const QString& name, const QJsonObject& o)
 {
-    const QString p = dataDir().filePath(name);
-    QFile f(p + ".tmp");
-    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate))
-        return;
-    if (f.write(QJsonDocument(o).toJson()) < 0 || !f.flush()) {
-        f.close();
-        QFile::remove(p + ".tmp");
-        return; // 写失败就放弃：否则下面的 remove+rename 会把原文件换成不存在的
-    }
-    f.close();
-    QFile::remove(p);
-    QFile::rename(p + ".tmp", p);
+    wp::writeJsonFile(dataDir().filePath(name), o);
 }
 
 } // namespace
@@ -292,6 +286,16 @@ void PlayerController::loadState()
         for (auto it = hk.begin(); it != hk.end(); ++it)
             hotkeys_.insert(it.key(), it.value().toString());
     }
+    // R95（O-01）：恢复全局热键（存的是"期望绑定"；窗口就绪后由 reapplyGlobalHotkeys
+    // 真正 RegisterHotKey。只认两个合法 action，手改 settings.json 塞别的键没用）
+    if (s.contains("globalHotkeys")) {
+        globalHotkeys_.clear();
+        const auto gh = s.value("globalHotkeys").toJsonObject();
+        for (auto it = gh.begin(); it != gh.end(); ++it) {
+            if (it.key() == "pause" || it.key() == "next")
+                globalHotkeys_.insert(it.key(), it.value().toString());
+        }
+    }
     // R39：恢复主题
     if (s.contains("themeLight"))
         themeLight_ = s.value("themeLight").toBool();
@@ -367,6 +371,9 @@ void PlayerController::loadState()
         active_preset_ = s.value("subPreset").toString();
     syncAudioConfigToPlayer();
     refreshAudioDevices();
+    // R95（O-01）：构造期 hotkeyHwnd_ 还是 0，此处是 no-op；settings 导入后 loadState
+    // 会重新走到这里，热键立即按新配置重注册
+    reapplyGlobalHotkeys();
 }
 
 bool PlayerController::open(const QString& path)
@@ -812,19 +819,10 @@ QJsonObject readBookmarks()
 }
 void writeBookmarks(const QJsonObject& root)
 {
+    // R95（O-03）：同 writeJson，改 QSaveFile 原子替换
     const QString p = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
         + "/bookmarks.json";
-    QFile f(p + ".tmp");
-    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate))
-        return;
-    if (f.write(QJsonDocument(root).toJson()) < 0 || !f.flush()) {
-        f.close();
-        QFile::remove(p + ".tmp");
-        return;
-    }
-    f.close();
-    QFile::remove(p); // Windows rename 不覆盖，先删
-    QFile::rename(p + ".tmp", p);
+    wp::writeJsonFile(p, root);
 }
 }
 
@@ -970,17 +968,35 @@ QString PlayerController::clipExport()
         return QStringLiteral("请先用 I / O 标记入点和出点（出点需大于入点）");
     if (currentPath_.isEmpty())
         return QStringLiteral("没有正在播放的文件");
+    if (clipExporting_)
+        return QStringLiteral("已有片段导出任务在进行中，请稍候");
 
     // 同目录 <原名>_clip_<起>s-<止>s.mp4（v1 固定 mp4 容器，兼容绝大多数源）
     QFileInfo fi(currentPath_);
     const QString out = fi.absolutePath() + "/" + fi.completeBaseName()
         + QStringLiteral("_clip_%1s-%2s.mp4").arg((int)clipStart_).arg((int)clipEnd_);
 
-    const auto r = core::exportClipStreamCopy(
-        currentPath_.toStdString(), clipStart_, clipEnd_, out.toStdString());
-    if (!r.ok)
-        return QStringLiteral("导出失败：%1").arg(QString::fromStdString(r.err));
-    return QStringLiteral("已导出：%1").arg(out);
+    // R95（O-10）：流拷贝导出从 GUI 线程同步执行挪到线程池（QtConcurrent::run）——
+    // 长片段（流拷贝虽快但仍要读完整段字节）不再卡住界面。结果经 QFutureWatcher
+    // 排队回主线程发 clipExported；watcher 以 this 为父随控制器销毁，任务 lambda
+    // 只捕获值（不碰 this），控制器先析构也不会悬空。
+    const QString in = currentPath_;
+    const double start = clipStart_, end = clipEnd_;
+    clipExporting_ = true;
+    auto* watcher = new QFutureWatcher<core::ClipResult>(this);
+    connect(watcher, &QFutureWatcher<core::ClipResult>::finished, this, [this, watcher, out] {
+        const core::ClipResult r = watcher->result();
+        watcher->deleteLater();
+        clipExporting_ = false;
+        if (!r.ok)
+            emit clipExported(QStringLiteral("导出失败：%1").arg(QString::fromStdString(r.err)));
+        else
+            emit clipExported(QStringLiteral("已导出：%1").arg(out));
+    });
+    watcher->setFuture(QtConcurrent::run([in, start, end, out] {
+        return core::exportClipStreamCopy(in.toStdString(), start, end, out.toStdString());
+    }));
+    return QStringLiteral("正在导出片段…（流拷贝）");
 }
 
 // R36/R47 共用：ffmpeg.exe 定位（exe 旁 → third_party → PATH 兜底）
@@ -2483,6 +2499,11 @@ void PlayerController::saveAllState()
     for (auto it = hotkeys_.cbegin(); it != hotkeys_.cend(); ++it)
         hkObj.insert(it.key(), it.value());
     s.insert("hotkeys", hkObj);
+    // R95（O-01）：全局热键随 settings.json 落盘（原先只写内存，重启即丢）
+    QJsonObject ghObj;
+    for (auto it = globalHotkeys_.cbegin(); it != globalHotkeys_.cend(); ++it)
+        ghObj.insert(it.key(), it.value());
+    s.insert("globalHotkeys", ghObj);
     // R39：主题
     s.insert("themeLight", themeLight_);
     if (!accentColor_.isEmpty())
@@ -2558,35 +2579,27 @@ QString PlayerController::markABLoop()
     return QStringLiteral("A-B 循环已清除");
 }
 // 默认键位表（action → QML sequence；与 Main.qml 现有 Shortcut 一致）
+// R95（O-02）：表本体挪到 HotkeyRules.h，冲突检测与默认值共用同一份真值源
 QString PlayerController::hotkeyDefault(const QString& action) const
 {
-    static const QHash<QString, QString> kDefaults = {
-        { "pause", "Space" },   { "seekFwd5", "Right" },  { "seekBack5", "Left" },
-        { "seekFwd30", "Shift+Right" }, { "seekBack30", "Shift+Left" },
-        { "volUp", "Up" },      { "volDown", "Down" },
-        { "mute", "M" },        { "fullscreen", "F" },
-        { "speedDown", "[" },   { "speedUp", "]" },
-        { "clipIn", "I" },      { "clipOut", "O" },       { "clipExport", "Ctrl+E" },
-        { "open", "Ctrl+O" },   { "settings", "Ctrl+," }, { "perf", "F3" },
-        { "url", "Ctrl+U" },    { "prev", "PgUp" },       { "next", "PgDown" },
-        { "frameFwd", "." },    { "frameBack", "," },     { "snapshot", "S" },
-    };
-    return kDefaults.value(action);
+    return wp::hotkeyDefaults().value(action);
 }
 
 QString PlayerController::setHotkey(const QString& action, const QString& sequence)
 {
     if (hotkeyDefault(action).isEmpty())
         return QStringLiteral("unknown"); // 不存在的 action
-    // 冲突检测：同一个 sequence 已被别的 action 占用则拒绝
-    for (auto it = hotkeys_.cbegin(); it != hotkeys_.cend(); ++it) {
-        if (it.value().compare(sequence, Qt::CaseInsensitive) == 0 && it.key() != action)
-            return it.key(); // 返回占用者，QML 提示用户
-    }
-    if (sequence.isEmpty())
+    if (sequence.isEmpty()) {
         hotkeys_.remove(action); // 清空 = 恢复默认
-    else
+    } else {
+        // R95（O-02）：冲突检测改查「其他 action 的生效键位（含默认值）+ 固定快捷键」，
+        // 不再只查用户改过的 hotkeys_ 表
+        const QString conflict =
+            wp::hotkeyConflict(action, sequence, wp::hotkeyDefaults(), hotkeys_);
+        if (!conflict.isEmpty())
+            return conflict; // 返回占用者，QML 提示用户
         hotkeys_.insert(action, sequence);
+    }
     saveAllState(); // 键位表随 settings.json 落盘
     emit settingsChanged(); // QML 重新绑定 Shortcut 序列
     bumpHotkeyVersion();    // 第七轮 review：设置页的键位标签是 Q_INVOKABLE 绑定，靠版本号重算
@@ -2646,9 +2659,44 @@ bool parseHotkey(const QString& key, UINT& mods, UINT& vk)
 }
 }
 
+// R95（O-01）：main() 注入主窗口句柄后立刻把 settings.json 里保存的全局热键注册出去。
+// 原实现 setHotkeyWindow 只是赋值，globalHotkeys_ 又不落盘 → 重启即丢。
+void PlayerController::setHotkeyWindow(HWND hwnd)
+{
+    hotkeyHwnd_ = hwnd;
+    reapplyGlobalHotkeys();
+}
+
+// 按 globalHotkeys_ 的期望绑定重新注册（先注销两个 id，避免导入设置/改绑后残留旧键）。
+// 某个键被别的程序占用时只打日志、保留期望绑定——设置页仍显示它，用户可改绑或注销。
+void PlayerController::reapplyGlobalHotkeys()
+{
+#ifdef _WIN32
+    if (!hotkeyHwnd_)
+        return;
+    UnregisterHotKey(hotkeyHwnd_, 0);
+    UnregisterHotKey(hotkeyHwnd_, 1);
+    for (auto it = globalHotkeys_.cbegin(); it != globalHotkeys_.cend(); ++it) {
+        const QString& action = it.key();
+        const QString& key = it.value();
+        const int id = action == "pause" ? 0 : 1;
+        UINT mods = 0, vk = 0;
+        if (!parseHotkey(key, mods, vk) || !RegisterHotKey(hotkeyHwnd_, id, mods, vk)) {
+            fprintf(stderr, "[hotkey] 恢复全局热键失败 action=%s key=%s（可能被其他程序占用）\n",
+                    action.toUtf8().constData(), key.toUtf8().constData());
+        } else {
+            fprintf(stderr, "[hotkey] 已恢复全局热键 action=%s key=%s\n",
+                    action.toUtf8().constData(), key.toUtf8().constData());
+        }
+    }
+#endif
+}
+
 QString PlayerController::registerGlobalHotkey(const QString& action, const QString& key)
 {
 #ifdef _WIN32
+    if (action != "pause" && action != "next")
+        return QStringLiteral("未知的全局热键动作");
     if (!hotkeyHwnd_)
         return QStringLiteral("窗口未就绪");
     const int id = action == "pause" ? 0 : 1;
@@ -2684,6 +2732,8 @@ QString PlayerController::registerGlobalHotkey(const QString& action, const QStr
 void PlayerController::unregisterGlobalHotkey(const QString& action)
 {
 #ifdef _WIN32
+    if (action != "pause" && action != "next")
+        return;
     if (hotkeyHwnd_) {
         const int id = action == "pause" ? 0 : 1;
         UnregisterHotKey(hotkeyHwnd_, id);
@@ -2691,6 +2741,8 @@ void PlayerController::unregisterGlobalHotkey(const QString& action)
 #endif
     globalHotkeys_.remove(action);
     saveAllState();
+    // R95（O-01）：注销后设置页标签也靠 hotkeyVersion 刷新（原先不发信号，标签停在旧键）
+    bumpHotkeyVersion();
 }
 
 void PlayerController::onGlobalHotkey(int id)

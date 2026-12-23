@@ -416,6 +416,7 @@ diag: dlg=420 avail=388 ci=388 col=388 colImp=360
 | R90 | 设备状态提交 | "打开 + 校验"与"提交"拆开；`xxxLocked` 持锁约定（§15） |
 | R91~R93 | 门禁加固 + 挂账清偿 | `wp-color-tests` / `check-ledger.ps1`；时间轴 0 基与 drain；QML 绑定的版本号属性（§18~§20） |
 | R94 | 异步子进程看门狗 + 单实例转发身份校验 | `wp::watchProcess` 回调恰好一次；`FailedToStart` 同步回调下进度提示先于 `start()`；窗口级 AppID 才跨进程可读、类名族 ≠ 身份（§22） |
+| R95 | 第五轮挂账清零（热键 / 原子写 / 构建 / 快捷方式 / 片段导出 / 声道布局） | `avformat_seek_file` 超界会 clamp 成功；`av_channel_layout_describe` 返回所需字节数、定长缓冲静默截断；`{autoprograms}` 随权限落用户/全机两个目录；`QSaveFile` 替代 remove+rename（§23） |
 
 > review 轮的规模、清偿轮的去向与仍未关闭的条目，以 [PLAN.md](PLAN.md) §7 与 [OPEN-ITEMS.md](OPEN-ITEMS.md) 为准；本表只索引"哪一轮踩了什么坑"。
 
@@ -1528,3 +1529,42 @@ exit 7 三种结局 handler 恰好一次（不真起子进程测不到 FailedToS
 `check-ledger.ps1` 第 7 项原要求「小节内编号连续」。O-07 从「未动」转列「已修·待实测」后该节是
 O-20~O-33 + O-07——编号必须跟条目走（转列不改号），"连续"判据与账本语义冲突，故去掉；保留
 「全文不重复 / 状态词合法 / 标题条数 = 表格行数」。
+
+## 23. R95：第五轮挂账清零（2026-12-22）
+
+### 23.1 `avformat_seek_file` 对超界入点会"成功"——先把 duration 校验做在 seek 前
+
+写 `wp-clip-tests` 时用 `start=99999s` 以为会触发 seek 失败分支，结果 `avformat_seek_file` 返回成功、
+从文件尾部吐了 30 个包、`exportClipStreamCopy` 报"已导出"——旧代码的 seek 失败分支（只打日志继续
+从头拷）没走到，却暴露了另一个同性质缺陷：入点越界不报错。修法：`startSec < 0` 与
+`startSec >= duration` 在 `avformat_seek_file` 之前直接拒绝；seek 真失败才走报错 + 关输出 + 删空文件。
+教训：FFmpeg 对越界 seek 常 clamp 成功，边界校验别指望 seek 帮你做。
+
+### 23.2 `av_channel_layout_describe` 的返回值是"所需字节数"——定长缓冲静默截断，且往往不止一处
+
+旧代码 `char layout_desc[64]; av_channel_layout_describe(&ch, layout_desc, sizeof(layout_desc));` 不看
+返回值；8 声道自定义名布局需要 117 字节，被截成 63 字节后 `abuffer` / `aformat` 拿到残缺串。
+更隐蔽的是同一变量还拼进 `args[256]` 与 `s16args[128]` 两个定长缓冲——只修第一个仍会在第二个截断。
+修法：`core::describeChannelLayout` 两段式取长度、按需扩容；两处滤镜参数都用 `std::string` 动态拼。
+回归：`wp-tempo-tests` 用 8 声道自定义名布局（`need=117 > 64`）验证完整描述且可还原。
+
+### 23.3 安装器 `{autoprograms}` 随权限落在"当前用户"或"所有用户"开始菜单
+
+`ensureShortcut()` 过去只查 `CSIDL_PROGRAMS`（当前用户）。管理员安装时 Inno 的 `{autoprograms}`
+解析到 `CSIDL_COMMON_PROGRAMS`，运行期判定"没装"→ 再自装一份到用户目录 → 开始菜单两个同名快捷方式。
+修法：双端一起改——`installer.iss` 两条 `[Icons]` 写 `AppUserModelID`；运行期先查用户目录、再查全机
+目录，全机已有就收工，旧版全机快捷方式就地补写 AppID，无权限则不自装第二份。`package_checks.tests.ps1`
+加断言锁两份文件的 AppID 一致（`kAppId` 是唯一真值源）。
+
+### 23.4 挂账写"未能定位"≠ 真的没有：按 UI 文本回文件搜一次
+
+O-42「播放列表抽屉双标题」在第五轮对齐时被判"两个抽屉各只有一个标题 Label"，留作"需复现或撤销"。
+这轮直接对 `Main.qml` 搜 `播放列表 (`：`playlistDrawer` 顶部有一个标题、列表上方还有一个过滤区的同名
+标题 Label——两个都是真的。删掉第二个即修。教训：UI 类挂账别只凭印象读结构，按文本 grep 一遍成本极低。
+
+### 23.5 原子写：`remove + rename` 的窗口期会连旧文件一起丢，换 `QSaveFile`
+
+`writeJson` / `writeBookmarks` / `MediaLibrary::save` 原本写 `.tmp` 后 `QFile::remove(目标)` 再
+`rename`；remove 与 rename 之间崩溃/断电，旧文件已经没了、新文件还没就位。收口成
+`wp::writeJsonFile`（`QSaveFile`，`commit()` 时原子替换），`wp-bridge-tests` 用临时目录验证写读回环、
+覆盖与失败不破坏目标。

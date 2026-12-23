@@ -253,8 +253,10 @@ public:
     {
         return globalHotkeys_.value(action);
     }
-    // main() 注入主窗口句柄（RegisterHotKey 的目标）；WM_HOTKEY 由过滤器转发到 onGlobalHotkey
-    void setHotkeyWindow(HWND hwnd) { hotkeyHwnd_ = hwnd; }
+    // main() 注入主窗口句柄（RegisterHotKey 的目标）；WM_HOTKEY 由过滤器转发到 onGlobalHotkey。
+    // R95（O-01）：注入时立即把 settings.json 里保存的全局热键重新注册出去
+    void setHotkeyWindow(HWND hwnd);
+    void reapplyGlobalHotkeys(); // 按 globalHotkeys_ 重注册（启动 / 导入设置后）
     void onGlobalHotkey(int id); // id: 0=pause 1=next
     // ---- R37：章节（内核 fmt_->chapters；codec 字段挪作起始秒字符串）----
     Q_INVOKABLE QVariantList chaptersList() const;
@@ -349,7 +351,7 @@ public:
     // ---- R30：片段截取 v1（流拷贝，切点对齐关键帧）----
     Q_INVOKABLE void clipMarkStart();  // 标记入点（当前播放位置）
     Q_INVOKABLE void clipMarkEnd();    // 标记出点
-    Q_INVOKABLE QString clipExport();  // 导出 [入点,出点) 到同目录 <原名>_clip_<起>-<止>.mp4，返回提示文案
+    Q_INVOKABLE QString clipExport();  // 导出 [入点,出点) 到同目录 <原名>_clip_<起>-<止>.mp4；立即返回提示文案，完成经 clipExported 通知
     // R47：动图导出——复用片段起止点，ffmpeg 子进程重编码（fmt "gif"/"apng"，质量档 0/1/2）。
     // 异步执行（GUI 不阻塞），完成后发 animationExported(msg)
     Q_INVOKABLE void exportAnimation(const QString& fmt, int quality);
@@ -586,6 +588,7 @@ signals:
     void hotkeyCaptured(const QString& action, const QString& conflict); // R35：捕获完成（conflict 空=成功）
     void previewTickChanged(); // R36：一张预览图抽好了（QML 重查 previewTick）
     void animationExported(const QString& msg); // R47：动图导出完成（msg 含结果路径或失败原因）
+    void clipExported(const QString& msg);      // R95（O-10）：流拷贝片段导出完成（异步，主线程发）
     void mediaInfoReady(); // R65：一条播放列表媒体信息探测完成（QML 借 playlistModelVersion 重查缓存）
     // R93：无 NOTIFY 的 Q_INVOKABLE 绑定源专用（收藏星标 / 统计榜 / EQ 滑杆）
     void favoritesChanged();
@@ -708,6 +711,7 @@ private:
     QString active_preset_; // R85：当前字幕样式预设名（纯显示；参数真值仍是各成员）
     // R30：片段截取起止点（<0 = 未标记）
     double clipStart_ = -1.0, clipEnd_ = -1.0;
+    bool clipExporting_ = false; // R95（O-10）：流拷贝导出后台任务进行中（防重入）
     // R37：A-B 循环（<0 = 未标记；B> A 时内核门卫启用）
     double loopA_ = -1.0, loopB_ = -1.0;
     // R37：当前文件的书签（秒数组；bookmarks.json 持久化）

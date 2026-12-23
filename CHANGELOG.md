@@ -5,6 +5,52 @@
 
 ## [Unreleased]
 
+### 修复 + 回归网 —— 第五轮挂账清零（R95，2026-12-22）
+
+清 [OPEN-ITEMS](docs/OPEN-ITEMS.md) 剩余的第五轮挂账 8 条：**O-01~O-05、O-10、O-11、O-42**；
+「未动」「部分」两节清零，并新增 `wp-bridge-tests` / `wp-clip-tests`（套件 10 → 12）。
+
+- **O-01 全局热键持久化**：`globalHotkeys_` 随 `settings.json` 落盘（`loadState` / `saveAllState`，
+  只认 `pause` / `next`）；`setHotkeyWindow` 改 out-of-line 并在注入句柄时调 `reapplyGlobalHotkeys()`
+  （`loadState` 末尾也调，导入设置后立即重注册，先注销两个 id 再按期望绑定注册；失败只打日志、
+  保留期望绑定）；`unregisterGlobalHotkey` 补 `bumpHotkeyVersion()`（原先注销后设置页标签不刷新）。
+- **O-02 改键冲突检测**：新增 [src/bridge/HotkeyRules.h](src/bridge/HotkeyRules.h)——
+  `wp::hotkeyDefaults()`（23 个 action 默认键位，与 `Main.qml` 一致）+ `wp::hotkeyConflict()`：
+  检查其他 action 的**生效键位**（用户改过的优先，否则取默认值；旧实现只查改过的 `hotkeys_`，
+  撞默认键位漏报）以及 Main.qml 固定快捷键（Ctrl+L/B/P、F1/F4、Alt+Left/Right、Esc）；
+  `setHotkey` 改走它。
+- **O-03 原子写 JSON**：新增 [src/bridge/JsonFile.h](src/bridge/JsonFile.h) 的 `wp::writeJsonFile`
+  （`QSaveFile`，`commit()` 才原子替换）；`PlayerController::writeJson` / `writeBookmarks`、
+  `MediaLibrary::save` 全部替换原来的 remove+rename（两步之间崩溃会连旧文件一起丢）。
+- **O-04 构建加固**：`wp-packet-tests` / `wp-tempo-tests` 包进 `if(TARGET ffmpeg::ffmpeg)`
+  （无 FFmpeg 环境配置期不再硬失败）；`windeployqt` 的 `--release` 改
+  `$<IF:$<CONFIG:Debug>,--debug,--release>`（Debug 构建不再部署 Release 版 Qt DLL）。
+- **O-05 安装器快捷方式 AppUserModelID**：`scripts/installer.iss` 两条 `[Icons]` 写
+  `AppUserModelID: "Qixianchuan.WindowsPlayer"`（与 `JumpList::kAppId` 同值）；
+  `ensureShortcut()` 先查当前用户开始菜单、再查全机开始菜单（`CSIDL_COMMON_PROGRAMS`）：全机已有
+  带正确 AppID 的快捷方式就收工，旧版全机快捷方式就地补写 AppID，无权限则不再自装第二份；
+  `package_checks.tests.ps1` 加断言锁 `installer.iss` ↔ `main.cpp` AppID 一致。
+- **O-10 片段流拷贝导出**：`ClipExporter.cpp` 入点 seek 失败不再从文件头拷——关输出、删空文件、
+  报「跳转到入点失败」；入点为负 / 超出时长在 seek 前直接拒绝（实测 `avformat_seek_file` 对超界会
+  clamp 成功并吐出尾段包）；写尾 / 写包失败与 0 包也清残缺产物。`PlayerController::clipExport()`
+  改 `QtConcurrent::run` + `QFutureWatcher`（`clipExporting_` 防重入）后台执行，完成后经新信号
+  `clipExported` 通知 QML `resumeTip`；CMake 链接 `Qt6::Concurrent`。
+- **O-11 长声道布局描述**：`AudioTempo.cpp` 抽 `core::describeChannelLayout` 两段式取所需长度并
+  按需扩容（旧 64 字节缓冲截断）；`abuffer` / `aformat` 两处参数改动态 `std::string` 不再截断；
+  `wp-tempo-tests` 用 8 声道自定义名布局（`need=117 > 64`）验证完整描述并可还原。
+- **O-42 播放列表抽屉双标题**：`Main.qml` 的 `playlistDrawer` 确有第二个「播放列表 (N)」Label
+  （与顶部带清空按钮的标题重复），删除该 Label 只留顶部一份。
+- **新增 `wp-bridge-tests`（28 项）与 `wp-clip-tests`（9 项）**：`tests/test_bridge.cpp` 覆盖
+  热键冲突 18 项 + JSON 原子写 10 项；`tests/test_clip_export.cpp` 覆盖非法区间、输入缺失、真实
+  `t3.mp4` 0→2s 与 1→2s 导出、入点越界报错且不留残缺输出。测试套件 10 → 12；`ci-check.ps1` /
+  `package.ps1` / `run_tests.sh` / README / PACKAGING 五处清单同步。
+- **实测**：`ci-check.ps1 -Fast`（台账 + package 14 项 + 编译 + 12 套单测）全绿；`-Only smoke`
+  5 场景通过；`package.ps1 -SkipBuild -NoZip` 12 套通过；`-DFFMPEG_ROOT=C:/no_such_ffmpeg` 全新
+  临时目录配置 exit 0；临时 `settings.json` 写 `globalHotkeys={"pause":"Ctrl+Alt+F10"}` 启动日志
+  `[hotkey] 已恢复全局热键 action=pause key=Ctrl+Alt+F10`、退出后该键仍在。
+- **未实测**：O-05 新安装器真机安装（管理员 / 非管理员各一，确认开始菜单只有一份快捷方式且带
+  AppID）、O-10 GUI 里长片段导出不卡界面与完成提示 → 两条记「已修·待实测」。
+
 ### 修复 + 回归网 —— 异步子进程看门狗与单实例转发身份校验（R94，2026-12-22）
 
 清 [OPEN-ITEMS](docs/OPEN-ITEMS.md) 未动表里的 **O-07** 与 **O-06**（第十二批首轮），并新增 `wp-process-tests`。

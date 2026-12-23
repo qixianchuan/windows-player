@@ -17,6 +17,13 @@ extern "C" {
 
 namespace core {
 
+// R95（O-11）：把声道布局格式化成 FFmpeg 滤镜参数用的描述串。
+// 旧实现用 64 字节定长缓冲且不查 av_channel_layout_describe 返回值，超长布局被静默截断
+// （随后 abuffer/aformat 拿到残缺的 channel_layout 参数）。这里两段式取所需长度并按需扩容。
+// 返回 false 时 *err（非空）给出原因。
+bool describeChannelLayout(const AVChannelLayout& ch_layout, std::string* out,
+                           std::string* err = nullptr);
+
 class AudioTempo {
 public:
     AudioTempo() = default;

@@ -1065,6 +1065,43 @@
 - [ ] 未实测：O-07 的 9 处交互入口（把 `ffmpeg.exe` 临时改名后点动图 / 精确导出、连拍、崩溃包、
       悬停预览、黑帧预扫）未逐一点击 → 记 O-07「已修·待实测」。
 
+### R95 — 第五轮挂账清零：热键 / 原子写 / 构建 / 快捷方式 / 片段导出 / 声道布局（2026-12-22）✅
+
+清 [OPEN-ITEMS](OPEN-ITEMS.md) 剩余的第五轮挂账 8 条：O-01~O-05、O-10、O-11、O-42；
+「未动」「部分」两节清零；新增 `wp-bridge-tests` / `wp-clip-tests`（套件 10 → 12）。
+
+- [x] **O-01**：`globalHotkeys_` 随 `settings.json` 落盘（`loadState` / `saveAllState` 读写，只认
+      `pause` / `next`）；`setHotkeyWindow` 改成 out-of-line 并在注入句柄时调 `reapplyGlobalHotkeys()`
+      （`loadState` 末尾也调，导入设置后立即重注册）；`unregisterGlobalHotkey` 补 `bumpHotkeyVersion()`。
+- [x] **O-02**：新增 `src/bridge/HotkeyRules.h`——`wp::hotkeyDefaults()`（23 个 action 默认键位）+
+      `wp::hotkeyConflict(action, seq, defaults, custom)` 检查「其他 action 的生效键位（用户改过的
+      优先，否则默认值）+ Main.qml 固定快捷键（Ctrl+L/B/P、F1/F4、Alt+Left/Right、Esc）」；
+      `setHotkey` 改走它。
+- [x] **O-03**：新增 `src/bridge/JsonFile.h` 的 `wp::writeJsonFile`（`QSaveFile`，`commit()` 才原子
+      替换）；`PlayerController::writeJson` / `writeBookmarks` 与 `MediaLibrary::save` 全部改走它。
+- [x] **O-04**：`wp-packet-tests` / `wp-tempo-tests` 包进 `if(TARGET ffmpeg::ffmpeg)`；`windeployqt`
+      的 `--release` 改 `$<IF:$<CONFIG:Debug>,--debug,--release>`。
+- [x] **O-05**：`scripts/installer.iss` 两条 `[Icons]` 写 `AppUserModelID: "Qixianchuan.WindowsPlayer"`；
+      `JumpList::ensureShortcut()` 先查当前用户开始菜单，再查全机开始菜单：全机已有带正确 AppID 的
+      快捷方式就收工，旧版全机快捷方式就地补写（无权限则不自装第二份，避免管理员安装时双快捷方式）；
+      `package_checks.tests.ps1` 加断言锁 `installer.iss` ↔ `main.cpp` AppID 一致。
+- [x] **O-10**：`ClipExporter.cpp` 入点 seek 失败改报错并关输出 / 删空文件（不再从文件头拷）；
+      入点为负 / 超出时长在 seek 前拒绝（实测 `avformat_seek_file` 对超界会 clamp 成功并吐出尾段包）；
+      写尾 / 写包失败与 0 包也清残缺产物。`PlayerController::clipExport()` 改 `QtConcurrent::run` +
+      `QFutureWatcher`（`clipExporting_` 防重入），结果经新信号 `clipExported` 通知 QML `resumeTip`；
+      CMake 链接 `Qt6::Concurrent`。
+- [x] **O-11**：`AudioTempo.cpp` 抽 `core::describeChannelLayout` 两段式取所需长度并按需扩容；
+      `abuffer` / `aformat` 两处参数改动态 `std::string` 不再截断；`wp-tempo-tests` 加长布局用例。
+- [x] **O-42**：`Main.qml` 的 `playlistDrawer` 确有第二个「播放列表 (N)」Label（与顶部带清空按钮
+      的标题重复），删除该 Label 只留顶部一份。
+- [x] **新增 `wp-bridge-tests`（28 项）与 `wp-clip-tests`（9 项）**：测试套件 10 → 12；
+      `ci-check.ps1` / `package.ps1` / `run_tests.sh` / README / PACKAGING 五处清单同步。
+- 验收：`ci-check.ps1 -Fast`（台账 + package 14 项 + 编译 + 12 套单测）全绿；
+  `-DFFMPEG_ROOT=C:/no_such_ffmpeg` 临时目录配置 exit 0；临时 `settings.json` 写
+  `globalHotkeys={"pause":"Ctrl+Alt+F10"}` 启动日志 `[hotkey] 已恢复全局热键 ...`、退出后仍落盘。
+- [ ] 未实测：O-05 新安装器真机安装（管理员 / 非管理员各一，确认只有一份快捷方式且带 AppID）；
+      O-10 GUI 里长片段导出确认界面不卡与完成提示 → 两条记「已修·待实测」。
+
 ### 轮次索引与台账口径（2026-12-21 对齐）
 
 #### 口径
@@ -1074,7 +1111,7 @@
 | 层级 | 写法 | 说明 |
 |---|---|---|
 | 规划批次 | 第 N 批 | 一次"学习→规划→实现"循环，含若干轮（见 §4，现至第十二批） |
-| 工作轮 | `R#` | 一个功能 / 加固 / 清偿轮。**全局单一序列、连续、不复用**，现至 R94 |
+| 工作轮 | `R#` | 一个功能 / 加固 / 清偿轮。**全局单一序列、连续、不复用**，现至 R95 |
 | review 轮 | 第 N 轮 review（清单 `REVIEW-RN.md`） | 一次 code review。N 与工作轮编号无关，**不写成 `R#`**——`R7` 永远指工作轮"硬解 D3D11VA" |
 | 审查批次 | 第七轮 批次 1 / 2 / 3 | review 内部的推进批次；与规划批次的"第 N 批"不是同一层 |
 | 条目 | `#N`（清单内） | **条数与级别都按表格行计**：任何汇总数都必须能由逐条标签加总得出 |
@@ -1107,6 +1144,7 @@
 | R92 内核挂账清偿 | 2026-12-18 | 第七轮内核表 8 条（7 条实测清偿 + 1 条补偿待环录）；新增 `wp-timeline-tests` 9 项，套件 8 → 9 | 本文件 §R92 / [REVIEW-R7](REVIEW-R7.md) 批次 3 |
 | R93 桥接 / UI 挂账清偿 | 2026-12-18 | 第七轮桥接 5 + UI 3（15 条代码清偿 + 1 条复核不成立）；package 纯逻辑 11 项进 CI | 本文件 §R93 / [REVIEW-R7](REVIEW-R7.md) 批次 4 |
 | R94 异步子进程与单实例转发加固 | 2026-12-22 | 开项 2 条：O-07（9 处 `QProcess` 经 `wp::watchProcess` 接 `errorOccurred`）+ O-06（单实例转发校验窗口级 AppUserModelID + 等窗口 / 回执重发）；新增 `wp-process-tests`，套件 9 → 10 | 本文件 §R94 |
+| R95 第五轮挂账清零 | 2026-12-22 | 开项 8 条：O-01 热键持久化 + O-02 改键冲突 + O-03 原子写 + O-04 CMake 条件 + O-05 安装器快捷方式 AppID + O-10 片段导出 seek 报错 / 异步 + O-11 声道布局扩容 + O-42 抽屉双标题；新增 `wp-bridge-tests` / `wp-clip-tests`，套件 10 → 12；package_checks 加 AppID 断言 | 本文件 §R95 |
 
 > 第四轮为"全量复核"，第五~八轮为增量 review。R91~R93 是 review 之后的加固与清偿轮，
 > 不新开 REVIEW 文档，明细落在本文件与 `REVIEW-R7` 批次 3/4。
@@ -1156,3 +1194,4 @@
 | 第十一批 | R92 内核挂账清偿 | 第七轮内核表 8 条：片尾 drain / `.ts` 时间轴归一化 / seek 打断阻塞读 / A-B 与状态字段原子化 / EOF 世代 / 黑帧预扫进程回收 / 音频时钟扣在途延迟；新增 `wp-timeline-tests`（9 项，套件 8→9）· [批次 3](REVIEW-R7.md) | 未发版 | ✅ |
 | 第十一批 | R93 桥接 / UI 挂账清偿 | 第七轮桥接 5 + UI 3：内外字幕判据 / 双语样式即时重建 / 暂停调参 uniform / Danmaku 退出期 UAF / 损坏媒体库备份 / 章节·统计·EQ·星标绑定刷新 / 打包 `-Version` 与测试真跑实现 · [批次 4](REVIEW-R7.md) | 未发版 | ✅ |
 | 第十二批 | R94 异步子进程与单实例转发加固 | 开项清偿：O-07 9 处异步 `QProcess` 经 `wp::watchProcess` 接 `errorOccurred` / O-06 单实例转发校验窗口级 AppUserModelID + 等窗口与回执重发；新增 `wp-process-tests`（套件 9→10） | 未发版 | ✅ |
+| 第十二批 | R95 第五轮挂账清零 | 开项清偿 8 条：O-01 全局热键落盘并重注册 / O-02 冲突检测含默认键位与固定快捷键 / O-03 QSaveFile 原子写 / O-04 FFmpeg 测试条件与 windeployqt 配置 / O-05 安装器快捷方式 AppID 与防双快捷方式 / O-10 片段导出 seek 报错 + 后台流拷贝 / O-11 长声道布局扩容 / O-42 抽屉双标题；新增 `wp-bridge-tests` / `wp-clip-tests`（套件 10→12） | 未发版 | ✅ |
