@@ -54,7 +54,7 @@
 | O-32 | 第七轮 U1 / U2 | R93 | 章节 / 统计 / EQ / 星标 / 键位标签的绑定刷新 | GUI 交互逐项确认 |
 | O-07 | 2026-12-21 对齐入账（[PITFALLS §14.3](PITFALLS.md)） | R94 | 9 处异步 `QProcess` 经 `wp::watchProcess`（`src/bridge/ProcessWatch.h`）接 `errorOccurred`：`FailedToStart` 以 `failedStart=true` 回调恰好一次——导出 / 连拍 / 离线包出明确失败提示，媒体信息落空占位并推进代数，黑帧预扫 head 直接收尾、tail 不写缓存，预览清空队列并摘 pending；新增 `wp-process-tests` 用真 QProcess 验「回调恰好一次」 | 把 `ffmpeg.exe` 临时改名后走一遍动图 / 精确导出、连拍、崩溃包、悬停预览、黑帧预扫的 GUI 入口，确认失败提示取代「…中」 |
 | O-05 | 第五轮 挂账 13（第六轮定位根因） | R95 | `scripts/installer.iss` 两条 `[Icons]`（开始菜单 / 桌面）写 `AppUserModelID: "Qixianchuan.WindowsPlayer"`（与 `main.cpp` `JumpList::kAppId` 同值）；`ensureShortcut()` 先查当前用户开始菜单，再查全机开始菜单（`CSIDL_COMMON_PROGRAMS`）：全机已有带正确 AppID 的快捷方式就收工，旧版全机快捷方式就地补写 AppID，无权限则不再自装第二份（避免管理员安装时出现「双快捷方式」）；`package_checks.tests.ps1` 加断言锁 `installer.iss` ↔ `main.cpp` AppID 一致 | 用新安装器在真机装一次（管理员 / 非管理员各一）：开始菜单只有一份快捷方式、`.lnk` 带 AppUserModelID、任务栏跳列表分类正常 |
-| O-10 | 第五轮 挂账 9 | R95 | ① `ClipExporter.cpp`：入点 seek 失败不再从文件头拷——关输出、删空文件、报「跳转到入点失败」；入点为负 / 超出时长（`avformat_seek_file` 对超界会 clamp 成功）在 seek 前拒绝；写尾 / 写包失败与 0 包也清残缺产物。② `PlayerController::clipExport()` 改 `QtConcurrent::run` + `QFutureWatcher` 后台流拷贝（`clipExporting_` 防重入），完成后经新信号 `clipExported` 通知 QML `resumeTip`；新增 `wp-clip-tests`（9 项） | GUI 里标记长片段导出，确认导出期间界面不卡、完成提示「已导出 / 导出失败」出现 |
+| O-10 | 第五轮 挂账 9 | R95 / R97 | R97 增加流拷贝同目录临时文件、拒绝重名覆盖和读写错误处理；仅验证内核，界面待验。 ① `ClipExporter.cpp`：入点 seek 失败不再从文件头拷——关输出、删空文件、报「跳转到入点失败」；入点为负 / 超出时长（`avformat_seek_file` 对超界会 clamp 成功）在 seek 前拒绝；写尾 / 写包失败与 0 包也清残缺产物。② `PlayerController::clipExport()` 改 `QtConcurrent::run` + `QFutureWatcher` 后台流拷贝（`clipExporting_` 防重入），完成后经新信号 `clipExported` 通知 QML `resumeTip`；新增 `wp-clip-tests`（9 项） | GUI 里标记长片段导出，确认导出期间界面不卡、完成提示「已导出 / 导出失败」出现 |
 
 ## 四、观察（2 条）
 

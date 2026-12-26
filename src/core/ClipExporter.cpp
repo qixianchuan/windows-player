@@ -1,6 +1,13 @@
 ﻿#include "ClipExporter.h"
 
 #include <cstdio>
+#include <cmath>
+#include <filesystem>
+#include <atomic>
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
 
 extern "C" {
 #include <libavformat/avformat.h>
@@ -8,14 +15,60 @@ extern "C" {
 }
 
 namespace core {
+namespace {
+// 只清理本次独占创建的临时文件。最终同目录改名不允许覆盖，防止并发抢写。
+class PendingClip {
+public:
+    PendingClip() = default;
+    PendingClip(const PendingClip&) = delete;
+    PendingClip& operator=(const PendingClip&) = delete;
+    ~PendingClip() { if (owned_) DeleteFileW(path_.c_str()); }
+
+    bool create(const std::filesystem::path& target) {
+        static std::atomic<unsigned long long> next{0};
+        for (int i = 0; i < 32; ++i) {
+            path_ = target.parent_path() / (L".wp-clip-" + std::to_wstring(GetCurrentProcessId())
+                + L"-" + std::to_wstring(next++) + L".tmp");
+            const HANDLE h = CreateFileW(path_.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+                                         FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (h != INVALID_HANDLE_VALUE) {
+                CloseHandle(h);
+                owned_ = true;
+                return true;
+            }
+            if (GetLastError() != ERROR_FILE_EXISTS) break;
+        }
+        return false;
+    }
+    std::string utf8() const {
+        const auto s = path_.u8string();
+        return {reinterpret_cast<const char*>(s.data()), s.size()};
+    }
+    bool publish(const std::filesystem::path& target) {
+        if (!MoveFileExW(path_.c_str(), target.c_str(), 0)) return false;
+        owned_ = false;
+        return true;
+    }
+private:
+    std::filesystem::path path_;
+    bool owned_ = false;
+};
+} // namespace
 
 ClipResult exportClipStreamCopy(const std::string& inPath,
                                 double startSec, double endSec,
                                 const std::string& outPath)
 {
     ClipResult r;
-    if (endSec <= startSec) {
-        r.err = "片段区间无效（终点需大于起点）";
+    if (!std::isfinite(startSec) || !std::isfinite(endSec) || startSec < 0 ||
+        endSec <= startSec || endSec >= static_cast<double>(INT64_MAX) / AV_TIME_BASE) {
+        r.err = "片段区间无效（起点须非负，终点需大于起点）";
+        return r;
+    }
+    const auto target = std::filesystem::u8path(outPath);
+    std::error_code ec;
+    if (std::filesystem::exists(target, ec) || ec) {
+        r.err = "目标文件已存在或无法访问，请更换文件名或移走已有片段";
         return r;
     }
 
@@ -37,11 +90,7 @@ ClipResult exportClipStreamCopy(const std::string& inPath,
     }
     // R95（O-10）：入点越界/为负在 seek 前直接拒绝。实测对超界 start 调 avformat_seek_file
     // 可能返回成功（clamp 到尾部），随后从尾段乱拷几包却提示"已导出"——产物不是用户要的片段
-    if (startSec < 0) {
-        avformat_close_input(&in);
-        r.err = "入点不能为负";
-        return r;
-    }
+    PendingClip pending;
     if (in->duration != AV_NOPTS_VALUE && in->duration > 0) {
         const double dur = in->duration / (double)AV_TIME_BASE;
         if (startSec >= dur) {
@@ -76,13 +125,12 @@ ClipResult exportClipStreamCopy(const std::string& inPath,
         os->codecpar->codec_tag = 0; // 让 muxer 自选兼容 tag
     }
 
-    if (!(out->oformat->flags & AVFMT_NOFILE)) {
-        if ((ret = avio_open(&out->pb, outPath.c_str(), AVIO_FLAG_WRITE)) < 0) {
-            avformat_close_input(&in);
-            avformat_free_context(out);
-            r.err = "打不开输出文件（被占用？）";
-            return r;
-        }
+    if ((out->oformat->flags & AVFMT_NOFILE) || !pending.create(target) ||
+        avio_open(&out->pb, pending.utf8().c_str(), AVIO_FLAG_WRITE) < 0) {
+        avformat_close_input(&in);
+        avformat_free_context(out);
+        r.err = "无法在目标目录创建片段临时文件";
+        return r;
     }
     if ((ret = avformat_write_header(out, nullptr)) < 0) {
         if (!(out->oformat->flags & AVFMT_NOFILE)) avio_closep(&out->pb);
@@ -102,7 +150,6 @@ ClipResult exportClipStreamCopy(const std::string& inPath,
         if (!(out->oformat->flags & AVFMT_NOFILE)) avio_closep(&out->pb);
         avformat_free_context(out);
         avformat_close_input(&in);
-        std::remove(outPath.c_str());
         r.err = "跳转到入点失败（文件损坏或格式不支持 seek）";
         return r;
     }
@@ -111,7 +158,8 @@ ClipResult exportClipStreamCopy(const std::string& inPath,
     AVPacket* pkt = av_packet_alloc();
     int64_t copied = 0;
     int write_failed = 0;
-    while (av_read_frame(in, pkt) >= 0) {
+    int readResult = pkt ? 0 : AVERROR(ENOMEM);
+    while (pkt && (readResult = av_read_frame(in, pkt)) >= 0) {
         // 输出流按输入顺序逐个新建（上面的循环保证 1:1 对应），但仍要防御：
         // 容器若新增/合并流，索引就可能越界，越界会直接读野指针
         if (pkt->stream_index < 0 || (unsigned)pkt->stream_index >= out->nb_streams) {
@@ -142,13 +190,10 @@ ClipResult exportClipStreamCopy(const std::string& inPath,
 
         ret = av_interleaved_write_frame(out, pkt); // pkt 所有权转给 muxer（内部 unref）
         if (ret < 0) {
-            // 连续写失败说明输出端已不可写（磁盘满/文件被占用），继续写只是浪费 CPU，
-            // 且最终产物必然损坏——中止并如实报错
+            // 任一包失败都不能发布，立即结束，避免磁盘已满时继续读取长片。
             fprintf(stderr, "[clip] 写包失败 %d\n", ret);
-            if (++write_failed >= 8) {
-                fprintf(stderr, "[clip] 连续 8 次写失败，中止导出\n");
-                break;
-            }
+            write_failed = ret;
+            break;
         } else {
             ++copied;
         }
@@ -160,23 +205,33 @@ ClipResult exportClipStreamCopy(const std::string& inPath,
     ret = av_write_trailer(out);
     if (ret < 0)
         fprintf(stderr, "[clip] 写尾失败 %d（文件可能不完整）\n", ret);
-    if (!(out->oformat->flags & AVFMT_NOFILE)) avio_closep(&out->pb);
+    const int closeResult = avio_closep(&out->pb);
+    const int inputError = in->pb ? in->pb->error : 0;
     avformat_free_context(out);
     avformat_close_input(&in);
 
+    if ((readResult < 0 && readResult != AVERROR_EOF) || (inputError < 0 && inputError != AVERROR_EOF)) {
+        r.err = "读取片段失败，未生成导出文件";
+        return r;
+    }
+    if (closeResult < 0) {
+        r.err = "片段写入未完成，请检查磁盘空间";
+        return r;
+    }
     if (copied == 0) {
-        std::remove(outPath.c_str()); // R95：失败不留残缺产物
         r.err = "没有写出任何包（入点越界？）";
         return r;
     }
     if (ret < 0) {
-        std::remove(outPath.c_str());
         r.err = "写尾失败，导出文件可能不完整";
         return r;
     }
     if (write_failed) {
-        std::remove(outPath.c_str());
         r.err = "部分数据块写入失败，导出文件可能不完整";
+        return r;
+    }
+    if (!pending.publish(target)) {
+        r.err = "无法完成导出，请检查目标是否重名或被占用";
         return r;
     }
     r.ok = true;

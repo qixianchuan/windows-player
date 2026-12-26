@@ -10,7 +10,8 @@ struct ClipResult {
     std::string err;
 };
 
-// 输入容器 inPath，截取 [startSec, endSec)，流拷贝写出到 outPath（容器按扩展名推断）
+// UTF-8 本地路径，截取 [startSec, endSec)，容器按目标扩展名推断。
+// 成功才发布到 outPath；已有目标（含同源路径）拒绝覆盖。
 ClipResult exportClipStreamCopy(const std::string& inPath,
                                 double startSec, double endSec,
                                 const std::string& outPath);
