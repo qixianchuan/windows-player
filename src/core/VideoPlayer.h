@@ -298,16 +298,13 @@ private:
     std::atomic<uint64_t> video_dropped_{0};
     std::atomic<double> decode_ms_{0}; // 滚动均值（指数平滑）
     std::atomic<double> fps_real_{0};
-    std::atomic<double> seek_req_{-1.0}; // >=0 表示 seek 请求（目标秒），demux 线程消费
+    // R99：非负目标同时是读包中断条件。只有 demux 的 exchange 消费，避免双标志错位。
+    std::atomic<double> seek_req_{-1.0};
     // H2：倍速异步请求——UI 线程不再抢 handle_audio_frame 持着的 speed_mu_（暂停时该锁被
     // 阻塞在 write 背压上长期持有，同步抢锁会死锁 GUI）。>0 表待应用，audio_loop 循环头消费
     std::atomic<float> speed_req_{0.f};
     // H3：IO 中断标志，open() 起始置 false、stop() 起始置 true，供 interrupt_callback 读取
     std::atomic<bool> io_abort_{false};
-    // R92：seek 打断标志——seek() 置位后，阻塞在 av_read_frame 的读包线程会收到
-    // AVERROR_EXIT；读包循环识别"这是自己人要 seek"而非断流，回循环头消费请求。
-    // 没有它，网络卡顿/慢盘时拖动最长要等 rw_timeout（15s）才生效（第七轮 review 挂账 P3）
-    std::atomic<bool> io_wake_{false};
     // 读流错误（非 EOF）标志：demux 重试耗尽后置位，连播前上层可查，避免网络抖动误跳下一集
     std::atomic<bool> io_error_{false};
     // R11：flush 请求——FFmpeg 契约要求同一 AVCodecContext 的所有操作（含

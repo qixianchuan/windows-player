@@ -19,6 +19,7 @@
 #include "core/VideoPlayer.h"
 
 #include <chrono>
+#include <limits>
 #include <cstdio>
 #include <functional>
 #include <mutex>
@@ -147,7 +148,26 @@ int main()
               v.empty() ? "no frames" : "got=" + std::to_string(v.back()));
     }
 
-    // ---- 2. seek 目标补容器起点 ----
+    // ---- 2. 未消费的跳转不能泄漏到下一次 open（同路径也属于新会话） ----
+    {
+        FrameLog log;
+        core::VideoPlayer p;
+        std::string err;
+        if (!p.open(path, &err)) return 1;
+        const auto gen = p.openGeneration();
+        check("queue seek before start", p.seek(4.0));
+        if (!p.open(path, &err)) return 1;
+        check("reopen advances generation", p.openGeneration() != gen);
+        p.set_yuv_callback([&](const uint8_t* const*, const int*, int, int, double t) { log.add(t); });
+        p.set_frame_callback([&](const uint8_t*, int, int, double t) { log.add(t); });
+        check("start reopened session", p.start());
+        waitFor([&] { return log.size() > 0; }, 3000);
+        p.stop();
+        const auto frames = log.snapshot();
+        checkNear("reopen drops pending seek: first frame near zero", frames.empty() ? -1.0 : frames.front(), 0.0, 0.12);
+    }
+
+    // ---- 3. 同一会话只消费最新目标，不重复补容器起点 ----
     {
         core::VideoPlayer p;
         std::string err;
@@ -164,16 +184,23 @@ int main()
         // 先投递 seek 再启动：小文件会被 demux 瞬间读到底（150 包 < 队列 256），
         // 若等播放几帧再 seek，demux 线程已退出，请求无人消费——那是"EOF 后 seek
         // 由桥接层重开文件"的另一个契约，不在本条用例里
-        p.seek(4.0); // 文件内 4.0s，验证不会被 start_time 二次偏移
+        check("queue earlier seek", p.seek(1.0));
+        check("queue latest seek", p.seek(4.0));
+        check("reject NaN without replacing seek", !p.seek(std::numeric_limits<double>::quiet_NaN()));
+        check("reject infinity without replacing seek", !p.seek(std::numeric_limits<double>::infinity()));
         p.start();
         waitFor([&] {
             return firstAtOrAfter(log.snapshot(), 3.5) >= 0;
         }, 3000);
         p.stop();
 
-        const double landed = firstAtOrAfter(log.snapshot(), 3.5);
+        const auto frames = log.snapshot();
+        // 只看首个 >=3.5s 的帧会放过从头顺播；同时约束第一帧，排除早先的 1s 请求。
+        check("latest seek skips early frames", !frames.empty() && frames.front() >= 2.5 && frames.front() <= 4.6,
+              frames.empty() ? "no frames" : std::to_string(frames.front()));
+        const double landed = firstAtOrAfter(frames, 3.5);
         // 关键帧定位：允许落在目标之前一个 GOP（实测 4.0 → 3.52）。
-        // 若 seek 目标被 start_time 二次偏移，会落到 2.0 附近，仍会被这条抓住
+        // 与上面的首帧检查配合，要求解码能推进到目标附近。
         check("seek(4.0) lands within one GOP", landed >= 3.3 && landed <= 4.6,
               "got=" + std::to_string(landed));
     }

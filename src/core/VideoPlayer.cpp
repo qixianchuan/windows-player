@@ -1,6 +1,7 @@
 #include "VideoPlayer.h"
 
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <libavutil/mastering_display_metadata.h> // R54：MaxCLL/mastering 白点
 
@@ -56,7 +57,7 @@ bool VideoPlayer::open(const std::string& path, std::string* err,
     // 通知，它带的是旧号；本次 open 完成后桥接层比对即可丢弃（第七轮 review 挂账竞态）
     generation_.fetch_add(1);
     io_abort_.store(false); // 复位停机中断标志，允许本次 open/读包阻塞推进
-    io_wake_.store(false);  // 复位上一次 seek 可能遗留的打断标志
+    // stop() 已在旧线程全部退出后清空跳转请求，新会话从干净的时间轴开始。
 
     auto fail = [&](const std::string& msg) {
         if (err) *err = msg;
@@ -450,10 +451,9 @@ void VideoPlayer::demux_loop()
 
         const int rret = av_read_frame(fmt_, pkt);
         if (rret < 0) {
-            // R92：seek 打断——io_wake_ 是"自己人"标记，不能当断流记 io_error_，
-            // 回循环头消费 seek_req_ 才是正确出口（AVERROR_EXIT 也可能是 stop 所致，
-            // 那种情况 running_ 已为 false，落到下面的通用错误分支后随循环退出）
-            if (rret == AVERROR_EXIT && running_ && io_wake_.exchange(false)) {
+            if (!running_ || io_abort_.load()) break; // 主动停机不是断流
+            // 片尾读包返回时已有新目标，先处理跳转，不能提前发出 EOF。
+            if ((rret == AVERROR_EXIT || rret == AVERROR_EOF) && seek_req_.load() >= 0.0) {
                 fprintf(stderr, "[demux] seek 打断阻塞读包，转去执行定位\n");
                 continue;
             }
@@ -694,11 +694,11 @@ enum AVPixelFormat VideoPlayer::get_hw_format(AVCodecContext* ctx, const enum AV
 }
 
 // H3：AVIO 中断回调——返回非 0 使阻塞中的 avio/avformat 调用立即返回 AVERROR_EXIT。
-// stop() 期间 io_abort_=true；seek() 期间 io_wake_=true（读包线程据此区分拖动与断流）
+// 停机和待处理的跳转均可中断读包；回调只观察，不取走请求。
 int VideoPlayer::io_interrupt(void* opaque)
 {
     auto* self = static_cast<VideoPlayer*>(opaque);
-    return (self->io_abort_.load() || self->io_wake_.load()) ? 1 : 0;
+    return (self->io_abort_.load() || self->seek_req_.load() >= 0.0) ? 1 : 0;
 }
 
 // 帧尺寸变化（转码不规整文件/流内分辨率切换）时重建 RGB 缓冲与两条惰性 sws 链。
@@ -1277,7 +1277,7 @@ int VideoPlayer::eqBand(int i) const
 // 绝不允许跨线程并发调用（这正是旧实现在跳转后位置不对的根因）
 bool VideoPlayer::seek(double sec)
 {
-    if (!is_open_)
+    if (!is_open_ || !std::isfinite(sec))
         return false;
     if (sec < 0) sec = 0;
     const double dur = duration_sec_.load();
@@ -1290,20 +1290,14 @@ bool VideoPlayer::seek(double sec)
     // 主动 flush 会 bump 世代号唤醒生产者丢弃旧包、回到循环头消费 seek_req_，否则 seek 静默失效
     vq_.flush();
     aq_.flush();
-    // R92：先登记目标再立中断标志——读包线程被 AVERROR_EXIT 唤醒后会先回循环头
-    // 消费 seek_req_；顺序反了会有一个"标志已清、请求还没到"的窗口，白等下一轮
+    // 一次发布同时提供目标和中断条件；消费后不再有迟到的独立唤醒标志。
     seek_req_.store(sec);
-    // 第七轮 review 挂账：原来 io_interrupt 只看 io_abort_，网络卡顿/慢盘时 av_read_frame
-    // 最长阻塞 rw_timeout（15s），拖动在此期间完全无响应。这里置 io_wake_ 让阻塞
-    // 立即返回 AVERROR_EXIT；读包循环识别为"自己人要 seek"而不是断流
-    io_wake_.store(true);
     return true;
 }
 
 // demux 线程内执行：此刻没有别的线程在读包
 void VideoPlayer::do_seek(double sec)
 {
-    io_wake_.store(false); // 本次请求已被消费；清掉打断标志，避免下一轮读包立刻误退
     // 1) 停止音频出料，清掉所有在途数据（队列里的旧 packet + 音频缓冲旧样本）
     const double prev_pos = position_sec_.load(); // 失败回跳前的位置，seek 失败时恢复
     audio_.setPaused(true);
@@ -1487,8 +1481,12 @@ void VideoPlayer::close()
     height_.store(0);
     duration_sec_.store(0.0);
     position_sec_.store(0.0);
-    io_wake_.store(false);
     is_open_.store(false);
+    // 旧线程已退出，未消费的定位、单步和解码器刷新请求不能带入下一次 open。
+    seek_req_.store(-1.0);
+    step_req_.store(false);
+    vflush_req_.store(false);
+    aflush_req_.store(false);
 }
 
 } // namespace core
