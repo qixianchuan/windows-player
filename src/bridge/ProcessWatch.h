@@ -44,4 +44,27 @@ void watchProcess(QProcess* proc, QObject* ctx, Handler&& handler)
     });
 }
 
+// 预扫只接受完整结果；进程能启动不代表执行成功。
+inline bool scanSucceeded(int code, QProcess::ExitStatus status, bool failedStart)
+{
+    return !failedStart && status == QProcess::NormalExit && code == 0;
+}
+
+// 同线程调用，进程由控制器持有。先拆掉业务回调，退出后再释放，避免析构同步等待。
+inline void cancelScan(QProcess* proc, QObject* owner)
+{
+    if (!proc) return;
+    proc->disconnect(owner);
+    if (proc->state() == QProcess::NotRunning) {
+        proc->deleteLater();
+        return;
+    }
+    watchProcess(proc, proc, [proc](int, QProcess::ExitStatus, bool) { proc->deleteLater(); });
+    if (proc->state() == QProcess::Starting) {
+        QObject::connect(proc, &QProcess::started, proc, [proc] { proc->kill(); });
+    } else {
+        proc->kill();
+    }
+}
+
 } // namespace wp

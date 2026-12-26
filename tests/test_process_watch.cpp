@@ -69,6 +69,10 @@ static Outcome runCase(const QString& program, const QStringList& args)
 int main(int argc, char** argv)
 {
     QCoreApplication app(argc, argv);
+    if (app.arguments().contains("--scan-child")) {
+        QTimer::singleShot(15000, &app, &QCoreApplication::quit);
+        return app.exec();
+    }
     std::printf("== wp-process-tests（wp::watchProcess 恰好一次语义）==\n");
 
 #ifdef Q_OS_WIN
@@ -108,6 +112,36 @@ int main(int argc, char** argv)
         CHECK(o.code == 7, "code=7");
     }
 
+    CHECK(wp::scanSucceeded(0, QProcess::NormalExit, false), "正常结束允许使用预扫结果");
+    CHECK(!wp::scanSucceeded(7, QProcess::NormalExit, false), "非零退出拒绝缓存");
+    CHECK(!wp::scanSucceeded(0, QProcess::CrashExit, false), "异常退出拒绝缓存");
+    CHECK(!wp::scanSucceeded(0, QProcess::NormalExit, true), "启动失败拒绝缓存");
+
+    // 连续取消自启动的长任务。业务回调不能收到取消信号，也不能启动下一阶段。
+    {
+        int stale = 0, finished = 0, destroyed = 0, started = 0;
+        constexpr int count = 8;
+        QObject owner;
+        QEventLoop drain;
+        for (int i = 0; i < count; ++i) {
+            auto* p = new QProcess(&owner);
+            wp::watchProcess(p, &owner, [&](int, QProcess::ExitStatus, bool) { ++stale; });
+            QObject::connect(p, &QProcess::started, &drain, [&] { ++started; });
+            QObject::connect(p, &QProcess::finished, &drain, [&] { ++finished; });
+            QObject::connect(p, &QObject::destroyed, &drain, [&] {
+                if (++destroyed == count) drain.quit();
+            });
+            p->start(app.applicationFilePath(), {"--scan-child"});
+            if (i % 2) CHECK(p->waitForStarted(3000), "子进程已启动");
+            wp::cancelScan(p, &owner);
+        }
+        CHECK(finished == 0, "取消返回时未同步等待子进程退出");
+        QTimer::singleShot(8000, &drain, &QEventLoop::quit);
+        drain.exec();
+        CHECK(started == count && finished == count, "8 个真实子进程均已启动并退出");
+        CHECK(destroyed == count, "8 个进程对象均由事件循环回收");
+        CHECK(stale == 0, "旧任务回调次数为零");
+    }
     if (fails == 0) {
         std::printf("== 全部通过 ==\n");
         return 0;

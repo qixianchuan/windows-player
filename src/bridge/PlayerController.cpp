@@ -367,6 +367,7 @@ void PlayerController::loadState()
         burst_fps_ = std::clamp(s.value("burstFps").toDouble(), 1.0, 24.0);
     if (s.contains("skipIntroOutro")) // R79：跳过片头片尾开关读回
         skip_intro_outro_ = s.value("skipIntroOutro").toBool();
+    if (!skip_intro_outro_) stopBlackScan(); // 导入设置关闭预扫时也要立即取消
     if (s.contains("subPreset")) // R85：当前预设名读回（预设本体在 presets.json，改名/删除自洽）
         active_preset_ = s.value("subPreset").toString();
     syncAudioConfigToPlayer();
@@ -1520,6 +1521,7 @@ void PlayerController::setSkipIntroOutro(bool on)
     if (skip_intro_outro_ == on)
         return;
     skip_intro_outro_ = on;
+    if (!on) stopBlackScan();
     saveAllState();
     emit settingsChanged();
     // 开启时不回头扫当前片（预扫挂在 open 流程）；下次换片生效
@@ -1549,18 +1551,11 @@ static double parseBlackLine(const QString& out, bool head, double offset)
 void PlayerController::stopBlackScan()
 {
     blackScanPath_.clear(); // 先失效：即使 finished 信号已经在事件队列里，结果也不再应用
-    if (!blackProc_)
-        return;
-    QProcess* p = blackProc_;
+    introEnd_ = outroStart_ = -1.0;
+    outroNotified_ = false;
+    QProcess* old = blackProc_;
     blackProc_ = nullptr;
-    // R92：先断连接再杀。QProcess::kill() 同样会发 finished，若不断开，链式 lambda
-    // 会在换片时又起一个"尾窗口"进程去扫旧文件（正是挂账里进程堆积的来源）
-    p->disconnect(this);
-    if (p->state() != QProcess::NotRunning) {
-        p->kill();
-        p->waitForFinished(1000); // kill 后正常毫秒级；上限 1s，绝不让 GUI 无限等
-    }
-    p->deleteLater();
+    wp::cancelScan(old, this);
 }
 
 void PlayerController::startBlackScan(const QString& path)
@@ -1570,8 +1565,6 @@ void PlayerController::startBlackScan(const QString& path)
     // 同时跑多个 ffmpeg，换片后旧扫描仍在后台解码（第五轮 review 挂账）
     stopBlackScan();
     if (!skip_intro_outro_ || path.isEmpty() || path.startsWith("http")) return; // 网络流不预扫（IO/时效）
-    introEnd_ = outroStart_ = -1.0;
-    outroNotified_ = false;
     blackScanPath_ = path;
 
     // 读缓存：命中直接应用（自动 seek 片头 + 允许片尾提示），不命中后台扫
@@ -1586,8 +1579,6 @@ void PlayerController::startBlackScan(const QString& path)
         }
     }
 
-    QFileInfo fi(path);
-    Q_UNUSED(fi);
     // 窗口定界用文件探测时长（open 同步探测已完成，此处应已就绪；兜底 600s）
     const double total = player_.duration() > 0 ? player_.duration() : 600.0;
     const double headSpan = std::min(90.0, total);
@@ -1605,14 +1596,13 @@ void PlayerController::startBlackScan(const QString& path)
     // 时旧实现不会进 finished 回调，blackProc_ 永远挂在 head 阶段、预扫静默死掉。
     // 失败时直接收尾：不写缓存、不起尾窗口，introEnd_/outroStart_ 保持 -1。
     wp::watchProcess(headProc, this,
-            [this, headProc, path, ffmpeg, tailFrom, tailSpan](int, QProcess::ExitStatus, bool failedStart) {
+            [this, headProc, path, ffmpeg, tailFrom, tailSpan](int code, QProcess::ExitStatus status, bool failedStart) {
+        if (blackProc_ != headProc) return; // 即使重新打开同一路径也不接受旧任务
+        blackProc_ = nullptr;
         headProc->deleteLater();
-        if (blackProc_ == headProc)
-            blackProc_ = nullptr;
-        if (blackScanPath_ != path)
-            return; // 换片竞态：结果丢弃
-        if (failedStart) {
-            fprintf(stderr, "[blackscan] 无法启动 ffmpeg，跳过片头/片尾预扫\n");
+        if (blackScanPath_ != path || !skip_intro_outro_) return;
+        if (!wp::scanSucceeded(code, status, failedStart)) {
+            fprintf(stderr, "[blackscan] 片头预扫失败，跳过预扫 code=%d\n", code);
             return;
         }
         introEnd_ = parseBlackLine(QString::fromUtf8(headProc->readAll()), true, 0.0);
@@ -1621,16 +1611,14 @@ void PlayerController::startBlackScan(const QString& path)
         blackProc_ = tailProc; // R92：尾窗口也要记账，否则换片时无从 kill
         tailProc->setProcessChannelMode(QProcess::MergedChannels);
         wp::watchProcess(tailProc, this,
-                [this, tailProc, path, tailFrom](int, QProcess::ExitStatus, bool failedStartTail) {
+                [this, tailProc, path, tailFrom](int tailCode, QProcess::ExitStatus tailStatus, bool failedStartTail) {
+            if (blackProc_ != tailProc) return;
+            blackProc_ = nullptr;
             tailProc->deleteLater();
-            if (blackProc_ == tailProc)
-                blackProc_ = nullptr;
-            if (blackScanPath_ != path)
-                return;
-            if (failedStartTail) {
-                // R94（O-07）：尾窗口没跑起来——只有 head 的结果可用：不写缓存
-                // （否则会把 outroStart_=-1 落盘成「永久无片尾黑场」），片头结论仍应用
-                fprintf(stderr, "[blackscan] 无法启动 ffmpeg，片尾预扫跳过\n");
+            if (blackScanPath_ != path || !skip_intro_outro_) return;
+            if (!wp::scanSucceeded(tailCode, tailStatus, failedStartTail)) {
+                // 只应用已完成的片头结论，不能把失败的片尾结果缓存为无黑场。
+                fprintf(stderr, "[blackscan] 片尾预扫失败 code=%d\n", tailCode);
                 applyBlackResult();
                 return;
             }
