@@ -51,8 +51,8 @@ bool samePath(const QString& a, const QString& b)
 
 } // namespace
 
-MediaLibrary::MediaLibrary(QObject* parent)
-    : QObject(parent)
+MediaLibrary::MediaLibrary(QObject* parent, const QString& libraryPath)
+    : QObject(parent), libraryPath_(libraryPath.isEmpty() ? dataDir().filePath("library.json") : libraryPath)
 {
     proc_ = new QProcess(this);
     proc_->setProcessChannelMode(QProcess::MergedChannels);
@@ -116,20 +116,34 @@ QVariantList MediaLibrary::entries() const
 
 void MediaLibrary::load()
 {
-    const QString path = dataDir().filePath("library.json");
+    const QString& path = libraryPath_;
     QFile f(path);
-    if (!f.open(QIODevice::ReadOnly))
+    if (!f.open(QIODevice::ReadOnly)) {
+        // 首次运行没有库文件是正常情况；已有库打不开时不能按空库写回。
+        saveBlocked_ = f.exists();
+        if (saveBlocked_) qWarning() << "[library] 无法打开原库，本次禁止保存" << f.errorString();
         return;
+    }
+    const auto bytes = f.readAll();
+    if (f.error() != QFileDevice::NoError) {
+        saveBlocked_ = true;
+        qWarning() << "[library] 原库读取失败，本次禁止保存" << f.errorString();
+        return;
+    }
     QJsonParseError pe{};
-    const auto doc = QJsonDocument::fromJson(f.readAll(), &pe);
+    const auto doc = QJsonDocument::fromJson(bytes, &pe);
     // R93（第七轮 review 挂账）：损坏 JSON 原先被当成"旧格式空数组"，静默得到空库；
     // 下一次 save() 会把空库写回去，用户的条目就真没了。
     // 这里先把原文件改名备份（Windows 上 rename 前必须关句柄），再按空库启动。
     auto backupCorrupt = [&](const QString& why) {
         f.close();
-        const QString bak = path + QStringLiteral(".corrupt");
-        QFile::remove(bak); // 只保留最近一次损坏现场
-        if (QFile::rename(path, bak))
+        const QString base = path + QStringLiteral(".corrupt");
+        QString bak = base;
+        // 保留历次损坏现场；同名目录或改名失败时停止写回，不能覆盖唯一原件。
+        for (int n = 1; QFileInfo(bak).isFile(); ++n)
+            bak = base + '.' + QString::number(n);
+        saveBlocked_ = !QFile::rename(path, bak);
+        if (!saveBlocked_)
             qWarning("[library] library.json 损坏（%s），已备份到 %s，本次按空库启动",
                      qUtf8Printable(why), qUtf8Printable(bak));
         else
@@ -146,21 +160,30 @@ void MediaLibrary::load()
         backupCorrupt(QStringLiteral("顶层不是对象/数组"));
         return;
     }
-    if (doc.isObject()) { // 新格式：{lastDir, entries}
-        const auto o = doc.object();
-        lastDir_ = o.value("lastDir").toString();
-        for (const auto& v : o.value("entries").toArray())
-            entries_.append(v.toObject().toVariantMap());
-    } else { // 旧格式：纯数组
-        for (const auto& v : doc.array())
-            entries_.append(v.toObject().toVariantMap());
+    // Qt 的 toArray() 在字段缺失或类型错误时返回空数组，不能据此判断为空库。
+    const auto root = doc.object();
+    if (doc.isObject() && !root.value("entries").isArray()) {
+        backupCorrupt(QStringLiteral("entries 缺失或不是数组"));
+        return;
     }
+    const auto rows = doc.isArray() ? doc.array() : root.value("entries").toArray();
+    for (const auto& row : rows) {
+        if (row.toObject().value("path").toString().trimmed().isEmpty()) {
+            backupCorrupt(QStringLiteral("条目缺少有效路径"));
+            return;
+        }
+    }
+    lastDir_ = root.value("lastDir").toString();
+    for (const auto& row : rows)
+        entries_.append(row.toObject().toVariantMap());
     emit entriesChanged();
     emit lastDirChanged();
 }
 
 void MediaLibrary::save()
 {
+    if (saveBlocked_)
+        return;
     QJsonArray arr;
     for (const auto& e : entries_)
         arr.append(QJsonObject::fromVariantMap(e));
@@ -169,7 +192,7 @@ void MediaLibrary::save()
     root.insert("entries", arr);
     // 原子写：R95（O-03）改用 wp::writeJsonFile（QSaveFile）——旧实现 remove+rename
     // 两步之间崩溃会把整个媒体库丢掉；QSaveFile 在 commit() 才替换目标文件
-    const QString path = dataDir().filePath("library.json");
+    const QString& path = libraryPath_;
     wp::writeJsonFile(path, root);
 }
 

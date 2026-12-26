@@ -16,7 +16,7 @@ class MediaLibrary : public QObject {
     Q_PROPERTY(QString lastDir READ lastDir WRITE setLastDir NOTIFY lastDirChanged)
 
 public:
-    explicit MediaLibrary(QObject* parent = nullptr);
+    explicit MediaLibrary(QObject* parent = nullptr, const QString& libraryPath = {});
 
     Q_INVOKABLE void scan(const QString& dir);           // 增量扫描（已有条目跳过）
     Q_INVOKABLE void removeEntry(const QString& path);
@@ -34,6 +34,8 @@ signals:
 private:
     void load();
     void save();
+    const QString libraryPath_;
+    bool saveBlocked_ = false; // 读取或备份失败时，本次会话绝不覆盖原库
     QString lastDir_;
     void pumpNext();                       // 缩略图/时长补全队列（串行异步）
     void onProcFinished();                 // 子进程完成（状态机推进）

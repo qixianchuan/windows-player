@@ -4,7 +4,7 @@
 > 现场记录，不再逐处维护；某条缺陷现在是什么状态，只看这里。轮次编号口径见
 > [PLAN.md](PLAN.md) §7「轮次索引与台账口径」。
 >
-> 最近对齐：2026-12-21（逐条回代码核实，基线 `7a4785c`）；2026-12-22 复核并订正 §五 的汇总口径
+> 最近对齐：2026-12-26 R96 关闭 O-33，待实测 16 条。此前记录：2026-12-21（逐条回代码核实，基线 `7a4785c`）；2026-12-22 复核并订正 §五 的汇总口径
 > （基线 `6997c60`，逐条回代码核对无偏差）；2026-12-22 **R94** 清偿 O-06（实测后关闭）与
 > O-07（已修·待实测）；2026-12-22 **R95** 清偿第五轮挂账剩余 8 条（O-01~O-05、O-10、O-11、
 > O-42）：「未动」「部分」两节清零，O-01/O-02/O-03/O-04/O-11/O-42 验证后关闭，
@@ -32,7 +32,7 @@
 
 （无）
 
-## 三、已修·待实测（17 条）
+## 三、已修·待实测（16 条）
 
 代码已改、门禁全绿，但缺一类自动化给不了的条件（GPU / 真实设备 / 网络阻塞 / GUI 交互）。
 **在这张表里的条目不算"已验证"**。
@@ -52,7 +52,6 @@
 | O-30 | 第七轮 B1 / B2 | R93 | 内外字幕叠画判据 / 双语样式即时重建 | 同时带内挂字幕与外挂 `.ass` 的片源 + 播放中拖间距 |
 | O-31 | 第七轮 B3 | R93 | 暂停时画面调参的 uniform 更新 | GPU 环境暂停拖滑杆 |
 | O-32 | 第七轮 U1 / U2 | R93 | 章节 / 统计 / EQ / 星标 / 键位标签的绑定刷新 | GUI 交互逐项确认 |
-| O-33 | 第七轮 B5（后半） | R93 | 损坏 `library.json` 先备份 `.corrupt` | 真实损坏样本走一遍恢复 |
 | O-07 | 2026-12-21 对齐入账（[PITFALLS §14.3](PITFALLS.md)） | R94 | 9 处异步 `QProcess` 经 `wp::watchProcess`（`src/bridge/ProcessWatch.h`）接 `errorOccurred`：`FailedToStart` 以 `failedStart=true` 回调恰好一次——导出 / 连拍 / 离线包出明确失败提示，媒体信息落空占位并推进代数，黑帧预扫 head 直接收尾、tail 不写缓存，预览清空队列并摘 pending；新增 `wp-process-tests` 用真 QProcess 验「回调恰好一次」 | 把 `ffmpeg.exe` 临时改名后走一遍动图 / 精确导出、连拍、崩溃包、悬停预览、黑帧预扫的 GUI 入口，确认失败提示取代「…中」 |
 | O-05 | 第五轮 挂账 13（第六轮定位根因） | R95 | `scripts/installer.iss` 两条 `[Icons]`（开始菜单 / 桌面）写 `AppUserModelID: "Qixianchuan.WindowsPlayer"`（与 `main.cpp` `JumpList::kAppId` 同值）；`ensureShortcut()` 先查当前用户开始菜单，再查全机开始菜单（`CSIDL_COMMON_PROGRAMS`）：全机已有带正确 AppID 的快捷方式就收工，旧版全机快捷方式就地补写 AppID，无权限则不再自装第二份（避免管理员安装时出现「双快捷方式」）；`package_checks.tests.ps1` 加断言锁 `installer.iss` ↔ `main.cpp` AppID 一致 | 用新安装器在真机装一次（管理员 / 非管理员各一）：开始菜单只有一份快捷方式、`.lnk` 带 AppUserModelID、任务栏跳列表分类正常 |
 | O-10 | 第五轮 挂账 9 | R95 | ① `ClipExporter.cpp`：入点 seek 失败不再从文件头拷——关输出、删空文件、报「跳转到入点失败」；入点为负 / 超出时长（`avformat_seek_file` 对超界会 clamp 成功）在 seek 前拒绝；写尾 / 写包失败与 0 包也清残缺产物。② `PlayerController::clipExport()` 改 `QtConcurrent::run` + `QFutureWatcher` 后台流拷贝（`clipExporting_` 防重入），完成后经新信号 `clipExported` 通知 QML `resumeTip`；新增 `wp-clip-tests`（9 项） | GUI 里标记长片段导出，确认导出期间界面不卡、完成提示「已导出 / 导出失败」出现 |
@@ -84,10 +83,11 @@
     另在既有 `package_checks.tests.ps1` 里加了一条「installer.iss 快捷方式 AppUserModelID == main.cpp kAppId」断言。
 - 发 1.7.3 还是直接 1.8.0 由所有者拍板；发版前建议先把 §三里本机条件能验的条目过一遍。
 
-## 已关闭（7 条）
+## 已关闭（8 条）
 
 | 编号 | 关闭轮次 | 验证方式 |
 |---|---|---|
+| O-33 | R96 | 第七轮 B5 后半，归属原修复不重复计数。临时目录运行真实 MediaLibrary：截断库备份逐字节一致、重建后重开、结构异常保留历次备份、备份目标为目录时保存不覆盖原件、旧数组兼容。 |
 | O-06 | R94 | 实测双进程：首实例载入 `t3.mp4` 运行中，二实例 600ms 后携 `t1.mp4` 启动 → 二实例 exit 0（无「未找到 / 未确认接收」日志），首实例日志 `[single] 收到转发文件 1 个: third_party\testmedia\t1.mp4`——等窗口与回执重发两条新路径都实际走过；窗口身份校验由 `isOwnMainWindow`（窗口级 AppID / 同 exe 兜底）承担 |
 | O-01 | R95 | 临时把 `settings.json` 的 `globalHotkeys` 写成 `{"pause":"Ctrl+Alt+F10"}` 启动 `player-app`（`WP_QUIT_AFTER=4`）：stderr 打 `[hotkey] 已恢复全局热键 action=pause key=Ctrl+Alt+F10`，退出后重读 `settings.json` 该键仍在；`reapplyGlobalHotkeys()` 在 `setHotkeyWindow` 与 `loadState` 末尾调用（导入设置后立即重注册），注销补 `bumpHotkeyVersion()` |
 | O-02 | R95 | `wp-bridge-tests` 18 项：撞其他 action 默认键位（pause→F 撞 fullscreen）、用户改键后的生效键位（mute→J）、固定快捷键（Ctrl+L/B/P、F1/F4、Alt+Left/Right、Esc）均判冲突；自身原键 / 空串恢复默认 / 未占用键放行；`setHotkey` 改走 `wp::hotkeyConflict` |

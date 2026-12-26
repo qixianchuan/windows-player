@@ -7,6 +7,8 @@
 
 #include "bridge/HotkeyRules.h"
 #include "bridge/JsonFile.h"
+#include "bridge/MediaLibrary.h"
+#include <QCoreApplication>
 
 #include <QDir>
 #include <QFile>
@@ -127,11 +129,56 @@ void testJsonFile()
     check(QDir().exists(sub), "失败后既有目录仍在");
 }
 
+void testLibraryRecovery()
+{
+    QTemporaryDir dir;
+    check(dir.isValid(), "媒体库使用独立临时目录");
+    if (!dir.isValid()) return;
+    const QString path = dir.filePath("library.json");
+    const QString bak = path + ".corrupt";
+    auto put = [](const QString& p, const QByteArray& bytes) {
+        QFile f(p);
+        return f.open(QIODevice::WriteOnly) && f.write(bytes) == bytes.size() && f.flush();
+    };
+    auto read = [](const QString& p) {
+        QFile f(p);
+        return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+    };
+    const QByteArray broken = R"({"entries":[{"path":"电影.mp4"})";
+    check(put(path, broken), "写入截断的媒体库");
+    {
+        MediaLibrary lib(nullptr, path);
+        check(lib.entries().isEmpty() && !QFile::exists(path) && read(bak) == broken,
+              "截断库逐字节备份后以空库启动");
+        lib.setLastDir("D:/video");
+    }
+    MediaLibrary reopened(nullptr, path);
+    check(reopened.lastDir() == "D:/video" && read(bak) == broken, "重建后重开不破坏备份");
+    const QByteArray badSchema = R"({"entries":"invalid"})";
+    check(put(path, badSchema), "写入结构异常的合法 JSON");
+    MediaLibrary malformed(nullptr, path);
+    check(read(bak) == broken && read(bak + ".1") == badSchema, "再次损坏不覆盖旧备份");
+    const QByteArray mixed = R"({"entries":[{"path":"ok.mp4"},null]})";
+    check(put(path, mixed), "写入带无效尾项的库");
+    MediaLibrary partial(nullptr, path);
+    check(partial.entries().isEmpty() && read(bak + ".2") == mixed, "整库验证后再加载，避免部分写回");
+    const QString blocked = dir.filePath("blocked.json");
+    check(put(blocked, broken) && QDir().mkdir(blocked + ".corrupt"), "用同名目录模拟备份失败");
+    MediaLibrary locked(nullptr, blocked);
+    locked.setLastDir("D:/new");
+    check(read(blocked) == broken, "备份失败后保存不能覆盖原库");
+    check(put(path, R"([{"path":"a.mp4","pos":12}])"), "写入旧版数组库");
+    MediaLibrary legacy(nullptr, path);
+    check(legacy.entries().size() == 1 && legacy.entries().first().toMap().value("pos").toInt() == 12,
+          "旧格式条目及续播位置正常加载");
+}
+
 } // namespace
 
-int main()
+int main(int argc, char** argv)
 {
-    std::printf("== wp-bridge-tests（R95）==\n");
+    QCoreApplication app(argc, argv);
+    testLibraryRecovery();
     testHotkeys();
     testJsonFile();
     std::printf("\n%s (%d checks, %d failed)\n", g_fail ? "FAILED" : "ALL PASSED",

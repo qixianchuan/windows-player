@@ -396,11 +396,13 @@ endif()
 
 # ---------- wp-bridge-tests：桥接层纯逻辑单测（R95 / O-02 + O-03）—— 依赖 Qt6::Core ----------
 # 覆盖：HotkeyRules 冲突检测（其他 action 默认键位 / 用户改键 / 固定快捷键 / 自身允许）+
-# JsonFile 原子写（写读回环、覆盖、失败不破坏原文件）。纯 QtCore，不需窗口/设备。
+# JsonFile 原子写 + R96 MediaLibrary 临时目录损坏恢复。纯 QtCore，不需窗口/设备。
 if(TARGET Qt6::Core)
     add_executable(wp-bridge-tests EXCLUDE_FROM_ALL
         tests/test_bridge.cpp
+        src/bridge/MediaLibrary.cpp
     )
+    set_target_properties(wp-bridge-tests PROPERTIES AUTOMOC ON)
     target_include_directories(wp-bridge-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_compile_options(wp-bridge-tests PRIVATE /utf-8)
     target_link_libraries(wp-bridge-tests PRIVATE Qt6::Core)
