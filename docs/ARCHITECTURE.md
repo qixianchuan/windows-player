@@ -1,4 +1,17 @@
-﻿# 架构说明（随迭代更新，最后修订：2026-10-05，1.7.2）
+﻿# 架构说明（2026-12-26 校订，主干 R100）
+
+> 已发布版本 1.7.2。下文按轮次记录的历史实验保留当时结论；当前实现以本节和源码为准，未完成的实测见 [待验台账](OPEN-ITEMS.md)。
+
+## R96–R100：跨线程和文件写入约定（未发版）
+
+| 场景 | 当前约定 | 维护入口 |
+|---|---|---|
+| 媒体库损坏 | 先校验整库，再加载。备份失败或已有库读取失败时，本会话禁止写回；原子写无法防止用合法空库覆盖原件。 | `MediaLibrary::load/save`、`tests/test_bridge.cpp` |
+| 流拷贝导出 | 在目标目录独占创建临时文件，写尾和关闭成功后才改名，不允许覆盖。初次检查重名不能代替最终改名时的冲突检查。 | `PendingClip`、`tests/test_clip_export.cpp` |
+| 黑帧预扫 | 换片或禁用时先使旧任务失效、断开业务回调，再异步结束进程。只有片头和片尾都正常退出且返回码为零才缓存。 | `stopBlackScan`、`wp::cancelScan`、`tests/test_process_watch.cpp` |
+| 跳转与重开 | `seek_req_` 同时保存位置和表示读包中断请求。读包线程用 `exchange(-1.0)` 取走目标，旧线程全部退出后清空残留请求。 | `VideoPlayer::seek/do_seek/close`、`tests/test_timeline.cpp` |
+
+**为什么不能先启动再跳转？** 短片可能在界面线程下次运行之前就读完。`finished()` 只表示读包结束，此时解码队列可能仍有画面。续播、读包结束后回拖、切轨时有有效恢复位置，均调用 `startAt(sec)`，先登记目标再启动线程。返回成功不代表首帧精确落在目标秒数。无目标时仍调用 `start()`。
 
 ## 分层
 
@@ -51,7 +64,7 @@ demux 线程 ──av_read_frame──┬─ vq_(256) ─→ video 线程 ─→
 | 部署 | exe 旁需 windeployqt（Qt+QML 模块）+ 拷贝 FFmpeg/SDL2 DLL；probe 运行需 PATH 加 `third_party/ffmpeg/bin` |
 | 倍速变速 | atempo 滤镜链（输出率与设备一致 → 音调不变），swr_ 负责 1x 的格式转换 +（R27 起）重采样；切回 1x 销毁滤镜图 |
 | 倍速时钟 | 缓冲字节按设备率计，内容秒 = 设备秒 × speed；`write()` 的无 pts 续块必须按内容秒累计（wp-core-tests 兜底） |
-| EOF 连播 | EOF 回调跑在音频解码线程，换片必须 QueuedConnection 切回主线程，否则该线程 join 自己 → std::system_error abort |
+| EOF 连播 | 解码线程发出结束通知（无音轨也有结束路径）。通过 `Qt::QueuedConnection` 回主线程，比对 `openGeneration()` 和打开状态后再处理；避免旧通知误切集或工作线程等待自身退出。 |
 | 非 Qt 目标编码 | 不链 Qt 的 target 不继承 Qt6 的 /utf-8，MSVC 按 936 解析 UTF-8 中文注释会吞掉行尾换行 → 必须显式 `/utf-8`（probe、wp-core-tests 同款） |
 
 ## 构建与运行

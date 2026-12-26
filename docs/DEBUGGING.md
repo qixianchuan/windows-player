@@ -4,7 +4,9 @@
 > **跑真程序 + 读 stderr + 外部采样指标**，所以第一技能是看懂 stderr 的日志锚点。
 > 使用层面的东西看 [USER-GUIDE.md](USER-GUIDE.md)，历史踩坑看 [PITFALLS.md](PITFALLS.md)。
 
-## 1. 构建：4 个 target
+## 1. 构建：主程序与常用测试目标示例
+
+以下为单独编译示例，并非全部目标。完整测试入口见第 4 节。
 
 ```powershell
 cmake -S . -B build -G "Visual Studio 17 2022" -A x64
@@ -111,7 +113,22 @@ $env:WP_LOOP=1; $env:WP_SPEED=2;   build\Release\player-app.exe 2> soak.log
 > **历史遗留**：早期 soak 记录里写的 `WP_TEST=1` **代码里从未解析过**，是无效变量
 > （`docs/SOAK-R23.md` 已修正）。加新钩子请顺手更新本文档与 USER-GUIDE。
 
-## 4. 单元测试
+## 4. 单元测试与组件回归
+
+在仓库根目录用 PowerShell 运行 `./scripts/ci-check.ps1 -Fast`。脚本检查依赖、文档和打包逻辑，编译主程序并执行下列 12 套测试；不生成安装包，不做界面冒烟。仅校验文档用 `./scripts/check-ledger.ps1`。
+
+| 排查范围 | 测试目标 |
+|---|---|
+| 时钟、音频、倍速 | `wp-core-tests`、`wp-audio-tests`、`wp-tempo-tests` |
+| 字幕、弹幕、色彩 | `wp-srt-tests`、`wp-ass-tests`、`wp-danmaku-tests`、`wp-color-tests` |
+| 队列、时间轴 | `wp-packet-tests`、`wp-timeline-tests` |
+| 进程、桥接层、片段导出 | `wp-process-tests`、`wp-bridge-tests`、`wp-clip-tests` |
+
+**短片重开后从错误位置播放**：先区分两种相反的预期。用 `t_ts_offset.ts` 验证：上次跳转尚未执行就重开、且没有新目标，首帧应接近 0；明确调用 `startAt(4.0)` 则应跳过开头。R100 该素材的首个解码帧为 2.760 秒，不代表精确切点。只检查播放是否经过第 4 秒会让从头顺播也通过。
+
+**验证边界**：组件回归不能代替阻塞网络拖动、片尾回拖、连续换片和长片段导出的界面操作。验收条件按 [待验台账](OPEN-ITEMS.md) 的 O-26、O-27、O-28、O-10 执行。
+
+以下为单独运行两套测试的示例：
 
 ```powershell
 cmake --build build --config Release --target wp-core-tests
@@ -238,9 +255,9 @@ python scripts\poison_check.py build\Release\player-app.exe
 ## 9. 打包与分发验证
 
 ```powershell
-cmake --build build --config Release --target player-app
-powershell -ExecutionPolicy Bypass -File scripts\package.ps1      # → dist\windows-player-1.0.0-portable + .zip
-"C:\Program Files (x86)\Inno Setup 6\ISCC.exe" scripts\installer.iss   # → dist\windows-player-1.0.0-setup.exe
+# 二选一；版本取自构建配置，产物位于 dist。安装器模板需先由脚本替换占位符。
+powershell -File scripts\package.ps1             # 便携目录和压缩包
+powershell -File scripts\package.ps1 -Installer  # 额外生成安装包，需安装 Inno Setup
 ```
 
 验证要点：在**干净目录**（或干净机器）解压便携包直接跑——缺 `platforms\qwindows.dll`
