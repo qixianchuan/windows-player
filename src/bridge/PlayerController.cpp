@@ -390,7 +390,17 @@ bool PlayerController::open(const QString& path)
         emit stateChanged();
         return false;
     }
-    player_.start();
+    // 短片可能在界面完成字幕匹配前就读完，续播目标必须先于读包线程生效。
+    const double rp = resumePosition(path);
+    const bool resume = rp > 5.0 && rp < player_.duration() - 5.0;
+    clearInternalSubs();
+    const bool started = resume ? player_.startAt(rp) : player_.start();
+    if (!started) {
+        error_ = QStringLiteral("无法启动播放");
+        emit errorOccurred(error_);
+        emit stateChanged();
+        return false;
+    }
     currentPath_ = path;
     // 不变量：current_ 永远指向正在播的条目。单开列表外文件时置 -1，
     // 否则该片 EOF 会拿陈旧 current_ 去连播旧列表的"下一集"（第五轮 review 发现）
@@ -429,7 +439,6 @@ bool PlayerController::open(const QString& path)
         ++statsVersion_;
         emit statsChanged(); // R93：统计榜 model 重算
     }
-    clearInternalSubs(); // 新文件的内挂字幕缓存从零开始（含 libass 侧）
     danmaku_.matchAndFetch(path); // R19：自动匹配弹幕
     loadBookmarksFor(path); // R37：恢复本书签列表
     dmIdx_ = 0;
@@ -477,12 +486,8 @@ bool PlayerController::open(const QString& path)
         else
             loadSubtitle(QString()); // 无外挂字幕：清空当前字幕（原同名逻辑兜底行为）
     }
-    // R2：续播——上次位置在有效区间内就接着播
-    const double rp = resumePosition(path);
-    if (rp > 5.0 && player_.duration() > 0 && rp < player_.duration() - 5.0) {
-        player_.seek(rp);
+    if (resume)
         emit resumedAt(rp);
-    }
     // R79：黑帧预扫（开关开着才实际扫）。必须在续播 seek 之后——缓存命中是同步
     // applyBlackResult，排在前面会被续播 seek 覆盖（续播点在片头内时又落回黑段）
     startBlackScan(path);
@@ -501,22 +506,30 @@ void PlayerController::notifyAudioStateAfterOpen()
 void PlayerController::seek(double sec)
 {
     // R34：直播流不可拖动（无时长无起点，seek 语义不存在）
-    if (player_.isLive())
+    if (player_.isLive() || !std::isfinite(sec))
         return;
-    // R8：EOF 后内核解码线程已退出（finished()），直接 seek 无人消费——
-    // 用"重开文件再跳"复用经过验证的 open 管线（线程重启的 join/竞态不碰）
+    // finished() 表示读包已结束，解码队列可能尚未播空。重开后先登记目标再启动。
     if (player_.finished() && !currentPath_.isEmpty()) {
-        const double dur = player_.duration();
         std::string err;
-        if (player_.open(currentPath_.toStdString(), &err, audioPref_, subPref_)) {
-            clearInternalSubs(); // 与 reopenAt 对齐：否则旧块重复入库+GPU 路径字幕画两遍
-            player_.start();
-            player_.seek(std::clamp(sec, 0.0, dur > 0 ? dur - 0.1 : sec));
-            emit tracksChanged();
-            notifyAudioStateAfterOpen(); // R27：重开也换了一次设备句柄
+        if (!player_.open(currentPath_.toStdString(), &err, audioPref_, subPref_)) {
+            error_ = QString::fromStdString(err);
+            emit errorOccurred(error_);
             emit stateChanged();
             return;
         }
+        clearInternalSubs();
+        const double dur = player_.duration();
+        const double target = dur > 0 ? std::clamp(sec, 0.0, std::max(0.0, dur - 0.1)) : std::max(0.0, sec);
+        if (!player_.startAt(target)) {
+            error_ = QStringLiteral("无法从指定位置重新播放");
+            emit errorOccurred(error_);
+            emit stateChanged();
+            return;
+        }
+        emit tracksChanged();
+        notifyAudioStateAfterOpen();
+        emit stateChanged();
+        return;
     }
     player_.seek(sec);
     emit positionChanged();
@@ -2261,10 +2274,15 @@ void PlayerController::reopenAt(double pos, int audioPref, int subPref)
         return;
     }
     clearInternalSubs(); // 旧文件的内挂字幕行作废（含 libass 侧）
-    player_.start();
+    const bool restore = pos > 0.5 && pos < player_.duration() - 1.0;
+    const bool started = restore ? player_.startAt(pos) : player_.start();
+    if (!started) {
+        error_ = QStringLiteral("切换轨道后无法启动播放");
+        emit errorOccurred(error_);
+        emit stateChanged();
+        return;
+    }
     notifyAudioStateAfterOpen(); // R27：重开走新设备句柄，音频属性须重新广播
-    if (pos > 0.5 && player_.duration() > 0 && pos < player_.duration() - 1)
-        player_.seek(pos);
     emit tracksChanged();
     emit stateChanged();
     fprintf(stderr, "[track] reopen: audio=%d sub=%d at %.1fs\n",

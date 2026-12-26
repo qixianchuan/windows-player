@@ -62,6 +62,8 @@ public:
     // R8：关闭内挂字幕的 subPref 哨兵值（区别于 -1 的"自动"）
     static constexpr int kSubtitleOff = -2;
     bool start();
+    // 已知起播位置时，必须在线程启动前登记目标；返回成功不代表已解码到目标帧。
+    bool startAt(double sec);
     void setPaused(bool paused);
     void stop();
     // 跳转到目标秒（M4）：seek 文件 + flush 解码器 + 清空队列/缓冲

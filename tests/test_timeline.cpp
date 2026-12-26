@@ -205,6 +205,24 @@ int main()
               "got=" + std::to_string(landed));
     }
 
+    // 短片可在界面下次获得调度前全部读完。即便等到读包结束才检查，首帧也必须反映起播目标。
+    {
+        FrameLog log;
+        core::VideoPlayer p;
+        std::string err;
+        if (!p.open(path, &err)) return 1;
+        p.set_yuv_callback([&](const uint8_t* const*, const int*, int, int, double t) { log.add(t); });
+        p.set_frame_callback([&](const uint8_t*, int, int, double t) { log.add(t); });
+        check("invalid start leaves session ready", !p.startAt(std::numeric_limits<double>::quiet_NaN()));
+        check("start short clip at requested position", p.startAt(4.0));
+        check("short clip fits demux queue", waitFor([&] { return p.finished(); }, 3000));
+        waitFor([&] { return log.size() > 0; }, 3000);
+        p.stop();
+        const auto frames = log.snapshot();
+        check("initial seek precedes first decoded frame", !frames.empty() && frames.front() >= 2.5 && frames.front() <= 4.6,
+              frames.empty() ? "no frames" : std::to_string(frames.front()));
+    }
+
     if (g_fail)
         std::printf("\nFAILED %d/%d\n", g_fail, g_checks);
     else

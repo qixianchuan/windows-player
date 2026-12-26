@@ -376,6 +376,14 @@ bool VideoPlayer::open(const std::string& path, std::string* err,
     return true;
 }
 
+bool VideoPlayer::startAt(double sec)
+{
+    // 与 start 一样由控制线程串行调用。已在运行时不能顺带改变当前播放位置。
+    if (running_ || !seek(sec))
+        return false;
+    return start();
+}
+
 bool VideoPlayer::start()
 {
     if (!is_open_ || running_)
