@@ -1,3 +1,62 @@
+<!-- HERO -->
+<p align="center">
+  <img src="assets/banner.svg" alt="windows-player" width="100%" />
+</p>
+
+<div align="center">
+
+### ▶ windows-player — 自研内核的 Windows 本地视频播放器
+
+> **C++20 + Qt 6.8 (QML) + FFmpeg + SDL2**。解码、音视频同步、GPU 渲染、多线程全部自己写，Qt 只做界面层 —— 一个把播放器当系统性工程来做的学习项目。
+
+![C++20](https://img.shields.io/badge/C%2B%2B20-MSVC-00599C?style=flat-square&logo=cplusplus&logoColor=white)
+![Qt 6.8](https://img.shields.io/badge/Qt-6.8.3-41CD52?style=flat-square&logo=qt&logoColor=white)
+![FFmpeg](https://img.shields.io/badge/FFmpeg-Core-007808?style=flat-square&logo=ffmpeg&logoColor=white)
+![SDL2](https://img.shields.io/badge/SDL2-Audio-FFA500?style=flat-square)
+![Tests](https://img.shields.io/badge/Tests-12%20suites%20green-10B981?style=flat-square&logo=cmake&logoColor=white)
+![Version](https://img.shields.io/badge/Release-v1.7.2-38BDF8?style=flat-square)
+
+[⚡ 快速开始](#-快速开始) · [🎬 能力一览](#-能力一览) · [📊 状态速览](#-状态速览) · [📖 完整文档](#-完整文档原样保留)
+
+</div>
+
+## ⚡ 快速开始
+
+```powershell
+# 直接跑打包版（自带 Qt / FFmpeg / SDL2 运行时）
+dist\windows-player-1.7.2-portable\player-app.exe "D:\video\某片.mkv"
+
+# 或从源码构建（VS2022 + CMake 3.24+）
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+cmake --build build --config Release --target player-app
+
+# 提交前自查门禁（约 1 分钟：环境体检 + 编译 + 12 套单元测试）
+powershell -ExecutionPolicy Bypass -File scripts\ci-check.ps1 -Fast
+```
+
+## 🎬 能力一览
+
+| 模块 | 做了什么 |
+|---|---|
+| 🖥️ **画面** | **GPU YUV 渲染**（QQuickRhiItem + shader）· **D3D11VA 硬解**（可关、失败回退软解）· 逐帧前进/后退 · 全屏 |
+| 🔊 **声音** | SDL2 输出、设备热切换不断播 · 音量/静音 · **倍速 0.25~4.0（atempo 变速不变调）** |
+| 📝 **字幕与弹幕** | 内挂多轨 / 外挂 SRT 拖入、字号/延迟/位置可调 · 弹弹play API 匹配（前 16MB hash）+ 弹幕时间轴叠加 |
+| 📚 **播放与库** | 本地文件/目录/网络流（http、m3u8）· 播放列表连播与续播记忆 · 媒体库缩略图网格 · 单实例转发 · 任务栏缩略图 & JumpList |
+| 🛡️ **工程门禁** | `ci-check.ps1` 真跑一次应用、同时查退出码与 stderr QML 错误；12 套单元测试 + 文档台账守卫 + 1h soak / 泄漏体检 |
+
+## 📊 状态速览
+
+| `v1.7.2` | `R100` | `79` | `12` | `Qt 6.8.3` |
+|---|---|---|---|---|
+| 已发布（2026-10-05）| 主干推进轮次（2026-12-26） | 主干领先修复条数（未发版） | 单元测试套件（0 失败） | 界面框架 LTS |
+
+> 文档入口：[用户手册](docs/USER-GUIDE.md) · [打包发布](docs/PACKAGING.md) · [调试手册](docs/DEBUGGING.md) · [踩坑集](docs/PITFALLS.md) · [架构](docs/ARCHITECTURE.md) · [挂账唯一来源 OPEN-ITEMS](docs/OPEN-ITEMS.md)
+
+---
+
+<details>
+<summary>📖 完整文档（原样保留：文档导航、现在能做什么、路线图、技术栈、目录结构、构建与测试、参考）</summary>
+
 # windows-player
 
 Windows 本地视频播放器，**C++20 + Qt(QML) + FFmpeg 自研内核**，学习优先项目——解码、音视频同步、渲染、多线程全部自己写，Qt 只做界面层。
@@ -195,3 +254,6 @@ libass 用 `scripts\fetch-libass-runtime.ps1`。
 
 - 学习资料与开源参考项目清单（ffplay.c、Dranger 教程、mpv 源码等）：[PLAN.md](docs/PLAN.md) 第 6 节
 - 每轮任务与验收标准：[PLAN.md](docs/PLAN.md) 第 4 节
+</details>
+
+<p align="center">▶ DECODE · SYNC · RENDER · 编译通过 ≠ 应用能跑，所以每次真跑一次</p>
