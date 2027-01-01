@@ -4,12 +4,16 @@
 #
 # 用法：
 #   bash scripts/soak-analyze.sh [stderr日志] [采样CSV]
-#   默认读 Temp 下 R23 那次的产物；换成 soak.ps1 / leakcheck.ps1 的 -OutDir 输出即可复用。
+#   默认读临时目录下 R23 那次的产物；换成 soak.ps1 / leakcheck.ps1 的 -OutDir 输出即可复用。
 #
 # 注：自动识别 3 列（soak: t,ws,handles）与 4 列（leak: t,phase,ws,handles）两种 CSV。
 # 判据口径见 docs/DEBUGGING.md §5/§6，结论样例见 docs/SOAK-R23.md。
-LOG="${1:-/c/Users/ASUS/AppData/Local/Temp/soak_r23.log}"
-CSV="${2:-/c/Users/ASUS/AppData/Local/Temp/soak_r23_mem.csv}"
+# 默认产物目录从环境派生，不写死任何本机路径：
+#   $TEMP（Git Bash / Windows）→ $TMPDIR → $HOME
+SOAK_DIR="${TEMP:-${TMPDIR:-$HOME}}"
+SOAK_DIR="${SOAK_DIR//\\//}"   # C:\... → C:/...，Git Bash 下可直接使用
+LOG="${1:-$SOAK_DIR/soak_r23.log}"
+CSV="${2:-$SOAK_DIR/soak_r23_mem.csv}"
 
 [ -f "$LOG" ] || { echo "找不到日志: $LOG"; exit 1; }
 [ -f "$CSV" ] || { echo "找不到 CSV: $CSV"; exit 1; }
